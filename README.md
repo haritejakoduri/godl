@@ -70,6 +70,13 @@ anyway**.
 
 To uninstall: **Settings → Apps → godl → Uninstall**.
 
+### Android
+
+Download `godl-<version>-android.apk` on the phone and open it. Android
+asks once whether the browser or file manager you opened it with may
+install apps. A newer version installs over the old one and keeps your
+downloads and settings.
+
 ### Linux (Debian/Ubuntu)
 
 Double-click `godl_<version>_<arch>.deb` in your file manager, or:
@@ -950,7 +957,7 @@ CI builds both halves on every PR, and runs the tests on Linux, macOS
 and Windows. The version is the one in `Cargo.toml`; raising it on
 master is what publishes a release.
 
-### Android
+### Building the Android app
 
 ```sh
 ANDROID_HOME=… ANDROID_NDK_HOME=… ./scripts/build-android.sh

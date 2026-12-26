@@ -1,0 +1,258 @@
+//! Runs the built godl against a daemon of its own.
+#![cfg(unix)]
+
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+struct Rig {
+    dir: tempfile::TempDir,
+}
+
+struct Ran {
+    ok: bool,
+    out: String,
+    err: String,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self { dir: tempfile::tempdir().unwrap() }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_godl"));
+        c.args(args).stdin(Stdio::null()).current_dir(self.dir.path());
+        // No player, browser or yt-dlp of the machine's, and no proxy.
+        c.env_clear().env("PATH", "/nonexistent").env("GODL_NO_TRAY", "1").env("HOME", self.dir.path());
+        c.env("GODL_SOCKET_PATH", self.path("sock"));
+        for (k, d) in [("XDG_CONFIG_HOME", "config"), ("XDG_RUNTIME_DIR", "run"), ("XDG_CACHE_HOME", "cache")] {
+            c.env(k, self.path(d));
+        }
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Ran {
+        ran(self.cmd(args).output().unwrap())
+    }
+
+    /// Its output, for a command that has to work.
+    fn ok(&self, args: &[&str]) -> String {
+        let r = self.run(args);
+        assert!(r.ok, "godl {args:?}: {}{}\n{}", r.out, r.err, self.log());
+        r.out
+    }
+
+    /// Its error, for one that has to fail.
+    fn fails(&self, args: &[&str]) -> String {
+        let r = self.run(args);
+        assert!(!r.ok && r.err.starts_with("godl: "), "godl {args:?}: {:?} {:?}", r.out, r.err);
+        r.err
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(self.path(".local/share/godl/daemon.log")).unwrap_or_default()
+    }
+
+    /// The list, once it says `what`.
+    fn wait(&self, what: &str) -> String {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let list = self.ok(&["list"]);
+            if list.contains(what) {
+                return list;
+            }
+            assert!(Instant::now() < end, "no {what:?} in:\n{list}\n{}", self.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        // The daemon outlives the commands that start it.
+        if let Ok(mut s) = UnixStream::connect(self.path("sock")) {
+            let _ = s.write_all(b"{\"cmd\":\"shutdown\"}\n");
+            let _ = s.read_to_end(&mut vec![]);
+        }
+    }
+}
+
+fn ran(o: Output) -> Ran {
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+    Ran { ok: o.status.success(), out: text(o.stdout), err: text(o.stderr) }
+}
+
+/// Serves `data` at every path, with ranges, and returns the base URL.
+fn serve(data: Vec<u8>) -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let data = Arc::new(data);
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let data = data.clone();
+            std::thread::spawn(move || answer(s.unwrap(), &data));
+        }
+    });
+    url
+}
+
+fn answer(mut s: TcpStream, data: &[u8]) -> Option<()> {
+    let mut r = BufReader::new(s.try_clone().ok()?);
+    let (mut head, mut range) = (false, None);
+    for (i, line) in r.by_ref().lines().map_while(Result::ok).enumerate() {
+        if i == 0 {
+            head = line.starts_with("HEAD");
+        }
+        if let Some(v) = line.to_lowercase().strip_prefix("range: bytes=") {
+            let (a, b) = v.split_once('-')?;
+            range = Some((a.parse().ok()?, b.parse().unwrap_or(data.len() - 1)));
+        }
+        if line.is_empty() {
+            break;
+        }
+    }
+    let (a, b): (usize, usize) = range.unwrap_or((0, data.len() - 1));
+    let status = if range.is_some() { "206 Partial Content" } else { "200 OK" };
+    let total = data.len();
+    let len = b + 1 - a;
+    write!(s, "HTTP/1.1 {status}\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\n").ok()?;
+    write!(s, "Content-Range: bytes {a}-{b}/{total}\r\nConnection: close\r\n\r\n").ok()?;
+    if !head {
+        s.write_all(&data[a..=b]).ok()?;
+    }
+    Some(())
+}
+
+fn data(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i * i / 7) as u8).collect()
+}
+
+fn job_id(started: &str) -> String {
+    started.strip_prefix("Started job ").unwrap().split(' ').next().unwrap().into()
+}
+
+#[test]
+fn a_download_from_start_to_removal() {
+    let rig = Rig::new();
+    let content = data(300_000);
+    let url = serve(content.clone());
+    assert!(rig.ok(&["list"]).starts_with("No jobs yet."));
+
+    let out = rig.path("file.bin");
+    let started = rig.ok(&["url", &format!("{url}/file.bin"), "-o", "file.bin"]);
+    let id = job_id(&started);
+    assert_eq!(started, format!("Started job {id} -> {}\nTrack it with \"godl status\" or \"godl list\".\n", out.display()));
+    let list = rig.wait("completed");
+    assert_eq!(list.lines().next().unwrap().split_whitespace().collect::<Vec<_>>(), ["ID", "TYPE", "STATUS", "PROGRESS", "SPEED", "SOURCE"]);
+    assert!(list.contains("100% (293.0 KiB/293.0 KiB)"), "{list}");
+    assert_eq!(fs::read(&out).unwrap(), content);
+
+    // Without --purge the file stays.
+    assert_eq!(rig.ok(&["rm", &id]), format!("Removed {id} from the list (files kept)\n"));
+    assert!(out.exists());
+    assert!(rig.fails(&["pause", &id]).contains("not found"));
+}
+
+#[test]
+fn pause_restart_resume_purge() {
+    let rig = Rig::new();
+    let content = data(3_000_000);
+    let url = serve(content.clone());
+    let id = job_id(&rig.ok(&["url", &format!("{url}/slow.bin"), "-o", "slow.bin", "-R", "500K"]));
+    rig.wait("active");
+    let paused = rig.ok(&["pause", &id]);
+    assert!(paused.starts_with(&format!("{id} paused (paused, ")), "{paused}");
+    rig.wait("paused");
+
+    assert!(rig.ok(&["restart"]).starts_with("godl's background daemon restarted (version "));
+    rig.wait("paused");
+    assert!(rig.ok(&["resume", &id]).starts_with(&format!("{id} resumed (")));
+    rig.wait("completed");
+    assert_eq!(fs::read(rig.path("slow.bin")).unwrap(), content);
+
+    assert_eq!(rig.ok(&["remove", "--purge", &id]), format!("Removed {id} and deleted its downloaded file(s)\n"));
+    assert!(!rig.path("slow.bin").exists());
+    assert!(rig.ok(&["list"]).starts_with("No jobs yet."));
+}
+
+#[test]
+fn several_links_from_a_file() {
+    let rig = Rig::new();
+    let url = serve(data(1000));
+    fs::write(rig.path("links"), format!("# mine\n{url}/a.bin\n\n{url}/a.bin\n")).unwrap();
+    let out = rig.ok(&["url", "-i", "links", "-o", "dir"]);
+    assert!(out.ends_with("2 job(s) started. Track them with \"godl status\" or \"godl list\".\n"), "{out}");
+    let end = Instant::now() + Duration::from_secs(20);
+    while rig.ok(&["list"]).matches("completed").count() < 2 {
+        assert!(Instant::now() < end, "{}", rig.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(rig.path("dir/a.bin").exists() && rig.path("dir/a (2).bin").exists());
+
+    // The same from a pipe.
+    let mut c = rig.cmd(&["url", "-i", "-", "-o", "piped.bin"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    writeln!(c.stdin.take().unwrap(), "{url}/b.bin").unwrap();
+    let r = ran(c.wait_with_output().unwrap());
+    assert!(r.ok && r.out.contains(rig.path("piped.bin").to_str().unwrap()), "{}{}", r.out, r.err);
+}
+
+#[test]
+fn connections() {
+    let rig = Rig::new();
+    assert!(rig.ok(&["connection", "list"]).starts_with("No connections yet."));
+    let add = ["conn", "add", "nas", "--url", "https://dav.example/", "--username", "alice", "--password", "-secret"];
+    assert_eq!(rig.ok(&add), "Saved connection \"nas\" (webdav, https://dav.example/)\n");
+    assert_eq!(rig.ok(&["connections", "list"]), "NAME  TYPE    USERNAME  URL\nnas   webdav  alice     https://dav.example/\n");
+    assert_eq!(rig.ok(&["connection", "rm", "nas"]), "Removed connection \"nas\"\n");
+    assert!(rig.fails(&["connection", "rm", "nas"]).contains("not found"));
+    assert!(rig.fails(&["connection", "add", "a b", "--url", "http://x"]).contains("only letters"));
+    assert!(rig.fails(&["connection", "add", "a", "--url", "ftp://x"]).contains("http:// or https://"));
+}
+
+/// Mistakes that have to be caught without starting a daemon.
+#[test]
+fn mistakes_and_static_output() {
+    let rig = Rig::new();
+    for (args, want) in [
+        (&["bogus"][..], "bogus"),
+        (&["url"], "accepts 1 link, received 0"),
+        (&["url", "a", "b"], "accepts 1 link, received 2"),
+        (&["url", "x", "--sha256", "abc"], "64-character"),
+        (&["url", "x", "-R", "fast"], "fast"),
+        (&["url", "-i", "/nonexistent"], "/nonexistent"),
+        (&["social", "x", "-p", "9p"], "unknown preset"),
+        (&["torrent", "magnet:?x", "--torbox", "--p2p"], "pick one"),
+        (&["torrent", "magnet:?x", "--torbox", "--seed-time", "1h"], "isn't seeded from here"),
+        (&["torrent", "magnet:?x", "--seed-time", "-1h"], "negative"),
+        (&["torrent", "magnet:?x", "--seed-ratio", "-1"], "negative"),
+        (&["play", "https://x"], "no media player found"),
+        (&["web", "--network", "--local"], "not both"),
+        (&["tray", "--install-autostart", "--uninstall-autostart"], "not both"),
+        (&["serve", "nowhere"], "nowhere is not a directory"),
+        (&["serve", ".", "--insecure-no-auth", "--tls-cert", "x"], "set together"),
+    ] {
+        let e = rig.fails(args);
+        assert!(e.contains(want), "{args:?}: {e}");
+    }
+    assert!(!rig.path("sock").exists(), "started a daemon");
+    assert_eq!(rig.ok(&["--version"]), format!("godl version {}\n", env!("CARGO_PKG_VERSION")));
+    assert!(rig.ok(&["social", "--list-presets"]).starts_with("PRESET "));
+    assert!(rig.ok(&["connection"]).contains("Usage: godl connection"));
+    rig.ok(&["guide", "-o", "guide.html"]);
+    assert!(fs::read_to_string(rig.path("guide.html")).unwrap().contains("</html>"));
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        assert!(rig.ok(&["completion", shell]).contains("limit-rate"), "{shell}");
+    }
+}

@@ -68,7 +68,8 @@ function growing(tag, draw) {
     reset(y = 0) { g.n = STEP + Math.ceil(y / 40); },
   };
   const seen = new IntersectionObserver((e) => {
-    if (!e[0].isIntersecting) return;
+    // Several at once when one scrolls fast; the last says how it is now.
+    if (!e[e.length - 1].isIntersecting) return;
     g.n += STEP;
     draw();
     // Still in view, it wouldn't be heard of again.
@@ -630,6 +631,7 @@ function renderJobs() {
   place($('rows-now'), now.slice(0, moreJobs.n));
   place($('rows-done'), done.slice(0, Math.max(0, moreJobs.n - now.length)));
   moreJobs.of(list.length);
+  $('list').classList.toggle('many', Math.min(list.length, moreJobs.n) > STEP);
   if (focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
   $('g-done').hidden = !(now.length && done.length);
   $('cols').hidden = !list.length;

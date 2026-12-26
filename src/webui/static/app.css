@@ -267,6 +267,8 @@ input[type=checkbox], input[type=radio] { width: 22px; height: 22px; margin: 0; 
 .bar::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--line); }
 .bar i { position: absolute; top: 0; left: 0; bottom: 0; width: 100%; background: var(--go-bar); transform: scaleX(0); transform-origin: 0 0; }
 [data-s=active] .bar i { transition: transform 0.6s linear; }
+/* Hundreds of rows are too much for an old web view to draw anew 60 times a second. */
+.many .bar i { transition: none; }
 [data-s=paused] .bar i { background: var(--warn); }
 [data-s=failed] .bar i { background: var(--bad); }
 [data-s=canceled] .bar i { background: var(--edge); }

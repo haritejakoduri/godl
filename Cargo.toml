@@ -104,6 +104,7 @@ codegen-units = 1
 strip = true
 panic = "unwind"
 
-# See vendor/librqbit-tracker-comms/GODL.md.
+# See the GODL.md in each.
 [patch.crates-io]
+librqbit = { path = "vendor/librqbit" }
 librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }

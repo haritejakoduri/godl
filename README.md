@@ -887,7 +887,7 @@ src/
   format social urlname paths limiter mpv notify …
 installer/         godl-setup.exe
 build.rs           the icon and version inside the Windows programs
-vendor/            one dependency with a fix it needs; see its GODL.md
+vendor/            two dependencies with changes they need; see their GODL.md
 tests/             the built binary, end to end
 ```
 

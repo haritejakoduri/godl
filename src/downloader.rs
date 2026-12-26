@@ -7,15 +7,15 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicI64, Ordering},
+        atomic::{AtomicI64, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use futures_util::future::join_all;
 use reqwest::{Client, Method, StatusCode};
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -268,49 +268,51 @@ async fn run_chunked(cancel: &CancellationToken, client: &Client, opt: &Options,
         Ok(v) => v,
         Err(e) => return Outcome::failed(0, e),
     };
-    let done = AtomicI64::new(sidecar.chunks.iter().map(|c| c.done).sum());
     let n = sidecar.chunks.len();
-    let state = Mutex::new(sidecar);
-    let snapshot = || state.lock().unwrap().clone();
+    let shared = Arc::new(Chunked {
+        client: client.clone(),
+        opt: opt.clone(),
+        file,
+        done: AtomicI64::new(sidecar.chunks.iter().map(|c| c.done).sum()),
+        state: Mutex::new(sidecar),
+    });
+    let snapshot = || shared.state.lock().unwrap().clone();
 
-    let ignored = AtomicBool::new(false);
     let siblings = cancel.child_token();
     let ticker = async {
         let mut t = tokio::time::interval(SIDECAR_INTERVAL);
         loop {
             t.tick().await;
-            opt.report(done.load(Ordering::Relaxed), total);
+            opt.report(shared.done.load(Ordering::Relaxed), total);
             write_sidecar(&sc_path, &snapshot());
         }
     };
-    let chunks = join_all((0..n).map(|i| {
-        let (state, done, ignored, siblings, file) = (&state, &done, &ignored, &siblings, &file);
-        async move {
-            let r = siblings.run_until_cancelled(fetch_chunk(client, opt, file, state, i, done)).await;
-            match r {
-                Some(Err(e)) if e.is::<RangeIgnored>() => {
-                    ignored.store(true, Ordering::Relaxed);
-                    siblings.cancel();
-                    Ok(())
-                }
-                Some(r) => r,
-                None => Ok(()),
+    // A task each: in a single one, every packet of every connection would
+    // have to be handed to the same thread.
+    let mut tasks = JoinSet::new();
+    for i in 0..n {
+        let (shared, siblings) = (shared.clone(), siblings.clone());
+        tasks.spawn(async move {
+            let r = siblings.run_until_cancelled(shared.fetch(i)).await.unwrap_or(Ok(()));
+            if r.as_ref().is_err_and(|e| e.is::<RangeIgnored>()) {
+                siblings.cancel();
             }
-        }
-    }));
+            r
+        });
+    }
     let results = tokio::select! {
-        r = chunks => r,
+        r = tasks.join_all() => r,
         _ = ticker => unreachable!("the ticker never ends"),
     };
 
     // First: the cancellation it caused would mask the real reason, and
     // the partial file is unusable.
-    if ignored.load(Ordering::Relaxed) {
+    if results.iter().any(|r| r.as_ref().is_err_and(|e| e.is::<RangeIgnored>())) {
         return Outcome::failed(0, RangeIgnored.into());
     }
     let sidecar = snapshot();
     write_sidecar(&sc_path, &sidecar);
-    let bytes_done = done.load(Ordering::Relaxed);
+    let bytes_done = shared.done.load(Ordering::Relaxed);
     if let Some(e) = results.into_iter().find_map(Result::err) {
         return Outcome::failed(bytes_done, e);
     }
@@ -325,39 +327,43 @@ async fn run_chunked(cancel: &CancellationToken, client: &Client, opt: &Options,
     Outcome { bytes_done: total, result: Ok(()) }
 }
 
-async fn fetch_chunk(
-    client: &Client,
-    opt: &Options,
-    file: &Arc<fs::File>,
-    state: &Mutex<Sidecar>,
-    i: usize,
-    done: &AtomicI64,
-) -> Result<()> {
-    let c = state.lock().unwrap().chunks[i].clone();
-    let mut pos = c.start + c.done;
-    if pos >= c.end {
-        return Ok(());
+/// What the connections of one download share.
+struct Chunked {
+    client: Client,
+    opt: Options,
+    file: Arc<fs::File>,
+    state: Mutex<Sidecar>,
+    done: AtomicI64,
+}
+
+impl Chunked {
+    async fn fetch(&self, i: usize) -> Result<()> {
+        let c = self.state.lock().unwrap().chunks[i].clone();
+        let mut pos = c.start + c.done;
+        if pos >= c.end {
+            return Ok(());
+        }
+        let resp = self.opt.get(&self.client, Some(&format!("bytes={pos}-{}", c.end - 1))).await?;
+        match resp.status() {
+            StatusCode::PARTIAL_CONTENT => {}
+            StatusCode::OK => return Err(RangeIgnored.into()),
+            s => bail!("chunk [{},{}): unexpected status {}", c.start, c.end, httpx::status_text(s)),
+        }
+        let mut body = Body::new(resp);
+        while pos < c.end {
+            let Some(mut data) = body.next().await? else { break };
+            // Never outside this chunk's window, whatever the server sends:
+            // extra bytes would overwrite the next chunk's region.
+            data.truncate((c.end - pos).min(data.len() as i64) as usize);
+            self.opt.throttle(data.len()).await;
+            let n = data.len() as i64;
+            httpx::write_at(&self.file, data, pos as u64).await?;
+            pos += n;
+            self.state.lock().unwrap().chunks[i].done = pos - c.start;
+            self.done.fetch_add(n, Ordering::Relaxed);
+        }
+        Ok(())
     }
-    let resp = opt.get(client, Some(&format!("bytes={pos}-{}", c.end - 1))).await?;
-    match resp.status() {
-        StatusCode::PARTIAL_CONTENT => {}
-        StatusCode::OK => return Err(RangeIgnored.into()),
-        s => bail!("chunk [{},{}): unexpected status {}", c.start, c.end, httpx::status_text(s)),
-    }
-    let mut body = Body::new(resp);
-    while pos < c.end {
-        let Some(mut data) = body.next().await? else { break };
-        // Never outside this chunk's window, whatever the server sends:
-        // extra bytes would overwrite the next chunk's region.
-        data.truncate((c.end - pos).min(data.len() as i64) as usize);
-        opt.throttle(data.len()).await;
-        let n = data.len() as i64;
-        httpx::write_at(file, data, pos as u64).await?;
-        pos += n;
-        state.lock().unwrap().chunks[i].done = pos - c.start;
-        done.fetch_add(n, Ordering::Relaxed);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

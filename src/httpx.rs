@@ -6,12 +6,12 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use bytes::{Bytes, BytesMut};
-use futures_util::FutureExt;
 use reqwest::{
     Client, Method, Response, StatusCode,
     header::{HeaderMap, HeaderValue, LOCATION, RANGE},
     redirect::Policy,
 };
+use tokio::runtime::{Handle, RuntimeFlavor};
 use url::Url;
 
 use crate::reqhdr::HeaderSet;
@@ -28,11 +28,42 @@ pub const BINARY_FETCH_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// How much a transfer hands to disk and the rate limiter at once.
 pub const COPY_SIZE: usize = 256 * 1024;
+/// How long [`Body`] holds back what it has while gathering that much.
+const GATHER_TIME: Duration = Duration::from_millis(50);
 
 /// Picks the TLS implementation. More than one is compiled in through
 /// dependencies, and rustls refuses to guess between them.
+///
+/// Most servers go by the client's order of ciphers, which here is the
+/// cheapest first, as browsers have it: rustls would put AES-256 ahead of
+/// AES-128, and both ahead of ChaCha20 even without hardware for AES.
 pub fn init_tls() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let mut p = rustls::crypto::aws_lc_rs::default_provider();
+        let aes = has_aes();
+        p.cipher_suites.sort_by_key(|c| cipher_rank(&format!("{:?}", c.suite()), aes));
+        let _ = p.install_default();
+    });
+}
+
+/// Keeps TLS 1.3 ahead of 1.2, whose names have a "WITH".
+fn cipher_rank(name: &str, aes: bool) -> (bool, u8) {
+    let cost = match name {
+        n if n.contains("CHACHA20") => 1,
+        n if n.contains("AES_128") => 2 * u8::from(!aes),
+        _ => 3,
+    };
+    (name.contains("WITH"), cost)
+}
+
+fn has_aes() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    return std::arch::is_x86_feature_detected!("aes");
+    #[cfg(target_arch = "aarch64")]
+    return std::arch::is_aarch64_feature_detected!("aes");
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    false
 }
 
 fn builder(insecure: bool) -> reqwest::ClientBuilder {
@@ -130,9 +161,9 @@ pub fn status_text(s: StatusCode) -> String {
     }
 }
 
-/// Reads a response body in batches of up to [`COPY_SIZE`], so disk
-/// writes and limiter waits aren't paid per network packet, without ever
-/// waiting for a batch to fill.
+/// Reads a response body in batches of about [`COPY_SIZE`], or as much as
+/// comes within [`GATHER_TIME`], so disk writes and limiter waits aren't
+/// paid per network packet.
 pub struct Body {
     resp: Response,
     end: Option<Option<anyhow::Error>>,
@@ -147,18 +178,28 @@ impl Body {
     /// after everything received before it has been handed over.
     pub async fn next(&mut self) -> Result<Option<Bytes>> {
         let mut buf = BytesMut::new();
+        let deadline = tokio::time::sleep(GATHER_TIME);
+        tokio::pin!(deadline);
         while self.end.is_none() && buf.len() < COPY_SIZE {
             let chunk = if buf.is_empty() {
-                self.resp.chunk().await
+                let c = self.resp.chunk().await;
+                deadline.as_mut().reset(tokio::time::Instant::now() + GATHER_TIME);
+                c
             } else {
-                match self.resp.chunk().now_or_never() {
-                    Some(c) => c,
-                    None => break,
+                tokio::select! {
+                    biased;
+                    c = self.resp.chunk() => c,
+                    _ = &mut deadline => break,
                 }
             };
             match chunk {
                 Ok(Some(c)) if buf.is_empty() && c.len() >= COPY_SIZE => return Ok(Some(c)),
-                Ok(Some(c)) => buf.extend_from_slice(&c),
+                Ok(Some(c)) => {
+                    if buf.is_empty() {
+                        buf.reserve(COPY_SIZE + c.len());
+                    }
+                    buf.extend_from_slice(&c);
+                }
                 Ok(None) => self.end = Some(None),
                 Err(e) => self.end = Some(Some(e.without_url().into())),
             }
@@ -173,9 +214,13 @@ impl Body {
     }
 }
 
-/// Writes `data` at `pos` off the async threads, so a slow disk can't
-/// stall every other transfer.
+/// Writes `data` at `pos` in a way that a slow disk can't stall every
+/// other transfer. Where possible that means moving the others to another
+/// thread rather than this, whose processor has the data at hand.
 pub async fn write_at(file: &Arc<std::fs::File>, data: Bytes, pos: u64) -> std::io::Result<()> {
+    if Handle::current().runtime_flavor() == RuntimeFlavor::MultiThread {
+        return tokio::task::block_in_place(|| write_all_at(file, &data, pos));
+    }
     let file = file.clone();
     tokio::task::spawn_blocking(move || write_all_at(&file, &data, pos)).await.map_err(std::io::Error::other)?
 }
@@ -197,4 +242,60 @@ pub fn write_all_at(f: &std::fs::File, mut data: &[u8], mut pos: u64) -> std::io
         pos += n as u64;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    #[test]
+    fn cheapest_cipher_first() {
+        let order = |aes| {
+            let mut all = [
+                "TLS13_AES_256_GCM_SHA384",
+                "TLS13_AES_128_GCM_SHA256",
+                "TLS13_CHACHA20_POLY1305_SHA256",
+                "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+                "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+            ];
+            all.sort_by_key(|n| cipher_rank(n, aes));
+            all.map(|n| (n.contains("WITH"), n.split('_').find(|p| matches!(*p, "128" | "256" | "CHACHA20")).unwrap()))
+        };
+        let both = |a, b, c| [(false, a), (false, b), (false, c), (true, a), (true, b), (true, c)];
+        assert_eq!(order(true), both("128", "CHACHA20", "256"));
+        assert_eq!(order(false), both("CHACHA20", "128", "256"));
+        // The names really look like that.
+        let suites = rustls::crypto::aws_lc_rs::default_provider().cipher_suites;
+        let names: Vec<_> = suites.iter().map(|c| format!("{:?}", c.suite())).collect();
+        assert!(names.iter().any(|n| n == "TLS13_AES_128_GCM_SHA256"), "{names:?}");
+        assert!(names.iter().any(|n| n == "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"), "{names:?}");
+    }
+
+    /// Packets close together come as one batch; a pause ends it, and
+    /// what came before an error isn't lost.
+    #[tokio::test]
+    async fn body_gathers_but_does_not_wait_for_long() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut c, _) = l.accept().await.unwrap();
+            let _ = c.read(&mut [0; 4096]).await;
+            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n").await.unwrap();
+            for part in ["a", "b", "c"] {
+                c.write_all(part.as_bytes()).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(GATHER_TIME * 6).await;
+            c.write_all(b"d").await.unwrap();
+        });
+        let mut body = Body::new(client(Duration::from_secs(10)).unwrap().get(url).send().await.unwrap());
+        let start = std::time::Instant::now();
+        assert_eq!(body.next().await.unwrap().unwrap(), "abc");
+        assert!(start.elapsed() < GATHER_TIME * 5, "{:?}", start.elapsed());
+        assert_eq!(body.next().await.unwrap().unwrap(), "d");
+        assert!(body.next().await.is_err());
+    }
 }

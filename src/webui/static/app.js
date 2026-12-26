@@ -18,15 +18,19 @@ const el = (tag, props = {}, ...kids) => {
 
 // A pictogram from the sheet at the top of the page.
 function icon(name, cls) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('class', cls ? 'i ' + cls : 'i');
   svg.setAttribute('aria-hidden', 'true');
-  svg.append(document.createElementNS(ns, 'use'));
   setIcon(svg, name);
   return svg;
 }
-const setIcon = (svg, name) => svg.querySelector('use').setAttribute('href', '#i-' + name);
+// Its shape is copied. Drawn by way of <use>, it loses its colour in some
+// phones' web views, and a long list takes longer.
+function setIcon(svg, name) {
+  const from = $('i-' + name);
+  svg.setAttribute('viewBox', from.getAttribute('viewBox'));
+  svg.replaceChildren(from.firstElementChild.cloneNode());
+}
 const button = (label, name, onclick, cls = '') => el('button', { type: 'button', class: 'btn ' + cls, onclick }, name ? icon(name) : null, label);
 
 // Fills a bar this far, from 0 to 1, or shows it as busy where `part` is
@@ -47,6 +51,32 @@ if (!Element.prototype.replaceChildren) {
     this.textContent = '';
     this.append(...nodes);
   };
+}
+document.querySelectorAll('.i > use').forEach((u) => setIcon(u.parentNode, u.getAttribute('href').slice(3)));
+
+// Lists can hold thousands, which would take a phone seconds to draw. They
+// grow by this many whenever their end comes near, which `end`, put after
+// the last one, is there to notice.
+const STEP = 100;
+function growing(tag, draw) {
+  const g = {
+    n: STEP,
+    end: el(tag, { class: 'more', 'aria-hidden': 'true', hidden: true }),
+    // Whether there's more to come, of `all`.
+    of(all) { g.end.hidden = all <= g.n; },
+    // From the start again, or as far as what was `y` down the page.
+    reset(y = 0) { g.n = STEP + Math.ceil(y / 40); },
+  };
+  const seen = new IntersectionObserver((e) => {
+    if (!e[0].isIntersecting) return;
+    g.n += STEP;
+    draw();
+    // Still in view, it wouldn't be heard of again.
+    seen.unobserve(g.end);
+    seen.observe(g.end);
+  });
+  seen.observe(g.end);
+  return g;
 }
 
 // ---------- text ----------
@@ -324,6 +354,10 @@ let shiftHeld = false;
 document.addEventListener('pointerdown', (e) => { shiftHeld = e.shiftKey; }, true);
 document.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') shiftHeld = e.shiftKey; }, true);
 
+// A ring shows where the keyboard is; after a tap it's only in the way.
+document.addEventListener('keydown', () => document.documentElement.classList.add('keys'), true);
+document.addEventListener('pointerdown', () => document.documentElement.classList.remove('keys'), true);
+
 // Sets everything from the last one touched to this one, or this one
 // alone if shift isn't held.
 function setRange(order, last, key, on, set) {
@@ -537,13 +571,14 @@ function showSort() {
   $('browse-sort').value = prefs.entries || 'name';
   $('browse-sort-rev').textContent = prefs.entriesRev ? 'Back to the usual order' : 'Reverse the order';
 }
-$('job-sort').addEventListener('change', (e) => { setSort('jobs', e.target.value); renderJobs(); });
-document.querySelectorAll('.cols button').forEach((b) => b.addEventListener('click', () => { setSort('jobs', b.dataset.sort); renderJobs(); }));
+$('job-sort').addEventListener('change', (e) => { setSort('jobs', e.target.value); relistJobs(); });
+document.querySelectorAll('.cols button').forEach((b) => b.addEventListener('click', () => { setSort('jobs', b.dataset.sort); relistJobs(); }));
 
 let only = '';   // the status chosen above the list
 const chips = new Map(['', ...Object.keys(WORDS)].map((s) => {
   const n = el('b');
-  const chip = el('button', { type: 'button', onclick: () => { only = s; renderJobs(); } }, WORDS[s] || 'All', n);
+  // Half in view isn't enough for the browser to bring it in by itself.
+  const chip = el('button', { type: 'button', onclick: () => { only = s; relistJobs(); }, onfocus: () => chip.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }, WORDS[s] || 'All', n);
   $('chips').append(chip);
   return [s, { chip, n, last: {} }];
 }));
@@ -580,6 +615,9 @@ function place(ul, jobs) {
   }
 }
 
+const moreJobs = growing('div', renderJobs);
+$('rows-done').after(moreJobs.end);
+
 function renderJobs() {
   if (!state.loaded) return;
   const focused = document.activeElement;
@@ -589,8 +627,9 @@ function renderJobs() {
   const parted = !prefs.jobs || prefs.jobs === 'newest';
   const done = parted ? list.filter(over) : [];
   const now = parted ? list.filter((j) => !over(j)) : list;
-  place($('rows-now'), now);
-  place($('rows-done'), done);
+  place($('rows-now'), now.slice(0, moreJobs.n));
+  place($('rows-done'), done.slice(0, Math.max(0, moreJobs.n - now.length)));
+  moreJobs.of(list.length);
   if (focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
   $('g-done').hidden = !(now.length && done.length);
   $('cols').hidden = !list.length;
@@ -601,8 +640,12 @@ function renderJobs() {
   $('job-tools').hidden = !$('back').hidden || here.view !== 'downloads' || state.jobs.size === 0;
   renderSelection();
 }
-$('job-filter').addEventListener('input', renderJobs);
-$('show-all').addEventListener('click', () => { only = ''; $('job-filter').value = ''; $('job-find').classList.remove('open'); renderJobs(); });
+function relistJobs() {
+  moreJobs.reset();
+  renderJobs();
+}
+$('job-filter').addEventListener('input', relistJobs);
+$('show-all').addEventListener('click', () => { only = ''; $('job-filter').value = ''; $('job-find').classList.remove('open'); relistJobs(); });
 
 // ---------- selecting downloads ----------
 
@@ -650,7 +693,7 @@ function fitting(action) {
 
 function renderSelection() {
   const n = state.selected.size;
-  document.body.classList.toggle('selecting', state.selecting);
+  document.documentElement.classList.toggle('selecting', state.selecting);
   $('selbar').hidden = !state.selecting;
   for (const [id, row] of state.rows) showSelected(row, id);
   if (!state.selecting) return;
@@ -721,7 +764,7 @@ function renderMeter() {
   }
   const on = running > 0 || (seeding > 0 && up > 0);
   $('meter').hidden = !on;
-  document.body.classList.toggle('has-meter', on);
+  document.documentElement.classList.toggle('has-meter', on);
   if (!on) { trace.length = 0; return; }
   const what = running ? 'down' : 'up', now = Date.now();
   if (trace.what !== what) { trace.length = 0; trace.what = what; }
@@ -783,7 +826,7 @@ const D = {
 
 function openDetail(id) {
   const was = D.id;
-  document.body.classList.toggle('detail-open', !!id);
+  document.documentElement.classList.toggle('detail-open', !!id);
   $('detail').hidden = !id;
   if (id === was) return;
   Object.assign(D, { id, data: null, final: '', choice: null });
@@ -881,8 +924,9 @@ function fileText(f) {
 // place: there can be thousands, asked for every two seconds.
 function fileList(choose, open) {
   const where = el('p', { class: 'f-in' }), ul = el('ul', { class: 'files' });
-  let rows = [], files = [], order = [], paths = [], anchor = null;
-  const make = (f, i, dir) => {
+  let rows = [], files = [], order = [], paths = [], anchor = null, dir = '', shown = null;
+  const more = growing('li', () => shown && list.show(...shown));
+  const make = (f, i) => {
     const rest = f.path.slice(dir.length), cut = rest.lastIndexOf('/') + 1;
     const name = el('span', {}, cut ? el('em', { text: rest.slice(0, cut) }) : null, rest.slice(cut));
     const text = el('small'), bar = el('div', { class: 'bar', 'aria-hidden': 'true' });
@@ -898,26 +942,30 @@ function fileList(choose, open) {
     const inner = open ? el('button', { type: 'button', onclick: () => open(files[i]) }, name, text, icon('open')) : el(box ? 'label' : 'div', {}, box, name, text);
     return { li: el('li', { class: 'file' }, inner, bar), box, text, bar, last: {} };
   };
-  return {
+  const list = {
     nodes: [where, ul],
-    show(list, on, changed) {
-      const same = paths.length === list.length && paths.every((p, i) => p === list[i].path);
+    show(all, on, changed) {
+      shown = [all, on, changed];
+      const same = paths.length === all.length && paths.every((p, i) => p === all[i].path);
       if (!same) {
-        paths = list.map((f) => f.path);
+        paths = all.map((f) => f.path);
         order = paths.map((_, i) => i).sort((a, b) => collator.compare(paths[a], paths[b]));
-      }
-      files = order.map((i) => list[i]);
-      if (!same) {
-        const dir = list.length > 1 ? commonFolder(paths) : (/^.*\//.exec(paths[0]) || [''])[0];
+        dir = all.length > 1 ? commonFolder(paths) : (/^.*\//.exec(paths[0]) || [''])[0];
         where.textContent = dir ? 'In ' + dir : '';
         where.hidden = !dir;
         anchor = null;
-        rows = files.map((f, i) => make(f, i, dir));
-        ul.classList.toggle('long', list.length > 100);
-        ul.replaceChildren(...rows.map((r) => r.li));
+        rows = [];
+        more.reset();
+        ul.classList.toggle('long', all.length > 100);
+        ul.replaceChildren(more.end);
       }
-      files.forEach((f, i) => {
-        const row = rows[i], wanted = !on || on(f), part = f.length > 0 ? (f.done || 0) / f.length : 0;
+      files = order.map((i) => all[i]);
+      const next = files.slice(rows.length, more.n).map((f, i) => make(f, rows.length + i));
+      rows.push(...next);
+      more.end.before(...next.map((r) => r.li));
+      more.of(files.length);
+      rows.forEach((row, i) => {
+        const f = files[i], wanted = !on || on(f), part = f.length > 0 ? (f.done || 0) / f.length : 0;
         set(row, 'text', fileText(f), (v) => (row.text.textContent = v));
         set(row, 'part', part > 0 && part < 1 ? part.toFixed(4) : '0', (v) => setBar(row.bar, v));
         set(row, 'off', !wanted || (!on && !!f.skipped), (v) => row.li.classList.toggle('off', v));
@@ -927,6 +975,7 @@ function fileList(choose, open) {
       });
     },
   };
+  return list;
 }
 
 const sizeOf = (files) => files.reduce((n, f) => n + Math.max(0, f.length), 0);
@@ -1353,7 +1402,7 @@ function openFolder([conn, ...dirs]) {
   const path = '/' + dirs.map((d) => d + '/').join('');
   $('conns').hidden = !!conn;
   $('browser').hidden = !conn;
-  document.body.classList.toggle('has-browser', !!conn);
+  document.documentElement.classList.toggle('has-browser', !!conn);
   if (!conn) { browse.conn = null; renderConnections(); return; }
   if (browse.conn === conn && browse.path === path) return;
   Object.assign(browse, { conn, path, entries: null, anchor: null });
@@ -1372,6 +1421,7 @@ function openFolder([conn, ...dirs]) {
 async function loadFolder() {
   const { conn, path } = browse, seq = ++browse.seq;
   $('entries').replaceChildren();
+  moreEntries.of(0);
   $('entries-empty').hidden = true;
   $('browse-dock').hidden = true;
   say($('browse-msg'), 'Opening…');
@@ -1380,8 +1430,9 @@ async function loadFolder() {
     if (seq !== browse.seq) return;
     browse.entries = r.entries;
     say($('browse-msg'), '');
-    renderFolder();
-    window.scrollTo(0, scrolls.get(here.hash) || 0);
+    const y = scrolls.get(here.hash) || 0;
+    renderFolder(y);
+    window.scrollTo(0, y);
   } catch (err) { if (seq === browse.seq) say($('browse-msg'), err.message, 'err'); }
 }
 
@@ -1399,10 +1450,21 @@ function pickEntries() {
   });
 }
 
-function renderFolder() {
+const moreEntries = growing('div', drawEntries);
+$('entries').after(moreEntries.end);
+
+function renderFolder(y = 0) {
   if (!browse.entries) return;
-  const list = browse.shown = pickEntries();
-  browse.rows = new Map(list.map((e) => {
+  browse.shown = pickEntries();
+  browse.rows = new Map();
+  $('entries').replaceChildren();
+  moreEntries.reset(y);
+  drawEntries();
+  $('entries-empty').hidden = browse.shown.length > 0;
+  $('entries-empty').textContent = browse.entries.length ? 'Nothing in this folder matches.' : 'This folder is empty.';
+}
+function drawEntries() {
+  for (const e of browse.shown.slice(browse.rows.size, moreEntries.n)) {
     const box = el('input', { type: 'checkbox', 'aria-label': 'Select ' + e.name });
     box.addEventListener('click', () => selectEntry(e.path, box.checked));
     const type = e.dir ? 'folder' : typeOf(e.name) || 'file';
@@ -1416,11 +1478,10 @@ function renderFolder() {
       el('span', { class: 'r-line', text: joined([!e.dir && e.size >= 0 && bytes(e.size), e.modified && new Date(e.modified * 1000).toLocaleDateString([], { dateStyle: 'medium' })]) }),
       el('div', { class: 'r-acts' }, isMedia(type) ? el('button', { type: 'button', class: 'ib', 'aria-label': 'Play ' + e.name, title: 'Play', onclick: () => openPlayer({ kind: 'webdav', conn: browse.conn, path: e.path }, e.name) }, icon('play')) : null),
       el('div', { class: 'bar', 'aria-hidden': 'true' }));
-    return [e.path, { li, box }];
-  }));
-  $('entries').replaceChildren(...[...browse.rows.values()].map((r) => r.li));
-  $('entries-empty').hidden = list.length > 0;
-  $('entries-empty').textContent = browse.entries.length ? 'Nothing in this folder matches.' : 'This folder is empty.';
+    $('entries').append(li);
+    browse.rows.set(e.path, { li, box });
+  }
+  moreEntries.of(browse.shown.length);
   renderEntrySelection();
 }
 
@@ -1448,7 +1509,7 @@ $('browse-all').addEventListener('change', (e) => {
   for (const en of browse.shown) if (e.target.checked) browse.selected.add(en.path); else browse.selected.delete(en.path);
   renderEntrySelection();
 });
-$('browse-filter').addEventListener('input', renderFolder);
+$('browse-filter').addEventListener('input', () => renderFolder());
 $('browse-sort').addEventListener('change', (e) => { setSort('entries', e.target.value); renderFolder(); });
 
 $('browse-dl').addEventListener('click', async () => {
@@ -1495,7 +1556,8 @@ document.querySelectorAll('[name=share-who]').forEach((r) => r.addEventListener(
 $('share-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const login = $('share-password').checked;
-  if (login && !($('share-user').value.trim() && $('share-pass').value)) { say($('share-msg'), 'Choose a username and a password first.', 'err'); return; }
+  const missing = login && ['share-user', 'share-pass'].find((id) => !$(id).value.trim());
+  if (missing) { say($('share-msg'), 'Choose a username and a password first.', 'err'); $(missing).focus(); return; }
   say($('share-msg'), '');
   try {
     applyShare(await api('POST', 'api/share', {
@@ -1508,6 +1570,8 @@ $('share-form').addEventListener('submit', async (e) => {
     window.scrollTo(0, 0);
   } catch (err) { say($('share-msg'), err.message, 'err'); }
 });
+// What was wrong is being put right.
+for (const f of ['conn', 'share']) $(f + '-form').addEventListener('input', () => say($(f + '-msg'), ''));
 $('share-stop').addEventListener('click', async () => {
   try { await api('DELETE', 'api/share'); applyShare(null); toast('No longer shared'); } catch (err) { toast(err.message, true); }
 });
@@ -1568,7 +1632,7 @@ function settingsChanged() {
   $('s-tb-default').closest('.switch').hidden = $('s-tb-keep').closest('.switch').hidden = !key && !$('s-tb-key').value;
   const changed = JSON.stringify(readSettings()) !== fillSettings.was;
   $('settings-dock').hidden = !changed;
-  document.body.classList.toggle('has-dock', changed);
+  document.documentElement.classList.toggle('has-dock', changed);
   if (changed) say($('settings-msg'), 'Not saved yet');
 }
 $('settings-form').addEventListener('input', settingsChanged);
@@ -2076,7 +2140,7 @@ async function init() {
     state.info = await api('GET', 'api/state');
   } catch (err) { if ($('banner').hidden) banner(err.message); return; }
   const { version, android, downloads, presets, share } = state.info;
-  document.body.classList.toggle('app', !!android);
+  document.documentElement.classList.toggle('app', !!android);
   const where = android ? 'this phone' : 'the computer godl runs on';
   document.querySelectorAll('.where').forEach((n) => (n.textContent = where));
   $('version').textContent = version;

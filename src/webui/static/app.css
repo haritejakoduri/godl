@@ -58,7 +58,11 @@
 
 * { box-sizing: border-box; }
 [hidden], .app .not-app { display: none !important; }
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: var(--bg); }
+html {
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: var(--bg);
+  /* What's reached with the keyboard doesn't end up under a bar. */
+  scroll-padding: calc(4rem + env(safe-area-inset-top)) 0 calc(var(--foot) + var(--dock) + 8px);
+}
 body {
   margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
   font: 16px/1.4 var(--sans); -webkit-tap-highlight-color: transparent;
@@ -74,6 +78,12 @@ em { font-style: normal; }
 .i { width: 24px; height: 24px; fill: currentColor; flex: none; display: block; }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 :focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+/* Older web views can't tell a tap from a key; the script does. */
+@supports not selector(:focus-visible) {
+  :focus { outline: 0; }
+  .keys :focus, textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):not([type=range]):focus { outline: 3px solid var(--link); outline-offset: 2px; }
+  .keys .nav :focus, .keys .head :focus, .keys .player :focus { outline-color: #fff; outline-offset: -4px; }
+}
 .nav :focus-visible, .head :focus-visible, .player :focus-visible { outline-color: #fff; outline-offset: -4px; }
 
 button, select, input, textarea { font: inherit; color: inherit; }
@@ -101,7 +111,7 @@ button:disabled { cursor: default; }
 .btn:disabled { background: var(--sunk); border-color: var(--sunk); color: var(--muted); }
 .filebtn { position: relative; }
 .filebtn input { position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 0; }
-.filebtn:focus-within { outline: 3px solid var(--link); outline-offset: 2px; }
+.keys .filebtn:focus-within { outline: 3px solid var(--link); outline-offset: 2px; }
 
 input[type=text], input[type=url], input[type=password], input[type=number], input[type=search], select, textarea {
   width: 100%; min-width: 0; min-height: 44px; padding: 8px 12px; margin: 0;
@@ -109,7 +119,11 @@ input[type=text], input[type=url], input[type=password], input[type=number], inp
 }
 textarea { display: block; resize: vertical; overflow-wrap: anywhere; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
-select { text-overflow: ellipsis; }
+select {
+  padding-right: 36px; text-overflow: ellipsis; -webkit-appearance: none; appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23868e9a' d='M5 8h14l-7 9z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center; background-size: 14px;
+}
 input[type=checkbox], input[type=radio] { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--go); cursor: pointer; }
 
 .hint, .msg { font-size: 0.9375rem; color: var(--muted); }
@@ -152,10 +166,11 @@ input[type=checkbox], input[type=radio] { width: 22px; height: 22px; margin: 0; 
 /* Search and sorting shrink to their pictograms where there's no room. */
 .find, .pick { position: relative; display: flex; align-items: center; height: 44px; border-radius: var(--radius); }
 .find .i, .pick .i { margin: 0 10px; }
-.pick select, .tight .find input { position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.pick select, .tight .find input { position: absolute; top: 0; left: 0; width: 100%; height: 100%; padding: 0; opacity: 0; cursor: pointer; }
+.tight .pick { overflow: hidden; }
 .tight .tools .ib span { display: none; }
 .tight .find.open { position: absolute; left: var(--pad); right: 8px; background: var(--bg); color: var(--muted); }
-.tight .find.open input { padding-left: 44px; opacity: 1; background: none; border-color: transparent; color: var(--ink); cursor: text; }
+.tight .find.open input { padding: 8px 12px 8px 44px; opacity: 1; background: none; border-color: transparent; color: var(--ink); cursor: text; }
 
 .banner { padding: 10px var(--pad); background: var(--warn-tile); color: #11151b; font-weight: 600; }
 
@@ -176,12 +191,17 @@ input[type=checkbox], input[type=radio] { width: 22px; height: 22px; margin: 0; 
 
 /* ---------- lists ---------- */
 
-.chips { display: flex; overflow-x: auto; padding: 12px calc(var(--pad) - 8px) 4px var(--pad); scrollbar-width: none; }
+/* Lies over the last of a list that goes on, so as to come into view first. */
+.more { visibility: hidden; height: 1500px; margin-top: -1500px; pointer-events: none; }
+
+.chips { display: flex; overflow-x: auto; scroll-padding: 0 48px; padding: 12px calc(var(--pad) - 8px) 4px var(--pad); scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
 .chips button {
-  flex: none; min-height: 36px; margin-right: 8px; padding: 4px 12px; border: 1px solid var(--line); border-radius: var(--radius);
+  position: relative; flex: none; min-height: 36px; margin-right: 8px; padding: 4px 12px; border: 1px solid var(--line); border-radius: var(--radius);
   background: none; font-size: 0.9375rem; font-weight: 600;
 }
+/* Room for a finger around what looks smaller. */
+.chips button::after, .facts dd > button::after { content: ""; position: absolute; top: -8px; bottom: -8px; left: -4px; right: -4px; }
 .chips b { margin-left: 4px; font-weight: 400; color: var(--muted); font-feature-settings: "tnum"; }
 .chips button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
 .chips button[aria-pressed=true] b { color: inherit; }
@@ -223,7 +243,7 @@ input[type=checkbox], input[type=radio] { width: 22px; height: 22px; margin: 0; 
 }
 .tile input { position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; }
 .tile .tick { display: none; }
-.tile:focus-within { outline: 3px solid var(--link); outline-offset: 2px; }
+.keys .tile:focus-within { outline: 3px solid var(--link); outline-offset: 2px; }
 [data-s=active] .tile { background: var(--go); color: #fff; }
 [data-s=queued] .tile { background: none; box-shadow: inset 0 0 0 2px var(--link); color: var(--link); }
 [data-s=paused] .tile { background: var(--warn-tile); color: #11151b; }
@@ -276,7 +296,7 @@ input[type=checkbox], input[type=radio] { width: 22px; height: 22px; margin: 0; 
 .facts { margin-top: 16px; }
 .facts dt { margin-top: 12px; font-size: 0.875rem; color: var(--muted); }
 .facts dd { overflow-wrap: anywhere; }
-.facts dd > button { border: 0; padding: 4px 8px 4px 0; background: none; color: var(--link); font-size: 0.875rem; font-weight: 600; }
+.facts dd > button { position: relative; border: 0; padding: 4px 8px 4px 0; background: none; color: var(--link); font-size: 0.875rem; font-weight: 600; }
 .d-files { margin-top: 24px; }
 
 /* ---------- lists of files ---------- */
@@ -474,9 +494,9 @@ form > .field:first-child { margin-top: 0; }
 #p-play .i { width: 32px; height: 32px; }
 .p-opts { grid-area: 2 / 1; display: flex; align-items: center; }
 #p-full { grid-area: 2 / 3; justify-self: end; }
-.p-opt { position: relative; display: flex; align-items: center; justify-content: center; flex: none; width: 44px; height: 44px; border-radius: var(--radius); }
-.p-opt select { position: absolute; top: 0; left: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.p-opt:focus-within { outline: 3px solid #fff; outline-offset: -4px; }
+.p-opt { position: relative; display: flex; align-items: center; justify-content: center; flex: none; width: 44px; height: 44px; border-radius: var(--radius); overflow: hidden; }
+.p-opt select { position: absolute; top: 0; left: 0; width: 100%; height: 100%; padding: 0; opacity: 0; cursor: pointer; }
+.keys .p-opt:focus-within { outline: 3px solid #fff; outline-offset: -4px; }
 .p-vol { display: none; align-items: center; }
 .p-vol input { width: 5.5rem; margin-right: 8px; }
 .quiet { cursor: none; }
@@ -594,7 +614,7 @@ form > .field:first-child { margin-top: 0; }
 .head:not(.tight) .find input { padding-left: 40px; }
 .head:not(.tight) .find .i { position: absolute; left: 0; width: 20px; height: 20px; color: var(--muted); }
 .head:not(.tight) .pick { flex: none; margin-left: 8px; }
-.head:not(.tight) .pick select { position: static; opacity: 1; width: auto; padding-left: 40px; }
+.head:not(.tight) .pick select { position: static; opacity: 1; width: auto; padding: 8px 36px 8px 40px; }
 .head:not(.tight) .pick .i { position: absolute; left: 0; width: 20px; height: 20px; color: var(--muted); pointer-events: none; }
 .head:not(.tight) #sel-start { flex: none; margin-left: 8px; border: 1px solid var(--edge); padding: 0 14px; }
 
@@ -623,6 +643,7 @@ form > .field:first-child { margin-top: 0; }
 
 @media (min-width: 1024px) {
   body { font-size: 15px; }
+  html { scroll-padding-top: 8rem; }
   :root { --side: 15rem; }
   .nav { padding-top: 20px; }
   .nav a { flex-direction: row; justify-content: flex-start; height: 3rem; padding: 0 20px; font-size: 1rem; }

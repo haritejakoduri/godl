@@ -804,9 +804,7 @@ fn the_serve_form_checks_itself() {
     ui.shows("error: address in use");
 }
 
-/// Needs the real file server.
 #[tokio::test]
-#[ignore = "fileserver is a stub until its port is merged"]
 async fn serving_starts_and_stops() {
     let mut ui = serving("0.0.0.0", "0");
     ui.press("G\n");
@@ -828,7 +826,7 @@ async fn serving_starts_and_stops() {
 
 #[test]
 fn the_banner_says_how_to_connect() {
-    let mut share = Share { root: "/srv".into(), host: String::new(), port: 8080, tls: false, allow_write: false, username: String::new() };
+    let mut share = Share { root: "/srv".into(), host: String::new(), port: 8080, tls: false, allow_write: false, username: String::new(), _server: None };
     let lines = serve::banner(&share, &["http://127.0.0.1:8080/".into(), "http://192.168.1.50:8080/".into()]).join("\n");
     for want in ["/srv", "WebDAV: http://192.168.1.50:8080/dav/)", "No authentication", "--url http://192.168.1.50:8080/dav/"] {
         assert!(lines.contains(want), "{want}:\n{lines}");

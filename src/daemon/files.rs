@@ -1,5 +1,5 @@
-//! What a job is made of: listings with per-file progress, and choosing
-//! among a torrent's files.
+//! What a job is made of: listings with per-file progress, choosing among
+//! a torrent's files, and the .torrent itself.
 
 use std::{
     collections::HashSet,
@@ -8,12 +8,15 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use percent_encoding::percent_decode_str;
+use sha2::{Digest, Sha256};
+use url::Url;
 
 use super::{Daemon, FileEntry, TORRENT_INFO_TIMEOUT, parts::Parts};
 use crate::{
     downloader::SIDECAR_SUFFIX,
-    paths,
+    httpx, jobreq, paths,
     store::{Job, JobStatus, JobType},
     torrent::{FileInfo, Selection},
     webdav,
@@ -22,12 +25,53 @@ use crate::{
 /// A torrent can hold tens of thousands; nobody reads that far.
 const MAX_FILES: usize = 5000;
 
+/// Real ones run from a few KB to a couple of MB.
+pub(super) const MAX_TORRENT: usize = 16 << 20;
+
 pub(super) fn entries(files: Vec<FileInfo>) -> Vec<FileEntry> {
     let entry = |(index, f): (usize, FileInfo)| FileEntry { index, path: f.path, length: f.len, done: f.done, skipped: !f.selected };
     files.into_iter().enumerate().map(entry).collect()
 }
 
 impl Daemon {
+    /// Fetches a .torrent that's on the web and returns its path. Any other
+    /// source is returned as it is.
+    pub(super) async fn local_torrent(&self, source: String) -> Result<String> {
+        if !jobreq::is_web(&source) {
+            return Ok(source);
+        }
+        let url = Url::parse(&source).context("invalid URL")?;
+        let fetch = async {
+            let resp = httpx::client(httpx::METADATA_TIMEOUT)?.get(url.clone()).send().await.map_err(httpx::plain)?;
+            if !resp.status().is_success() {
+                return Err(httpx::refused(resp.status()));
+            }
+            Ok(axum::body::to_bytes(axum::body::Body::from_stream(resp.bytes_stream()), MAX_TORRENT).await?)
+        };
+        let data = fetch.await.context("fetching the .torrent")?;
+        self.keep_torrent(&percent_decode_str(url.path()).decode_utf8_lossy(), &data)
+    }
+
+    /// Saves a .torrent that isn't a file on this machine, and returns the
+    /// path to add it by.
+    pub(super) fn keep_torrent(&self, name: &str, data: &[u8]) -> Result<String> {
+        if data.first() != Some(&b'd') {
+            bail!("that isn't a .torrent file");
+        }
+        let safe = |c: char| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' };
+        let name: String = paths::base_name(name).chars().map(safe).collect();
+        let name = match name.trim_matches(['.', '_']) {
+            "" => "upload",
+            n => n.trim_end_matches(".torrent"),
+        };
+        let dir = self.data_dir.join("uploads");
+        paths::create_private_dir(&dir)?;
+        // The same one again is the same file.
+        let path = dir.join(format!("{}-{name}.torrent", hex::encode(&Sha256::digest(data)[..4])));
+        paths::write_private(&path, data)?;
+        Ok(paths::to_string(&path))
+    }
+
     pub(super) fn running_parts(&self, id: &str) -> Option<Arc<Parts>> {
         self.runtime(id)?.live.lock().unwrap().parts.clone()
     }
@@ -44,6 +88,15 @@ impl Daemon {
             return Ok((files, capped(n), live));
         }
         let mut files = on_disk(&job);
+        if let [f] = &mut files[..]
+            && job.kind == JobType::Url
+            && !job.status.finished()
+        {
+            // Fetched over several connections, it's as large as it's going
+            // to be from the start.
+            let v = self.view(job.clone()).job;
+            (f.done, f.length) = (v.bytes_done, v.bytes_total.max(0));
+        }
         let any = !files.is_empty();
         let mut note = match job.kind {
             _ if job.status.finished() => "",

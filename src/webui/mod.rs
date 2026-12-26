@@ -23,7 +23,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use self::{
     events::Broadcaster,
-    media::Source,
+    media::{Source, is_media},
     player::{OpenRequest, Player},
 };
 use crate::{

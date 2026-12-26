@@ -19,8 +19,8 @@ use tokio::net::TcpListener;
 use super::{Daemon, SNAPSHOT_INTERVAL, webapi};
 use crate::{
     fileserver::{self, Share},
-    guide, httpserve,
-    store::{DEFAULT_WEBUI_PORT, JobStatus, JobType, Settings},
+    guide, httpserve, paths,
+    store::{DEFAULT_WEBUI_PORT, Job, JobStatus, JobType, Settings},
     webcert,
     webui::{self, Auth, Broadcaster, Player},
 };
@@ -93,6 +93,10 @@ struct WebJob {
     status: JobStatus,
     source: String,
     output: String,
+    /// Of a torrent or video, once it's known. The others' show in their
+    /// source and output.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    name: String,
     done: i64,
     total: i64,
     speed: f64,
@@ -202,7 +206,13 @@ impl Daemon {
 
     /// One frame of the page's live feed.
     pub(super) fn web_payload(&self) -> Vec<u8> {
+        let name = |j: &Job| match (j.kind, j.resolved_paths.first()) {
+            (JobType::Url | JobType::WebDav, _) => String::new(),
+            (_, Some(p)) => paths::base_name(p),
+            _ => j.options.title.clone(),
+        };
         let job = |v: super::JobView| WebJob {
+            name: name(&v.job),
             id: v.job.id,
             kind: v.job.kind,
             status: v.job.status,

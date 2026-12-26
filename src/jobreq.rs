@@ -1,4 +1,5 @@
-//! Resolves where a new download lands, the same way for every front end.
+//! Resolves what a new download is and where it lands, the same way for
+//! every front end.
 
 use std::{collections::HashSet, fs};
 
@@ -15,6 +16,17 @@ pub fn output_path(output: &str, name: &str) -> Result<String> {
     let dir = paths::downloads_dir()?;
     let p = if name.is_empty() { dir } else { dir.join(name) };
     paths::resolve_output(&paths::to_string(&p))
+}
+
+/// What the daemon can open a torrent by: a magnet link or a link to a
+/// .torrent as it is, a .torrent file by its full path. The daemon runs in
+/// another directory.
+pub fn torrent_source(s: &str) -> Result<String> {
+    if s.starts_with("magnet:") || is_web(s) { Ok(s.into()) } else { paths::resolve_output(s) }
+}
+
+pub fn is_web(s: &str) -> bool {
+    ["https://", "http://"].iter().any(|p| s.get(..p.len()).is_some_and(|q| q.eq_ignore_ascii_case(p)))
 }
 
 /// Picks each link's destination file, given the name derived for each.
@@ -54,6 +66,14 @@ mod tests {
         let mut t = HashSet::new();
         let got: Vec<_> = ["a.zip", "a.zip", "a.zip", "b", "b", ".rc", ".rc"].iter().map(|n| unique_name(n, &mut t)).collect();
         assert_eq!(got, ["a.zip", "a (2).zip", "a (3).zip", "b", "b (2)", ".rc", ".rc (2)"]);
+    }
+
+    #[test]
+    fn torrents_are_opened_by_link_or_full_path() {
+        for link in ["magnet:?xt=urn:btih:abc", "https://a/b.torrent", "HTTP://a/b.torrent"] {
+            assert_eq!(torrent_source(link).unwrap(), link);
+        }
+        assert!(std::path::Path::new(&torrent_source("b.torrent").unwrap()).is_absolute());
     }
 
     #[test]

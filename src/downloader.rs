@@ -157,7 +157,7 @@ async fn probe(client: &Transfer, opt: &Options) -> Result<(bool, i64)> {
             Ok((true, total.unwrap_or(-1)))
         }
         StatusCode::OK => Ok((false, httpx::content_length(&r))),
-        s => bail!("unexpected status probing {}: {}", opt.url, httpx::status_text(s)),
+        s => Err(httpx::refused(s)),
     }
 }
 
@@ -187,7 +187,7 @@ async fn run_single(cancel: &CancellationToken, client: &Transfer, opt: &Options
             }
             // The offset is the end: the file was complete already.
             StatusCode::RANGE_NOT_SATISFIABLE if written > 0 && written == total => return Ok(()),
-            s => bail!("unexpected status: {}", httpx::status_text(s)),
+            s => return Err(httpx::refused(s)),
         }
         let mut body = Body::new(resp);
         let mut last = Instant::now();
@@ -347,7 +347,7 @@ impl Chunked {
         match resp.status() {
             StatusCode::PARTIAL_CONTENT => {}
             StatusCode::OK => return Err(RangeIgnored.into()),
-            s => bail!("chunk [{},{}): unexpected status {}", c.start, c.end, httpx::status_text(s)),
+            s => return Err(httpx::refused(s)),
         }
         let mut body = Body::new(resp);
         while pos < c.end {

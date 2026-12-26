@@ -2,9 +2,9 @@
 //! right for a release manifest and catastrophic for a 40GB file, so the
 //! two are built separately.
 
-use std::{sync::Arc, time::Duration};
+use std::{error::Error, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use bytes::{Bytes, BytesMut};
 use reqwest::{
     Client, Method, RequestBuilder, Response, StatusCode,
@@ -118,21 +118,20 @@ impl Transfer {
     /// Sends the request `make` describes, and once more with a client for
     /// HTTP/2 to the few servers that speak nothing else.
     pub async fn send(&self, make: impl Fn(&Client) -> RequestBuilder) -> Result<Response> {
-        match header_timeout(make(&self.client)).await {
-            Err(e) if refused_http1(&e) => {
-                let b = Self::builder(self.insecure, self.redirects).http2_initial_stream_window_size(HTTP2_WINDOW);
-                let client = b.http2_initial_connection_window_size(HTTP2_WINDOW).build().context("building an HTTP client")?;
-                header_timeout(make(&client)).await
-            }
-            r => r,
+        let mut sent = header_timeout(make(&self.client)).await?;
+        if sent.as_ref().is_err_and(refused_http1) {
+            let b = Self::builder(self.insecure, self.redirects).http2_initial_stream_window_size(HTTP2_WINDOW);
+            let client = b.http2_initial_connection_window_size(HTTP2_WINDOW).build().context("building an HTTP client")?;
+            sent = header_timeout(make(&client)).await?;
         }
+        sent.map_err(plain)
     }
 }
 
 /// Whether the server ended the TLS handshake for want of a protocol both
 /// sides speak.
-fn refused_http1(e: &anyhow::Error) -> bool {
-    e.chain().any(|mut e| {
+fn refused_http1(e: &reqwest::Error) -> bool {
+    causes(e).any(|mut e| {
         // Not in the chain: what an io::Error is made from.
         while let Some(inner) = e.downcast_ref::<std::io::Error>().and_then(|e| e.get_ref()) {
             e = inner;
@@ -146,13 +145,29 @@ pub fn client(timeout: Duration) -> Result<Client> {
     builder(false).timeout(timeout).build().context("building an HTTP client")
 }
 
-/// Sends a request, failing if the headers don't arrive in time. Errors
-/// omit the URL, which can hold a token.
-async fn header_timeout(req: RequestBuilder) -> Result<Response> {
-    match tokio::time::timeout(HEADER_TIMEOUT, req.send()).await {
-        Ok(r) => Ok(r.map_err(reqwest::Error::without_url)?),
-        Err(_) => bail!("timed out waiting for the server to answer"),
-    }
+/// Sends a request, failing if the headers don't arrive in time.
+async fn header_timeout(req: RequestBuilder) -> Result<reqwest::Result<Response>> {
+    let sent = tokio::time::timeout(HEADER_TIMEOUT, req.send()).await;
+    sent.map_err(|_| anyhow!("timed out waiting for the server to answer"))
+}
+
+fn causes(e: &reqwest::Error) -> impl Iterator<Item = &(dyn Error + 'static)> {
+    std::iter::successors(Some(e as &(dyn Error + 'static)), |&e| e.source())
+}
+
+/// What went wrong with a request, as someone waiting for a download wants
+/// to read it: the innermost cause. The layers around that only say that it
+/// went wrong, and one of them the URL, which can hold a token.
+pub fn plain(e: reqwest::Error) -> anyhow::Error {
+    let e = e.without_url();
+    let cause = causes(&e).last().map(|c| c.to_string()).unwrap_or_default();
+    let cause = cause.split(" (os error").next().unwrap_or_default();
+    if e.is_connect() { anyhow!("couldn't connect: {cause}") } else { anyhow!("{cause}") }
+}
+
+/// For an answer other than what was asked for.
+pub fn refused(s: StatusCode) -> anyhow::Error {
+    anyhow!("the server answered {}", status_text(s))
 }
 
 fn same_site(original: &Url, next: &Url) -> bool {
@@ -252,7 +267,7 @@ impl Body {
                     buf.extend_from_slice(&c);
                 }
                 Ok(None) => self.end = Some(None),
-                Err(e) => self.end = Some(Some(e.without_url().into())),
+                Err(e) => self.end = Some(Some(plain(e))),
             }
         }
         if !buf.is_empty() {
@@ -397,5 +412,16 @@ mod tests {
         assert!(start.elapsed() < GATHER_TIME * 5, "{:?}", start.elapsed());
         assert_eq!(body.next().await.unwrap().unwrap(), "d");
         assert!(body.next().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn errors_are_short_and_do_not_give_the_url_away() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/?token=secret", l.local_addr().unwrap());
+        drop(l);
+        let e = Transfer::new(false).unwrap().send(|c| c.get(&url)).await.unwrap_err();
+        let text = format!("{e:#}");
+        assert!(text.starts_with("couldn't connect: "), "{text}");
+        assert!(!text.contains("secret") && !text.contains("os error") && !text.contains("client error"), "{text}");
     }
 }

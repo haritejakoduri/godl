@@ -87,7 +87,7 @@ async fn stat_list_and_walk() {
     all.sort();
     assert_eq!(all, ["/Docs/deep/y", "/Docs/x", "/a b & 100%25.txt"]);
     let e = c.stat("/nope").await.unwrap_err();
-    assert_eq!(e.to_string(), "unexpected status from PROPFIND /nope: 404 Not Found");
+    assert_eq!(e.to_string(), "/nope: the server answered 404 Not Found");
 }
 
 #[tokio::test]

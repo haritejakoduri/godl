@@ -143,7 +143,7 @@ impl Client {
     async fn call<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<Option<T>> {
         // Without the URL: requestdl's carries the API key, which must not
         // end up in a job's error message.
-        let net = |e: reqwest::Error| anyhow::Error::from(e.without_url()).context("TorBox");
+        let net = |e: reqwest::Error| httpx::plain(e).context("TorBox");
         let resp = req.bearer_auth(&self.key).header("Accept", "application/json").send().await.map_err(net)?;
         let status = resp.status();
         let refused = !status.is_success() && !status.is_redirection();

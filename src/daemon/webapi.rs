@@ -17,7 +17,10 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Cmd, Daemon, Request, Response, files, stream::is_media};
+use super::{
+    Cmd, Daemon, Request, Response,
+    files::{self, MAX_TORRENT},
+};
 use crate::{
     connections::{Connection, Kind},
     fileserver, jobreq, limiter, paths,
@@ -28,15 +31,12 @@ use crate::{
     urlname,
     version::VERSION,
     webdav,
-    webui::{Broadcaster, Input, OpenRequest, OrStatus, Reply, Source, body, json},
+    webui::{Broadcaster, Input, OpenRequest, OrStatus, Reply, Source, body, is_media, json},
 };
 
 const BAD_REQUEST: StatusCode = StatusCode::BAD_REQUEST;
 const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
 const BAD_GATEWAY: StatusCode = StatusCode::BAD_GATEWAY;
-
-/// Real ones run from a few KB to a couple of MB.
-const MAX_TORRENT: usize = 16 << 20;
 
 struct Web {
     d: Arc<Daemon>,
@@ -191,6 +191,7 @@ async fn state(State(w): This) -> HttpResponse {
         "share": w.d.share_state(),
         "network": w.network,
         "lan": fileserver::reachable_ips(),
+        "android": cfg!(target_os = "android"),
     }))
 }
 
@@ -281,7 +282,7 @@ impl AddForm {
                     ..Default::default()
                 };
                 let outputs = vec![jobreq::output_path(output, "")?; links.len()];
-                let links = links.iter().map(|l| torrent_source(l)).collect::<Result<_>>()?;
+                let links = links.iter().map(|l| jobreq::torrent_source(l)).collect::<Result<_>>()?;
                 Ok(each(links, outputs, like(Cmd::AddTorrent, options)))
             }
             other => bail!("unknown download type {other:?}"),
@@ -303,11 +304,6 @@ impl AddForm {
         let set = HeaderSet::build(&o.headers, &o.cookies_file)?;
         Ok((o, set))
     }
-}
-
-/// A magnet link, or a .torrent's full path.
-fn torrent_source(s: &str) -> Result<String> {
-    if s.starts_with("magnet:") { Ok(s.into()) } else { paths::resolve_output(s) }
 }
 
 /// A duration such as "90m" or "1h30m", in seconds.
@@ -501,11 +497,17 @@ struct Torrent {
     source: String,
 }
 
+impl Torrent {
+    async fn open(&self, w: &Web) -> Result<String> {
+        w.d.local_torrent(jobreq::torrent_source(self.source.trim())?).await
+    }
+}
+
 async fn torrent_files(State(w): This, Input(t): Input<Torrent>) -> Reply {
     if t.source.trim().is_empty() {
         return Err(anyhow!("paste a magnet link or a .torrent path first")).or_status(BAD_REQUEST);
     }
-    let source = torrent_source(t.source.trim()).or_status(BAD_REQUEST)?;
+    let source = t.open(&w).await.or_status(BAD_REQUEST)?;
     let r = w.ask(Request { source: source.clone(), ..Request::new(Cmd::TorrentFiles) }).await.or_status(BAD_GATEWAY)?;
     Ok(json(json!({ "name": r.name, "files": r.files, "source": source })))
 }
@@ -513,35 +515,17 @@ async fn torrent_files(State(w): This, Input(t): Input<Torrent>) -> Reply {
 /// Keeps a .torrent the browser sent, and answers with the path to add it
 /// by. A phone has no path on this machine to type.
 async fn torrent_upload(State(w): This, Query(q): Params, sent: Body) -> Reply {
-    let not_one = |why| Err(anyhow!("that isn't a .torrent file{why}")).or_status(BAD_REQUEST);
-    let data = match body(sent, MAX_TORRENT).await {
-        Ok(d) if !d.is_empty() => d,
-        _ => return not_one(" (it's empty or larger than 16 MB)"),
+    let Ok(data) = body(sent, MAX_TORRENT).await else {
+        return Err(anyhow!("that's too large for a .torrent file")).or_status(BAD_REQUEST);
     };
-    if data[0] != b'd' {
-        return not_one("");
-    }
-    let name = paths::base_name(q.get("name").map_or("", |n| n));
-    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
-    let name = match safe.trim_matches(['.', '_']) {
-        "" => "upload",
-        n => n.trim_end_matches(".torrent"),
-    };
-    let dir = w.d.data_dir.join("uploads");
-    let save = || {
-        paths::create_private_dir(&dir)?;
-        let path = dir.join(format!("{}-{name}.torrent", hex::encode(rand::random::<[u8; 4]>())));
-        paths::write_private(&path, &data)?;
-        std::io::Result::Ok(path)
-    };
-    let path = save().or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(json(json!({ "path": paths::to_string(&path) })))
+    let path = w.d.keep_torrent(q.get("name").map_or("", |n| n), &data).or_status(BAD_REQUEST)?;
+    Ok(json(json!({ "path": path })))
 }
 
 /// Whether TorBox already has a torrent, so that it'd be ready at once.
 async fn torbox_cached(State(w): This, Input(t): Input<Torrent>) -> Reply {
     let client = w.d.torbox().or_status(BAD_REQUEST)?;
-    let hash = torrent_source(t.source.trim()).and_then(|s| torrent::info_hash_of(&s)).or_status(BAD_REQUEST)?;
+    let hash = t.open(&w).await.and_then(|s| torrent::info_hash_of(&s)).or_status(BAD_REQUEST)?;
     let cached = tokio::time::timeout(Duration::from_secs(15), client.cached(&hash)).await;
     let cached = cached.context("TorBox didn't answer").and_then(|r| r).or_status(BAD_GATEWAY)?;
     Ok(json(json!({ "cached": cached })))

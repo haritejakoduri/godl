@@ -5,14 +5,14 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::{Line, Span};
 
 use super::{
-    effects::{Answer, Ask, Effect, torrent_source},
+    effects::{Answer, Ask, Effect},
     input::Input,
     model::{Context, Next, plain},
     page::{DIM, ERROR, NOTE, Page, check, cut, mark, moved},
 };
 use crate::{
     daemon::protocol::{Cmd, FileEntry, Request},
-    format, limiter,
+    format, jobreq, limiter,
     social::PRESETS,
     store::{VIA_P2P, VIA_TORBOX},
     torrent::Selection,
@@ -194,7 +194,7 @@ impl NewJob {
             }
             Kind::Torrent => {
                 self.step = if self.torbox { Step::Via } else { Step::Files };
-                let source = torrent_source(&link).unwrap_or(link);
+                let source = jobreq::torrent_source(&link).unwrap_or(link);
                 if self.pick.as_ref().is_some_and(|p| p.source == source && !matches!(p.state, Listing::Failed(_))) {
                     if !self.torbox && !self.pick.as_ref().is_some_and(Pick::choice) {
                         self.step = Step::Output;

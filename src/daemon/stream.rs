@@ -22,6 +22,7 @@ use super::{Daemon, FileEntry, files};
 use crate::{
     httpserve::{self, random_token, same},
     store::JobStatus,
+    webui::is_media,
 };
 
 pub(super) struct StreamServer {
@@ -35,15 +36,6 @@ impl Drop for StreamServer {
     fn drop(&mut self) {
         self.server.abort();
     }
-}
-
-const MEDIA: &[&str] = &[
-    "mkv", "mp4", "m4v", "webm", "avi", "mov", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg", "ogv", "mp3", "flac", "m4a", "aac", "ogg",
-    "opus", "wav",
-];
-
-pub fn is_media(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| MEDIA.contains(&ext.to_lowercase().as_str()))
 }
 
 /// The largest chosen media file — the episode rather than the .nfo — or

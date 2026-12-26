@@ -3,7 +3,10 @@
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -146,7 +149,7 @@ impl Daemon {
     async fn run_webdav(self: &Arc<Self>, j: &Job, rt: &Runtime) -> Result<()> {
         let (conn, remote) = webdav::split_source(&j.source).with_context(|| format!("invalid webdav job source {:?}", j.source))?;
         let client = webdav::Client::connect(&self.connections.get(conn)?)?;
-        let root = client.stat(&remote).await.with_context(|| format!("stat {remote}"))?;
+        let root = client.stat(&remote).await?;
         let is_dir = root.is_dir;
         let mut found = if is_dir { client.walk(&remote).await? } else { vec![root] };
         found.sort_by(|a, b| a.path.cmp(&b.path));
@@ -199,12 +202,20 @@ impl Daemon {
         cmd.args(self.ytdlp_args(j).await).arg(&j.source);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let mut child = cmd.spawn().context("starting yt-dlp")?;
+        let named = AtomicBool::new(!j.options.title.is_empty());
+        let error = Mutex::new(String::new());
         let on_line = |line: &str| {
-            if let Some((done, total)) = parse_progress(line) {
+            if let Some((done, total, title)) = parse_progress(line) {
+                if !title.is_empty() && !named.swap(true, Ordering::Relaxed) {
+                    let _ = self.store.modify_job(&j.id, |j| j.options.title = title.into());
+                }
                 self.report(&j.id, rt, done, total, false);
             } else if let Some(path) = line.strip_prefix(FILE_PREFIX) {
                 let _ = self.store.append_resolved_path(&j.id, path);
             } else {
+                if let Some(e) = ytdlp_error(line) {
+                    *error.lock().unwrap() = e.into();
+                }
                 emit(line);
             }
         };
@@ -212,7 +223,8 @@ impl Daemon {
         tokio::join!(each_line(out, &on_line), each_line(err, &on_line));
         let status = child.wait().await?;
         if !status.success() {
-            bail!("yt-dlp: {status}");
+            let why = error.into_inner().unwrap();
+            bail!("yt-dlp: {}", if why.is_empty() { status.to_string() } else { why });
         }
         // Its progress counts one stream at a time, and nothing at all if
         // the file was already there. What's on disk is the truth.
@@ -231,7 +243,7 @@ impl Daemon {
             "--progress-template".into(),
             format!(
                 "download:{PROGRESS_PREFIX}%(progress.status)s|%(progress.downloaded_bytes)s|\
-                 %(progress.total_bytes)s|%(progress.total_bytes_estimate)s"
+                 %(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(info.title).200s"
             ),
             // The final path, after merging. "--print after_move:" says
             // the same but silently turns the progress lines off.
@@ -292,20 +304,26 @@ pub fn ytdlp_auth_args(o: &JobOptions) -> Vec<String> {
 const PROGRESS_PREFIX: &str = "GODLPROGRESS ";
 const FILE_PREFIX: &str = "GODLFILE ";
 
-/// Reads "GODLPROGRESS status|done|total|estimate", where yt-dlp writes
-/// "NA" for what it doesn't know.
-pub(super) fn parse_progress(line: &str) -> Option<(i64, i64)> {
-    let fields: Vec<&str> = line.strip_prefix(PROGRESS_PREFIX)?.split('|').collect();
-    let [status, done, total, estimate] = fields[..] else { return None };
+/// Reads "GODLPROGRESS status|done|total|estimate|title", where yt-dlp
+/// writes "NA" for what it doesn't know.
+pub(super) fn parse_progress(line: &str) -> Option<(i64, i64, &str)> {
+    let fields: Vec<&str> = line.strip_prefix(PROGRESS_PREFIX)?.splitn(5, '|').collect();
+    let [status, done, total, estimate, title] = fields[..] else { return None };
+    let title = if title == "NA" { "" } else { title };
     // An estimate is a float.
     let num = |s: &str| s.parse::<f64>().ok().map(|n| n as i64);
     let total = num(total).or(num(estimate)).unwrap_or(0);
     match num(done) {
-        Some(d) => Some((d, total)),
+        Some(d) => Some((d, total, title)),
         // A file that was already there is reported once, without a count.
-        None if status == "finished" && total > 0 => Some((total, total)),
+        None if status == "finished" && total > 0 => Some((total, total, title)),
         None => None,
     }
+}
+
+/// The reason yt-dlp gives for giving up, less how to report it.
+pub(super) fn ytdlp_error(line: &str) -> Option<&str> {
+    line.strip_prefix("ERROR: ")?.split("; please report this issue on").next()
 }
 
 async fn each_line(r: impl tokio::io::AsyncRead + Unpin, on_line: &(dyn Fn(&str) + Send + Sync)) {

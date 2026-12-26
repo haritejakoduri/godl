@@ -192,17 +192,11 @@ pub async fn prepare(mut req: Request) -> Result<Request> {
                 name = urlname::from_url(&req.source, None).await;
             }
         }
-        Cmd::AddTorrent => req.source = torrent_source(&req.source)?,
+        Cmd::AddTorrent => req.source = jobreq::torrent_source(&req.source)?,
         _ => {}
     }
     req.output = jobreq::output_path(&req.output, &name)?;
     Ok(req)
-}
-
-/// A magnet link as is, a .torrent file by its full path: the daemon
-/// runs in another directory.
-pub fn torrent_source(link: &str) -> Result<String> {
-    if link.starts_with("magnet:") { Ok(link.into()) } else { paths::resolve_output(link) }
 }
 
 /// The file a finished job left on disk. Preferred to streaming it

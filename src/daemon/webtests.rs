@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{tests::*, webapi::AddForm, *};
+use crate::testutil::Reply;
 
 fn free_port() -> i64 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().into()
@@ -199,6 +200,34 @@ async fn a_torrent_file_sent_by_the_browser() {
     for bad in [vec![], b"<html>".to_vec(), vec![b'd'; (16 << 20) + 1]] {
         assert_eq!(send("a.torrent", bad).await.0, 400);
     }
+}
+
+/// Most sites hand out a link to one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_from_a_link() {
+    let (rig, seed) = (rig().await, crate::torrent::tests::seed().await);
+    let b = web(&rig).await;
+    let data = std::fs::read(&seed.torrent).unwrap();
+    let srv = serve(move |r| match &r.path[..] {
+        "/My%20Show.torrent" => Reply::ok(data.clone()),
+        "/page.torrent" => Reply::ok("<html>"),
+        _ => Reply::status(404),
+    })
+    .await;
+    let list = async |path: &str| b.call("POST", "/api/torrent/files", json!({ "source": srv.url(path) })).await.1;
+    let r = list("/My%20Show.torrent?id=7").await;
+    assert!(r["name"] == "Show" && r["files"].as_array().unwrap().len() == 3, "{r}");
+    let path = r["source"].as_str().unwrap().to_string();
+    assert!(path.ends_with("-My_Show.torrent"), "{path}");
+    assert_eq!(list("/page.torrent").await["error"], "that isn't a .torrent file");
+    assert_eq!(list("/gone.torrent").await["error"], "fetching the .torrent: the server answered 404 Not Found");
+
+    let form = json!({ "type": "torrent", "links": [srv.url("/My%20Show.torrent")], "output": paths::to_string(&rig.out("")) });
+    let (_, r) = b.call("POST", "/api/jobs", form).await;
+    rig.until(r["started"][0].as_str().unwrap(), "known by its name", |v| !v.job.resolved_paths.is_empty()).await;
+    let payload: Value = serde_json::from_slice(&rig.web_payload()).unwrap();
+    let job = &payload["jobs"][0];
+    assert_eq!((job["name"].as_str(), job["source"].as_str()), (Some("Show"), Some(&path[..])), "{payload}");
 }
 
 #[tokio::test]

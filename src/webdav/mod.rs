@@ -183,9 +183,9 @@ impl Client {
                 })
                 .await?;
             if resp.status() != StatusCode::MULTI_STATUS {
-                bail!("unexpected status from PROPFIND {remote}: {}", httpx::status_text(resp.status()));
+                bail!("{remote}: {}", httpx::refused(resp.status()));
             }
-            let body = resp.bytes().await.map_err(reqwest::Error::without_url)?;
+            let body = resp.bytes().await.map_err(httpx::plain)?;
             xml::parse(&body).with_context(|| format!("parsing PROPFIND response for {remote}"))
         };
         let found = match tokio::time::timeout(self.timing.propfind, work).await {
@@ -267,7 +267,7 @@ impl Client {
                 progress(written as i64);
                 return Ok(written as i64);
             }
-            s => bail!("unexpected status: {}", httpx::status_text(s)),
+            s => return Err(httpx::refused(s)),
         }
         let mut body = Body::new(resp);
         let mut last = Instant::now();

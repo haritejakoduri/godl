@@ -21,6 +21,8 @@ struct Page {
     title: String,
     #[serde(deserialize_with = "nullable")]
     duration: f64,
+    /// The link is to the file itself.
+    direct: bool,
     #[serde(deserialize_with = "nullable")]
     formats: Vec<Format>,
     #[serde(deserialize_with = "nullable")]
@@ -32,6 +34,9 @@ struct Page {
 struct Format {
     #[serde(deserialize_with = "nullable")]
     url: String,
+    #[serde(deserialize_with = "nullable")]
+    ext: String,
+    /// "none" if it has no picture, empty if that isn't known.
     #[serde(deserialize_with = "nullable")]
     vcodec: String,
     #[serde(deserialize_with = "nullable")]
@@ -79,12 +84,15 @@ struct Sub {
 }
 
 /// Asks yt-dlp what `link` can be played from. `max_height` 0 is no limit.
-pub async fn resolve(ytdlp: &Path, link: &str, max_height: u32, extra: Vec<String>) -> Result<(Source, Info)> {
+pub async fn resolve(ytdlp: &Path, ffprobe: &Path, link: &str, max_height: u32, extra: Vec<String>) -> Result<(Source, Info)> {
     let mut args: Vec<String> = ["-J", "--no-playlist", "--no-warnings"].map(String::from).into();
     args.extend(extra);
     args.push(link.into());
     let out = media::run(ytdlp, args).await?;
-    pick(serde_json::from_slice(&out).context("reading yt-dlp's answer")?, max_height)
+    let page: Page = serde_json::from_slice(&out).context("reading yt-dlp's answer")?;
+    let Some(src) = unexplored(&page, max_height) else { return pick(page, max_height) };
+    let info = media::probe(ffprobe, &src).await?;
+    Ok((src, info))
 }
 
 fn has(codec: &str) -> bool {
@@ -100,6 +108,27 @@ impl Format {
     fn track(&self, index: usize) -> Track {
         Track { index, language: self.language.clone(), title: self.format_note.clone(), codec: self.acodec.clone(), ..Default::default() }
     }
+}
+
+/// What to play where yt-dlp knows no codecs at all, which it doesn't for
+/// a plain file nor on many smaller sites. That takes a look into it.
+fn unexplored(y: &Page, max_height: u32) -> Option<Source> {
+    if y.formats.iter().any(|f| has(&f.vcodec) || has(&f.acodec)) {
+        return None;
+    }
+    let fits = |f: &&Format| {
+        let empty = f.url.is_empty() || (f.vcodec == "none" && f.acodec == "none");
+        !empty && (max_height == 0 || f.height <= max_height as f64)
+    };
+    let rank = |f: &Format| (f.plain_http(), f.height, f.tbr);
+    let f = y.formats.iter().filter(fits).reduce(|a, b| if rank(b) > rank(a) { b } else { a })?;
+    let name = if y.title.is_empty() { "video" } else { &y.title };
+    if y.direct && f.plain_http() {
+        // By its extension a browser may be found to play it as it is.
+        return Some(Source::url(format!("{name}.{}", f.ext), f.url.clone()));
+    }
+    let link = Link { user_agent: f.http_headers.get("User-Agent").cloned().unwrap_or_default(), ..Default::default() };
+    Some(Source { link: Some(link), ..Source::url(name.into(), f.url.clone()) })
 }
 
 fn pick(y: Page, max_height: u32) -> Result<(Source, Info)> {
@@ -253,6 +282,20 @@ mod tests {
         let song = r#"{"formats": [{"url": "a", "vcodec": "none", "acodec": "opus", "protocol": "https"}], "subtitles": null}"#;
         let (src, info) = pick(page(song), 720).unwrap();
         assert!(url(&src) == "a" && info.video.is_none() && info.audio.len() == 1 && src.link.unwrap().audio.is_empty());
-        assert!(pick(page("{}"), 0).is_err());
+        assert!(unexplored(&page(song), 0).is_none());
+        assert!(unexplored(&page("{}"), 0).is_none() && pick(page("{}"), 0).is_err());
+    }
+
+    #[test]
+    fn what_yt_dlp_doesnt_look_into() {
+        let file = r#"{"title": "clip", "direct": true, "formats": [{"url": "u", "ext": "mp4", "vcodec": null, "protocol": "https"}]}"#;
+        let src = unexplored(&page(file), 720).unwrap();
+        assert_eq!((url(&src), src.name.as_str(), src.link.is_none()), ("u", "clip.mp4", true));
+        let site = r#"{"title": "Talk", "formats": [
+            {"url": "low", "ext": "mp4", "height": 360, "protocol": "https", "http_headers": {"User-Agent": "UA"}},
+            {"url": "high", "ext": "mp4", "height": 1080, "protocol": "https"},
+            {"url": "story", "height": 90, "vcodec": "none", "acodec": "none", "protocol": "mhtml"}]}"#;
+        let src = unexplored(&page(site), 720).unwrap();
+        assert_eq!((url(&src), src.name.as_str(), src.link.as_ref().unwrap().user_agent.as_str()), ("low", "Talk", "UA"));
     }
 }

@@ -43,6 +43,7 @@ use self::{
 };
 use crate::{
     connections::Book,
+    jobreq,
     limiter::Limiter,
     paths,
     store::{Job, JobStatus, JobType, Settings, Store},
@@ -253,11 +254,17 @@ impl Daemon {
                 });
                 Response::ok()
             }
-            Cmd::AddUrl => self.add(JobType::Url, req)?,
+            Cmd::AddUrl => {
+                if !jobreq::is_web(&req.source) {
+                    bail!("{:?} isn't a link; those start with https:// or http://", req.source);
+                }
+                self.add(JobType::Url, req)?
+            }
             Cmd::AddSocial => self.add(JobType::Social, req)?,
             Cmd::AddWebDav => self.add(JobType::WebDav, req)?,
             Cmd::AddTorrent => {
                 self.resolve_via(&mut req.options)?;
+                req.source = self.local_torrent(req.source).await?;
                 self.add(JobType::Torrent, req)?
             }
             Cmd::Pause => done(self.pause(&id).await?),
@@ -267,7 +274,8 @@ impl Daemon {
             Cmd::Remove => done(self.remove(&id, req.purge).await?),
             Cmd::SelectFiles => done(self.select_files(&id, &req.options.torrent_files).await?),
             Cmd::TorrentFiles => {
-                let meta = self.torrents.list(&req.source, TORRENT_INFO_TIMEOUT).await?;
+                let source = self.local_torrent(req.source).await?;
+                let meta = self.torrents.list(&source, TORRENT_INFO_TIMEOUT).await?;
                 let files = files::entries(meta.list(&Selection::default()));
                 Response { name: meta.name.clone(), files, ..Response::ok() }
             }

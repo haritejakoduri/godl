@@ -2,9 +2,13 @@
 //! for a browser. The picture is only ever copied: a remux takes a few
 //! percent of one core, an encode takes all of several.
 
-use std::{collections::HashMap, path::PathBuf, process::Output};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Output,
+};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::store::nullable;
@@ -58,9 +62,30 @@ impl Source {
         Self { name, input: Input::Url(url), auth: String::new(), insecure: false, link: None }
     }
 
+    /// Its path or URL.
+    fn address(&self) -> String {
+        match &self.input {
+            Input::File(p) => p.display().to_string(),
+            Input::Url(u) => u.clone(),
+        }
+    }
+
     fn audio(&self) -> &[AudioInput] {
         self.link.as_ref().map_or(&[], |l| &l.audio)
     }
+}
+
+const FILM: &[&str] = &["mkv", "mp4", "m4v", "webm", "avi", "mov", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg", "ogv"];
+const SOUND: &[&str] = &["mp3", "flac", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav"];
+
+fn extension(name: &str) -> String {
+    name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default()
+}
+
+/// Whether it's named like something to play.
+pub fn is_media(name: &str) -> bool {
+    let ext = extension(name);
+    FILM.iter().chain(SOUND).any(|e| *e == ext)
 }
 
 /// What the page needs to know before it can play something.
@@ -107,7 +132,7 @@ fn is_zero(n: &i64) -> bool {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Probed {
+struct Probed {
     format: Format,
     #[serde(deserialize_with = "nullable")]
     streams: Vec<Stream>,
@@ -137,7 +162,7 @@ struct Stream {
 const TEXT_SUBS: &[&str] = &["subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"];
 
 impl Info {
-    pub fn from_probe(name: &str, p: Probed) -> Self {
+    fn from_probe(name: &str, p: Probed) -> Self {
         let mut info = Info { name: name.into(), duration: p.format.duration.parse().unwrap_or(0.0), ..Default::default() };
         for s in p.streams {
             let tag = |k| s.tags.get(k).cloned().unwrap_or_default();
@@ -162,14 +187,20 @@ impl Info {
         info.direct = direct_playable(name, &info.audio);
         info
     }
+
+    /// What its name says, for want of an ffprobe. Whether the browser
+    /// can play it only shows when it tries.
+    pub fn unseen(name: &str) -> Self {
+        let sound = SOUND.contains(&extension(name).as_str());
+        Info { name: name.into(), video: (!sound).then(Video::default), direct: true, ..Default::default() }
+    }
 }
 
 /// Whether a browser reads this container by itself and there's no choice
 /// of sound to make: it plays the first track and offers no other.
 /// Whether it can decode the picture is for the page to ask it.
 fn direct_playable(name: &str, audio: &[Track]) -> bool {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
-    let reads = ["mp4", "m4v", "webm", "mp3", "m4a", "ogg", "opus", "flac", "wav"].contains(&ext.as_str());
+    let reads = ["mp4", "m4v", "webm", "mp3", "m4a", "ogg", "opus", "flac", "wav"].contains(&extension(name).as_str());
     let plays = |t: &Track| ["aac", "mp3", "opus", "vorbis", "flac", "pcm_s16le", "pcm_s24le"].contains(&t.codec.as_str());
     reads && audio.len() < 2 && audio.iter().all(plays)
 }
@@ -261,7 +292,18 @@ fn ffmpeg(src: &Source, seek: f64) -> Args {
     a
 }
 
-pub fn probe_args(src: &Source) -> Vec<String> {
+/// Asks ffprobe what's in it.
+pub async fn probe(ffprobe: &Path, src: &Source) -> Result<Info> {
+    let probed = run(ffprobe, probe_args(src)).await.and_then(|out| Ok(serde_json::from_slice(&out)?));
+    let probed = probed.map_err(|e| {
+        // It says where the file is, which the name says better.
+        let e = e.to_string();
+        anyhow!("{}: {}", src.name, e.strip_prefix(&format!("{}: ", src.address())).unwrap_or(&e))
+    });
+    Ok(Info::from_probe(&src.name, probed?))
+}
+
+fn probe_args(src: &Source) -> Vec<String> {
     let mut a = Args::default();
     a.add(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"]).options(src).add([&main_input(src)]);
     a.0
@@ -351,7 +393,7 @@ pub fn last_line(s: &[u8]) -> String {
 
 /// Runs a tool to its end. A failure is told in its own last words
 /// rather than as "exit status 1".
-pub async fn run(exe: &std::path::Path, args: Vec<String>) -> Result<Vec<u8>> {
+pub async fn run(exe: &Path, args: Vec<String>) -> Result<Vec<u8>> {
     let Output { status, stdout, stderr } = command(exe, args).output().await.with_context(|| format!("starting {}", exe.display()))?;
     if !status.success() {
         match last_line(&stderr) {
@@ -363,7 +405,7 @@ pub async fn run(exe: &std::path::Path, args: Vec<String>) -> Result<Vec<u8>> {
 }
 
 /// A tool that dies with whoever is waiting for it.
-pub fn command(exe: &std::path::Path, args: Vec<String>) -> tokio::process::Command {
+pub fn command(exe: &Path, args: Vec<String>) -> tokio::process::Command {
     let mut c = tokio::process::Command::new(exe);
     c.args(args).kill_on_drop(true).stdin(std::process::Stdio::null());
     #[cfg(windows)]

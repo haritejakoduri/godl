@@ -98,6 +98,9 @@ pub struct JobOptions {
     /// The torrent's ID in the TorBox account, so a resume finds it.
     #[serde(skip_serializing_if = "is_zero")]
     pub torbox_id: i64,
+    /// What a video is called, which is known well before it has a file.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
 }
 
 impl JobOptions {

@@ -17,7 +17,7 @@ use crate::{
         protocol::{Cmd, Request, Response},
         ytdlp_auth_args,
     },
-    format, jobreq, jsruntime, limiter, paths,
+    format, jobreq, jsruntime, limiter,
     reqhdr::HeaderSet,
     social,
     store::{JobOptions, JobStatus, VIA_P2P, VIA_TORBOX},
@@ -327,9 +327,8 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
 impl Torrent {
     pub async fn run(self) -> Result<()> {
         let mut all = self.links.all()?;
-        for source in all.iter_mut().filter(|s| !s.starts_with("magnet:")) {
-            // The daemon has its own working directory.
-            *source = paths::to_string(&paths::absolute(&*source)?);
+        for source in &mut all {
+            *source = jobreq::torrent_source(source)?;
         }
         if self.list_files {
             let [source] = &all[..] else { bail!("--list-files takes exactly one torrent") };

@@ -89,6 +89,9 @@ pub struct Player {
     resolve: Resolve,
     /// Holds ffmpeg and ffprobe; unset, they're found or fetched.
     tools: Option<PathBuf>,
+    /// There's no ffmpeg for the Android app. Its web view is handed files
+    /// as they are, to play what it can.
+    bare: bool,
     open: Mutex<Open>,
     slots: Arc<Semaphore>,
     relay: Relay,
@@ -140,6 +143,7 @@ impl Player {
         Self {
             resolve: Box::new(move |r| Box::pin(resolve(r))),
             tools: None,
+            bare: cfg!(target_os = "android"),
             open: Default::default(),
             slots: Arc::new(Semaphore::new(MAX_STREAMS)),
             relay: Default::default(),
@@ -251,8 +255,11 @@ static BROWSER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z]+(\+[A-
 async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
     // Before the clock starts: the first time, this downloads ffmpeg, and
     // yt-dlp for a link, which is no fault of the source.
-    let ffprobe = p.tool("ffprobe").await?;
+    let ffprobe = if p.bare { None } else { Some(p.tool("ffprobe").await?) };
     let (src, info) = if req.kind == "link" {
+        let Some(ffprobe) = ffprobe else {
+            return Err(anyhow!("the app can't play from other sites")).or_status(StatusCode::NOT_IMPLEMENTED);
+        };
         let url = req.link.trim();
         if !url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
             return Err(anyhow!("that doesn't look like a web link")).or_status(StatusCode::BAD_REQUEST);
@@ -266,13 +273,14 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
         if !cookies.is_empty() {
             extra.extend(["--cookies-from-browser".into(), cookies.into()]);
         }
-        timeout(PROBE_TIMEOUT, link::resolve(&exe, url, req.quality, extra)).await
+        timeout(PROBE_TIMEOUT, link::resolve(&exe, &ffprobe, url, req.quality, extra)).await
     } else {
         let find = async {
             let src = (p.resolve)(req).await?;
-            let probed = media::run(&ffprobe, media::probe_args(&src)).await;
-            let probed = probed.and_then(|out| Ok(serde_json::from_slice(&out)?));
-            let info = Info::from_probe(&src.name, probed.with_context(|| format!("reading {}", src.name))?);
+            let info = match &ffprobe {
+                Some(exe) => media::probe(exe, &src).await?,
+                None => Info::unseen(&src.name),
+            };
             anyhow::Ok((src, info))
         };
         timeout(PROBE_TIMEOUT, find).await
@@ -462,8 +470,13 @@ mod tests {
     }
 
     async fn rig(ffmpeg: &str) -> Rig {
+        rig_with(ffmpeg, false).await
+    }
+
+    async fn rig_with(ffmpeg: &str, bare: bool) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let probe = r#"case "$*" in
+            */broken*) echo '/broken: Invalid data' >&2; exit 1 ;;
             *read_intervals*) echo 4.5, ;;
             *) echo '{"format":{"duration":"9"},"streams":[{"codec_type":"video","codec_name":"h264"},{"codec_type":"subtitle","codec_name":"srt"},{"codec_type":"subtitle","codec_name":"dvd_subtitle"}]}' ;;
         esac"#;
@@ -478,6 +491,7 @@ mod tests {
             f => Ok(Source::file("a b.mp4".into(), f.into())),
         });
         p.tools = Some(dir.path().into());
+        p.bare = bare;
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         Rig { base, dir, _server: httpserve::Server::start(l, None, p.routes()) }
@@ -524,6 +538,21 @@ mod tests {
         let got = r.get(&format!("/api/play/{id}/stream")).await;
         assert_eq!(got.status(), 502);
         assert_eq!(got.json::<Value>().await.unwrap()["error"], "ffmpeg couldn't read this: Invalid data");
+        let (_, broken) = r.post("/api/play/open", json!({ "kind": "job", "path": "/broken" })).await;
+        assert_eq!(broken["error"], "a b.mp4: Invalid data", "without where it is");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_ffmpeg_files_are_handed_over_as_they_are() {
+        let r = rig_with("exit 1", true).await;
+        let f = r.dir.path().join("film");
+        std::fs::write(&f, "moving").unwrap();
+        let (_, info) = r.post("/api/play/open", json!({ "kind": "job", "path": f })).await;
+        assert_eq!((&info["direct"], &info["video"]["codec"], &info["name"]), (&json!(true), &json!(""), &json!("a b.mp4")), "{info}");
+        let got = r.get(&format!("/api/play/{}/file", info["id"].as_str().unwrap())).await;
+        assert_eq!(got.text().await.unwrap(), "moving");
+        assert_eq!(r.post("/api/play/open", json!({ "kind": "link", "link": "https://a.test/" })).await.0, 501);
+        assert!(Info::unseen("a.OGG").video.is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]

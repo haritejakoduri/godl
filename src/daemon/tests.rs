@@ -70,7 +70,7 @@ impl Rig {
         r.job.unwrap().job.id
     }
 
-    async fn until(&self, id: &str, what: &str, f: impl Fn(&JobView) -> bool) -> JobView {
+    pub async fn until(&self, id: &str, what: &str, f: impl Fn(&JobView) -> bool) -> JobView {
         let start = Instant::now();
         loop {
             let v = self.view(self.store.job(id).unwrap());
@@ -128,6 +128,18 @@ async fn url_job_from_add_to_purge() {
     assert_eq!(r.job.unwrap().job.id, id);
     assert!(!rig.out("f.bin").exists() && rig.snapshot().is_empty());
     assert_eq!(rig.ask(Request::job(Cmd::Pause, &id)).await.error, format!("job {id} not found"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_on_its_way_and_what_isnt_a_link() {
+    let (rig, srv) = (rig().await, file_server(body(9 << 20)).await);
+    let id = rig.add(Cmd::AddUrl, &srv.url("/f"), &rig.out("f"), |r| (r.concurrency, r.limit_rate) = (4, 1 << 20)).await;
+    rig.until(&id, "got going", |v| v.job.bytes_done > 0).await;
+    let f = &rig.ask(Request::job(Cmd::JobFiles, &id)).await.files[0];
+    assert!((1..9 << 20).contains(&f.done) && f.length == 9 << 20, "{f:?}");
+    let r = rig.ask(Request { source: "file.zip".into(), ..Request::new(Cmd::AddUrl) }).await;
+    assert_eq!(r.error, r#""file.zip" isn't a link; those start with https:// or http://"#);
+    assert_eq!(rig.snapshot().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -517,11 +529,14 @@ async fn torrent_job_from_add_to_purge() {
 
 #[test]
 fn ytdlp_lines() {
-    assert_eq!(parse_progress("GODLPROGRESS downloading|10|100|NA"), Some((10, 100)));
-    assert_eq!(parse_progress("GODLPROGRESS downloading|10|NA|99.7"), Some((10, 99)));
-    assert_eq!(parse_progress("GODLPROGRESS finished|NA|100|NA"), Some((100, 100)));
-    assert_eq!(parse_progress("GODLPROGRESS downloading|NA|100|NA"), None);
+    assert_eq!(parse_progress("GODLPROGRESS downloading|10|100|NA|a | b"), Some((10, 100, "a | b")));
+    assert_eq!(parse_progress("GODLPROGRESS downloading|10|NA|99.7|NA"), Some((10, 99, "")));
+    assert_eq!(parse_progress("GODLPROGRESS finished|NA|100|NA|a"), Some((100, 100, "a")));
+    assert_eq!(parse_progress("GODLPROGRESS downloading|NA|100|NA|a"), None);
     assert_eq!(parse_progress("[download] 54%"), None);
+    let error = "ERROR: [generic] watch: No video; please report this issue on  https://a.test, filling out the template";
+    assert_eq!(ytdlp_error(error), Some("[generic] watch: No video"));
+    assert_eq!(ytdlp_error("WARNING: slow"), None);
     let o = JobOptions {
         headers: vec!["Referer: https://a/".into()],
         cookies_file: "/c.txt".into(),

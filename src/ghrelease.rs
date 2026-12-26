@@ -45,10 +45,10 @@ async fn release(api: &str) -> Result<Release> {
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(reqwest::Error::without_url)
+        .map_err(httpx::plain)
         .context("fetching release metadata")?;
     if resp.status() != 200 {
-        bail!("fetching release metadata: unexpected status: {}", httpx::status_text(resp.status()));
+        bail!("fetching release metadata: {}", httpx::refused(resp.status()));
     }
     resp.json().await.context("parsing release metadata")
 }
@@ -96,7 +96,7 @@ pub async fn download_verified(url: &str, dest: &Path, tmp_suffix: &str, want: &
 pub async fn download(url: &str, dest: &Path, label: &str, emit: Emit<'_>) -> Result<String> {
     let resp = Transfer::new(false)?.send(|c| c.get(url).timeout(httpx::BINARY_FETCH_TIMEOUT)).await?;
     if resp.status() != 200 {
-        bail!("unexpected status: {}", httpx::status_text(resp.status()));
+        return Err(httpx::refused(resp.status()));
     }
     let total = httpx::content_length(&resp).max(0);
     let bar = Reporter::new(label, emit);

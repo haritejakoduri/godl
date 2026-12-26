@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [master]
 
+permissions:
+  contents: read
+
 env:
   # Pinned, so a new Rust with new lints is a commit here rather than a
   # surprise. The release workflow has the same.

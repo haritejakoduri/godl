@@ -114,6 +114,16 @@ const state = {
   rows: new Map(),   // id -> row elements
 };
 
+// ---------- older browsers ----------
+
+// Phones that no longer get updates have a web view from before 2020.
+if (!Element.prototype.replaceChildren) {
+  Element.prototype.replaceChildren = DocumentFragment.prototype.replaceChildren = function (...nodes) {
+    this.textContent = '';
+    this.append(...nodes);
+  };
+}
+
 // ---------- views ----------
 
 const views = ['downloads', 'new', 'remote', 'share', 'settings'];
@@ -739,6 +749,14 @@ function setKind(k) {
   say('new-msg', '');
 }
 document.querySelectorAll('#new-kind button').forEach((b) => b.addEventListener('click', () => setKind(b.dataset.kind)));
+
+// The Android app calls this with a link that another app shared.
+window.godlShare = (link) => {
+  location.hash = 'new';
+  setKind(/^magnet:|\.torrent([?#]|$)/i.test(link) ? 'torrent' : 'url');
+  $('new-links').value = link;
+  $('new-links').dispatchEvent(new Event('input', { bubbles: true }));
+};
 
 const lines = (text) => text.split('\n').map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
 

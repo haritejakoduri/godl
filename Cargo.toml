@@ -85,6 +85,12 @@ png = "0.18"
 tray-icon = "0.29"
 tao = { version = "0.38", default-features = false }
 
+# The versions must be the ones reqwest uses: it's their state that the app
+# sets up.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
+rustls-platform-verifier = "0.7"
+
 [target.'cfg(windows)'.dependencies]
 async-io = "2"
 uds_windows = "1"

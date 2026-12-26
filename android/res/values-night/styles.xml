@@ -1,0 +1,4 @@
+<resources>
+    <color name="background">#0f151c</color>
+    <bool name="light_bars">false</bool>
+</resources>

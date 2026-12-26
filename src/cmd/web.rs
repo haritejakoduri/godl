@@ -106,14 +106,13 @@ impl Web {
             println!("godl's web interface is off.");
             return Ok(());
         }
-        let port = if s.webui_port == 0 { DEFAULT_WEBUI_PORT } else { s.webui_port };
+        let port = port(&s);
         let url = if s.webui_network {
             let (url, text) = network_banner(&s, port, &fileserver::reachable_ips());
             print!("{text}");
             url
         } else {
-            // The token is what lets this browser in.
-            let url = format!("http://127.0.0.1:{port}/?token={}", webui::token(&paths::data_dir()?)?);
+            let url = local_address(port)?;
             println!("godl's web interface is on, for this machine only:\n  {url}");
             url
         };
@@ -134,6 +133,15 @@ impl Web {
         }
         Ok(())
     }
+}
+
+pub fn port(s: &Settings) -> i64 {
+    if s.webui_port == 0 { DEFAULT_WEBUI_PORT } else { s.webui_port }
+}
+
+/// The token is what lets this browser in.
+pub fn local_address(port: i64) -> Result<String> {
+    Ok(format!("http://127.0.0.1:{port}/?token={}", webui::token(&paths::data_dir()?)?))
 }
 
 /// This machine's address, and what to say.

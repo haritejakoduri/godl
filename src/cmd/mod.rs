@@ -9,7 +9,7 @@ mod out;
 mod serve;
 mod system;
 mod update;
-mod web;
+pub(crate) mod web;
 
 use std::process::ExitCode;
 

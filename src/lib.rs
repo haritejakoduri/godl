@@ -11,6 +11,8 @@ macro_rules! log {
 
 #[cfg(any(target_env = "musl", test))]
 pub mod alloc;
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod appwindow;
 pub mod autostart;
 pub mod canceled;

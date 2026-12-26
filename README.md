@@ -30,11 +30,19 @@ Every one is a single file with no runtime dependencies.
 | **Windows** | `godl-setup-<v>.exe` | `godl-<v>-windows-arm64.exe` | — |
 
 The ARM builds cover a Raspberry Pi, an ARM NAS or VPS, and a Windows
-on ARM machine. They also cover **Android**: godl runs under
-[Termux](https://termux.dev) using the `linux-arm64` binary, which
-needs no glibc to link against. There is no Android app — on a phone you would normally use godl's web interface instead,
-pointed at a godl running on a computer or NAS (see
-[`godl web`](#godl-web--the-web-interface)).
+on ARM machine. They also run on Android under
+[Termux](https://termux.dev), needing no glibc to link against.
+
+**Android** has an app, `godl-<v>-android.apk`, for Android 8 and later
+on arm64: godl's own web interface around a godl running on the phone
+itself. Share a link to it from any other app, or open a magnet link;
+downloads go to `Download/godl` and carry on when you leave the app.
+Downloads from video sites aren't available in it, as there's no yt-dlp
+for Android.
+
+You can also use the web interface of a godl running on a computer or
+NAS (see [`godl web`](#godl-web--the-web-interface)), which is the way
+to do it on an iPhone.
 
 On a phone that page is an ordinary web page, and on **iOS** Safari's
 *Add to Home Screen* turns it into a standalone app. On **Android**,
@@ -934,25 +942,28 @@ CI builds both halves on every PR, and runs the tests on Linux, macOS
 and Windows. The version is the one in `Cargo.toml`; raising it on
 master is what publishes a release.
 
-### Android — development builds only
+### Android
 
 ```sh
-ANDROID_NDK_HOME=… ./scripts/build-android.sh      # arm64, suffixed -dev
+ANDROID_HOME=… ANDROID_NDK_HOME=… ./scripts/build-android.sh
 ```
 
-**These are development builds and nothing more.** They are not
-released, not supported, and have never been run on a phone — by
-anyone. The file name says `-dev` so that stays obvious wherever one
-ends up. No Android artifact appears on the Releases page and the
-release workflow does not build one.
+The app is `android/`: a window (`MainActivity`) on the web interface and
+a service (`DaemonService`) that keeps the process alive while there are
+downloads. godl itself is a library in it, entered through
+`src/android.rs`. It's built with the SDK's own tools, without Gradle.
 
-What this is for: godl's core compiles for Android, and CI checks that
-it still does, so that whoever eventually embeds it in a real app does
-not start by fixing a build that rotted months earlier. Nothing is
-published because a bare Android executable has no shell to run it from.
-The tray, the login entry and the application menu aren't part of it.
+Android only updates an app from one signed with the same key. Make one
+once, and keep it safe — without it nobody who has the app can update:
 
-Running godl on a phone *today* means [Termux](https://termux.dev),
-which uses the ordinary `linux-arm64` binary and needs none of this.
+```sh
+keytool -genkeypair -keystore godl.keystore -alias godl -keyalg RSA -keysize 4096 -validity 20000
+```
+
+The release workflow takes it from two repository secrets,
+`ANDROID_KEYSTORE_BASE64` (`base64 -w0 godl.keystore`) and
+`ANDROID_KEYSTORE_PASSWORD`, and leaves the app out of releases until
+they're there. Without a key, the script signs with a throwaway one and
+names the result `-debug`.
 
 See `scripts/` for the individual build/install/uninstall scripts.

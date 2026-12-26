@@ -86,7 +86,7 @@ textarea { font-family: var(--mono); font-size: 0.86rem; resize: vertical; }
 .banner { background: var(--accent-soft); border-bottom: 1px solid var(--line); padding: 0.55rem 1.25rem; font-size: 0.92rem; }
 .banner.err { color: var(--danger); }
 
-main { max-width: 78rem; margin: 0 auto; padding-block: 1.25rem 4rem; padding-inline: 1.25rem; }
+main { max-width: 78rem; margin: 0 auto; padding-top: 1.25rem 4rem; padding-bottom: 1.25rem 4rem; padding-left: 1.25rem; padding-right: 1.25rem; }
 .view { display: flex; flex-direction: column; gap: 0.9rem; }
 
 .toolbar, .row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
@@ -215,7 +215,7 @@ details > div { display: flex; flex-direction: column; gap: 0.7rem; margin-botto
 .foot { color: var(--muted); font-size: 0.86rem; }
 
 /* Player */
-.player { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; background: #000; color: #e8eef4; }
+.player { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 20; display: flex; flex-direction: column; background: #000; color: #e8eef4; }
 .p-head, .p-controls { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; padding: 0.55rem 0.9rem; background: #0b1016; }
 .p-head { padding-top: calc(0.55rem + env(safe-area-inset-top, 0px)); }
 .p-controls { padding-bottom: calc(0.55rem + env(safe-area-inset-bottom, 0px)); }
@@ -224,7 +224,7 @@ details > div { display: flex; flex-direction: column; gap: 0.7rem; margin-botto
 .player select { background: #1b2530; color: #e8eef4; border-color: #2d3a47; width: auto; max-width: 14rem; }
 .p-stage { flex: 1; position: relative; min-height: 0; display: flex; align-items: center; justify-content: center; }
 .p-stage video { width: 100%; height: 100%; object-fit: contain; background: #000; }
-.p-wait, .p-fallback { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.8rem; padding: 1.5rem; text-align: center; background: rgba(0, 0, 0, 0.82); }
+.p-wait, .p-fallback { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.8rem; padding: 1.5rem; text-align: center; background: rgba(0, 0, 0, 0.82); }
 .p-fallback p { max-width: 38rem; margin: 0; }
 .p-links { display: flex; flex-direction: column; gap: 0.6rem; width: min(40rem, 100%); }
 .p-link { display: flex; gap: 0.4rem; flex-wrap: wrap; }
@@ -239,7 +239,11 @@ details > div { display: flex; flex-direction: column; gap: 0.7rem; margin-botto
 @media (max-width: 52rem) {
   .top { gap: 0.5rem 1rem; padding: 0.5rem 1rem; }
   .summary { margin-left: 0; width: 100%; }
-  main { padding-inline: 1rem; }
+  .summary:empty { display: none; }
+  /* One line that scrolls sideways, not two. */
+  .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: -1rem; margin-right: -1rem; padding-left: 1rem; padding-right: 1rem; max-width: 100vw; }
+  .tabs a { white-space: nowrap; padding-top: 0.6rem; padding-bottom: 0.6rem; }
+  main { padding-left: 1rem; padding-right: 1rem; }
   .toolbar input[type=search] { width: 100%; }
   /* The table becomes one card per download. */
   .tablewrap { border: 0; background: none; overflow: visible; }
@@ -249,7 +253,7 @@ details > div { display: flex; flex-direction: column; gap: 0.7rem; margin-botto
   .jobs > tbody > tr.sel { background: var(--accent-soft); }
   .jobs > tbody > tr.sel > td { background: none; }
   .jobs > tbody > tr > td { border: 0; padding: 0.15rem 0; }
-  .selbar { padding-inline: 1rem; }
+  .selbar { padding-left: 1rem; padding-right: 1rem; }
   .selbar .bulk button { padding: 0.45rem 0.6rem; }
   .jobs > tbody > tr > td.c-check input { width: 1.35rem; height: 1.35rem; }
   .entries input[type=checkbox] { width: 1.35rem; height: 1.35rem; }
@@ -282,6 +286,9 @@ details > div { display: flex; flex-direction: column; gap: 0.7rem; margin-botto
   button, .filebtn { min-height: 2.75rem; padding: 0.5rem 0.9rem; }
   .jobs > tbody > tr > td.c-check input,
   .entries input[type=checkbox] { width: 1.6rem; height: 1.6rem; }
+}
+@media (hover: none) {
+  .mouse { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .bar i { transition: none; }

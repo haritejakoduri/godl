@@ -74,8 +74,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Not published, only kept compiling: see the script. The runners come
-  # with the NDK.
+  # The runners come with the SDK and NDK. Signed with a throwaway key,
+  # which can be installed to try a change out.
   android:
     runs-on: ubuntu-latest
     steps:
@@ -84,6 +84,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: build for Android
         run: scripts/build-android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug
+          path: dist/*.apk
 
   # The release is cross-compiled from Linux, so this is the one place
   # the Windows code runs on Windows.

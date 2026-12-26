@@ -71,7 +71,7 @@ pub(super) fn spawn_tray() {
 }
 
 /// The version of the daemon on `sock` ("" from one too old to say).
-pub(super) async fn ping(sock: &Path) -> Option<String> {
+pub(crate) async fn ping(sock: &Path) -> Option<String> {
     let ask = async {
         let mut c = Connection::over(ipc::connect_quickly(sock).await.ok()?);
         c.send(&Request::new(Cmd::Ping)).await.ok()?;

@@ -114,8 +114,48 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # Needs two repository secrets: ANDROID_KEYSTORE_BASE64, the keystore
+  # every release is signed with, and ANDROID_KEYSTORE_PASSWORD. Until they
+  # exist, releases go out without the app rather than with a key that no
+  # later version could update from.
+  build-android:
+    needs: check
+    if: needs.check.outputs.exists == 'false'
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - if: env.KEYSTORE == ''
+        run: echo "::warning::no ANDROID_KEYSTORE_BASE64 secret, so this release has no Android app"
+
+      - uses: actions/checkout@v4
+        if: env.KEYSTORE != ''
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - if: env.KEYSTORE != ''
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        if: env.KEYSTORE != ''
+
+      - name: Build
+        if: env.KEYSTORE != ''
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/godl.keystore"
+          base64 -d <<<"$KEYSTORE" >"$ANDROID_KEYSTORE"
+          ./scripts/build-android.sh
+
+      - uses: actions/upload-artifact@v4
+        if: env.KEYSTORE != ''
+        with:
+          name: dist-android
+          path: dist/
+          if-no-files-found: error
+
   release:
-    needs: [check, build-linux, build-macos]
+    needs: [check, build-linux, build-macos, build-android]
     if: needs.check.outputs.exists == 'false'
     runs-on: ubuntu-latest
     steps:

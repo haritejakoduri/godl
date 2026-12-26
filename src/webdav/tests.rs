@@ -91,6 +91,15 @@ async fn stat_list_and_walk() {
 }
 
 #[tokio::test]
+async fn says_why_a_listing_was_refused() {
+    let srv = serve(|r| Reply::status(if r.path.starts_with("/dav") { 401 } else { 405 })).await;
+    let why = async |url: &str, user: &str| Client::new(url, user, "", false).unwrap().list("/").await.unwrap_err().to_string();
+    assert_eq!(why(&srv.url("/dav/"), "").await, "the server asks for a username and password");
+    assert_eq!(why(&srv.url("/dav/"), "u").await, "the server doesn't accept the username and password");
+    assert!(why(&srv.url("/"), "").await.starts_with("no WebDAV at this address: the server answered 405 Method Not Allowed."));
+}
+
+#[tokio::test]
 async fn walks_a_wide_tree_within_the_gate() {
     let names: Vec<&'static str> = (0..60).map(|i| &*format!("/d{}/e{}/f{i}", i % 7, i % 13).leak()).collect();
     let d = dav(names.iter().map(|n| (*n, Bytes::new())).collect());

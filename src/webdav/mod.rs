@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use percent_encoding::percent_decode_str;
@@ -184,7 +184,7 @@ impl Client {
                 })
                 .await?;
             if resp.status() != StatusCode::MULTI_STATUS {
-                bail!("{remote}: {}", httpx::refused(resp.status()));
+                return Err(self.not_listed(remote, resp.status()));
             }
             let body = resp.bytes().await.map_err(httpx::plain)?;
             xml::parse(&body).with_context(|| format!("parsing PROPFIND response for {remote}"))
@@ -195,6 +195,19 @@ impl Client {
         };
         let entry = |f: xml::Found| Entry { path: self.relative(&f.href), is_dir: f.is_dir, size: f.size, modified: f.modified };
         Ok(found.into_iter().map(entry).collect())
+    }
+
+    fn not_listed(&self, remote: &str, s: StatusCode) -> anyhow::Error {
+        let why = httpx::refused(s);
+        match s {
+            StatusCode::UNAUTHORIZED if self.auth_header().is_empty() => anyhow!("the server asks for a username and password"),
+            StatusCode::UNAUTHORIZED => anyhow!("the server doesn't accept the username and password"),
+            // Any web page's answer to a question it doesn't know.
+            StatusCode::OK | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED => {
+                anyhow!("no WebDAV at this address: {why}. A folder shared by godl has it under /dav/")
+            }
+            _ => anyhow!("{remote}: {why}"),
+        }
     }
 
     pub async fn stat(&self, remote: &str) -> Result<Entry> {

@@ -4,3 +4,4 @@
 *.syso
 *.godl-progress.json
 .claude/settings.local.json
+/target/

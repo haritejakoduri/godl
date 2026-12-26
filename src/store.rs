@@ -1,0 +1,686 @@
+//! Persists jobs and settings in a local sqlite database, so the daemon
+//! survives restarts. The schema and the JSON field names are the ones
+//! godl's earlier Go releases used: an upgrade opens the same database,
+//! and has to be able to talk to the old daemon to replace it.
+
+use std::{
+    collections::HashMap,
+    fmt,
+    path::Path,
+    sync::{Mutex, MutexGuard},
+};
+
+use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Local, TimeZone};
+use rusqlite::{Connection, OptionalExtension, Row, params, types::Type as SqlType};
+use serde::{Deserialize, Deserializer, Serialize};
+
+macro_rules! string_enum {
+    ($(#[$m:meta])* $name:ident { $($var:ident = $s:literal),* $(,)? }) => {
+        $(#[$m])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum $name { $(#[serde(rename = $s)] $var),* }
+        impl $name {
+            pub fn as_str(self) -> &'static str { match self { $(Self::$var => $s),* } }
+            pub fn parse(s: &str) -> Option<Self> { match s { $($s => Some(Self::$var),)* _ => None } }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.pad(self.as_str()) }
+        }
+    };
+}
+
+string_enum!(JobType { Url = "url", Social = "social", Torrent = "torrent", WebDav = "webdav" });
+string_enum!(
+    /// `Seeding` is a finished torrent still uploading; it holds no
+    /// concurrency slot.
+    JobStatus {
+        Queued = "queued",
+        Active = "active",
+        Paused = "paused",
+        Completed = "completed",
+        Seeding = "seeding",
+        Failed = "failed",
+        Canceled = "canceled",
+    }
+);
+
+impl JobStatus {
+    /// Whether everything the job fetches is on disk.
+    pub fn finished(self) -> bool {
+        matches!(self, Self::Completed | Self::Seeding)
+    }
+}
+
+/// `null` as the default: what Go writes for an empty list.
+pub(crate) fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+fn is_zero_f(n: &f64) -> bool {
+    *n == 0.0
+}
+
+/// How a torrent job is fetched; see [`JobOptions::via`].
+pub const VIA_TORBOX: &str = "torbox";
+pub const VIA_P2P: &str = "p2p";
+
+/// The less common per-job settings, stored as one JSON column.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobOptions {
+    /// Extra "Name: value" request headers (url, social).
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
+    pub headers: Vec<String>,
+    /// A Netscape-format cookies.txt (url, social).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cookies_file: String,
+    /// Passed to yt-dlp's --cookies-from-browser.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cookies_from_browser: String,
+    /// Which of a torrent's files to download; see `torrent::Selection`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub torrent_files: String,
+    /// Keep a finished torrent uploading until either limit is reached.
+    #[serde(skip_serializing_if = "is_zero_f")]
+    pub seed_ratio: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub seed_time_sec: i64,
+    /// [`VIA_TORBOX`], or "" for godl's own client. On an add request it
+    /// may also be [`VIA_P2P`], or "" to follow the TorBox setting; the
+    /// daemon stores the answer.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub via: String,
+    /// The torrent's ID in the TorBox account, so a resume finds it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub torbox_id: i64,
+}
+
+impl JobOptions {
+    pub fn torbox(&self) -> bool {
+        self.via == VIA_TORBOX
+    }
+
+    /// Whether a finished torrent keeps uploading. A TorBox one never
+    /// does: godl was never a peer.
+    pub fn seeds(&self) -> bool {
+        !self.torbox() && (self.seed_ratio > 0.0 || self.seed_time_sec > 0)
+    }
+}
+
+/// One download, of whatever type; irrelevant fields stay empty.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Job {
+    #[serde(rename = "ID")]
+    pub id: String,
+    #[serde(rename = "Type")]
+    pub kind: JobType,
+    /// URL, magnet link, .torrent path, or "connection:/remote/path".
+    pub source: String,
+    /// Destination file (url) or directory (everything else).
+    pub output: String,
+    /// yt-dlp -f value (social).
+    pub format: String,
+    /// Pieces at once (url).
+    pub concurrency: i64,
+    /// Bytes/second, 0 = unlimited.
+    pub limit_rate: i64,
+    /// Expected hex digest (url), empty to skip.
+    pub sha256: String,
+    pub status: JobStatus,
+    pub bytes_done: i64,
+    pub bytes_total: i64,
+    /// Confirmed-contiguous offset for single-stream url jobs. Chunked
+    /// ones keep their state in a sidecar file instead.
+    pub resume_offset: i64,
+    pub info_hash: String,
+    /// The actual file(s) on disk where `output` is a directory — what
+    /// "remove --purge" deletes. For torrents, names relative to `output`.
+    #[serde(deserialize_with = "nullable")]
+    pub resolved_paths: Vec<String>,
+    pub error_msg: String,
+    /// Auto-retries since the last success or manual retry.
+    pub retry_count: i64,
+    #[serde(default)]
+    pub options: JobOptions,
+    pub created_at: DateTime<Local>,
+    pub updated_at: DateTime<Local>,
+}
+
+impl Job {
+    /// A queued job with everything optional left empty. `id` is assigned
+    /// by [`Store::new_id`].
+    pub fn new(id: String, kind: JobType, source: String, output: String) -> Self {
+        let now = Local::now();
+        Self {
+            id,
+            kind,
+            source,
+            output,
+            format: String::new(),
+            concurrency: 1,
+            limit_rate: 0,
+            sha256: String::new(),
+            status: JobStatus::Queued,
+            bytes_done: 0,
+            bytes_total: 0,
+            resume_offset: 0,
+            info_hash: String::new(),
+            resolved_paths: vec![],
+            error_msg: String::new(),
+            retry_count: 0,
+            options: JobOptions::default(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+}
+
+pub const DEFAULT_WEBUI_PORT: i64 = 8787;
+
+/// The daemon's user-configurable defaults, stored as key/value rows so a
+/// new field needs no migration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Settings {
+    /// How many jobs run at once, across every type. 0 = unlimited.
+    pub max_concurrent: i64,
+    /// For a new job without its own --limit-rate, in the flag's syntax.
+    pub default_rate_limit: String,
+    /// Caps every job combined. url and webdav jobs share one bucket;
+    /// torrent and social ones are each capped at it individually.
+    pub global_rate_limit: String,
+    pub auto_retry: bool,
+    pub auto_retry_max_attempts: i64,
+    pub notify_on_complete: bool,
+    /// The browser interface. Off means no listener exists.
+    #[serde(rename = "WebUI")]
+    pub webui: bool,
+    #[serde(rename = "WebUIPort")]
+    pub webui_port: i64,
+    /// Bind every interface; requires the username and password.
+    #[serde(rename = "WebUINetwork")]
+    pub webui_network: bool,
+    #[serde(rename = "WebUIUsername")]
+    pub webui_username: String,
+    #[serde(rename = "WebUIPassword")]
+    pub webui_password: String,
+    /// Serve over TLS with a self-signed certificate, in network mode.
+    /// Loopback already counts as secure, so it stays plain there.
+    #[serde(rename = "WebUIHTTPS")]
+    pub webui_https: bool,
+    #[serde(rename = "TorBoxAPIKey")]
+    pub torbox_api_key: String,
+    /// Pre-pick TorBox for new torrents.
+    #[serde(rename = "TorBoxDefault")]
+    pub torbox_default: bool,
+    /// Leave torrents in the TorBox account once downloaded.
+    #[serde(rename = "TorBoxKeep")]
+    pub torbox_keep: bool,
+    pub show_tray: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            max_concurrent: 0,
+            default_rate_limit: String::new(),
+            global_rate_limit: String::new(),
+            auto_retry: false,
+            auto_retry_max_attempts: 3,
+            notify_on_complete: false,
+            webui: false,
+            webui_port: DEFAULT_WEBUI_PORT,
+            webui_network: false,
+            webui_username: String::new(),
+            webui_password: String::new(),
+            webui_https: false,
+            torbox_api_key: String::new(),
+            torbox_default: false,
+            torbox_keep: false,
+            show_tray: true,
+        }
+    }
+}
+
+/// One settings row: how a field is written to and read from its text
+/// form. A value that doesn't parse leaves the field alone.
+trait SettingValue {
+    fn store(&self) -> String;
+    fn load(&mut self, v: &str);
+}
+impl SettingValue for i64 {
+    fn store(&self) -> String {
+        self.to_string()
+    }
+    fn load(&mut self, v: &str) {
+        if let Ok(n) = v.parse() {
+            *self = n;
+        }
+    }
+}
+impl SettingValue for bool {
+    fn store(&self) -> String {
+        self.to_string()
+    }
+    fn load(&mut self, v: &str) {
+        *self = v == "true";
+    }
+}
+impl SettingValue for String {
+    fn store(&self) -> String {
+        self.clone()
+    }
+    fn load(&mut self, v: &str) {
+        *self = v.to_string();
+    }
+}
+
+impl Settings {
+    pub fn torbox_ready(&self) -> bool {
+        !self.torbox_api_key.is_empty()
+    }
+
+    /// Every row the settings table holds, so reading and writing can't
+    /// disagree about a key.
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 16] {
+        [
+            ("max_concurrent", &mut self.max_concurrent),
+            ("default_rate_limit", &mut self.default_rate_limit),
+            ("global_rate_limit", &mut self.global_rate_limit),
+            ("auto_retry", &mut self.auto_retry),
+            ("auto_retry_max_attempts", &mut self.auto_retry_max_attempts),
+            ("notify_on_complete", &mut self.notify_on_complete),
+            ("webui", &mut self.webui),
+            ("webui_port", &mut self.webui_port),
+            ("webui_network", &mut self.webui_network),
+            ("webui_username", &mut self.webui_username),
+            ("webui_password", &mut self.webui_password),
+            ("webui_https", &mut self.webui_https),
+            ("torbox_api_key", &mut self.torbox_api_key),
+            ("torbox_default", &mut self.torbox_default),
+            ("torbox_keep", &mut self.torbox_keep),
+            ("show_tray", &mut self.show_tray),
+        ]
+    }
+}
+
+pub struct Store {
+    /// One connection behind a lock: sqlite takes one writer at a time,
+    /// and holding it across a read-modify-write makes those atomic.
+    db: Mutex<Connection>,
+}
+
+/// The column order [`job_from_row`] expects; every query selects this.
+const JOB_COLUMNS: &str = "id, type, source, output, format, concurrency, status, \
+    bytes_done, bytes_total, resume_offset, info_hash, resolved_paths, \
+    error_msg, limit_rate, sha256, retry_count, options, created_at, updated_at";
+
+fn now() -> i64 {
+    Local::now().timestamp()
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        // For a second godl, which would otherwise get SQLITE_BUSY at once.
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
+        // NORMAL: what's stored is a checkpoint resume re-derives from
+        // disk, so an fsync per commit buys nothing.
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")?;
+        migrate(&db)?;
+        Ok(Self { db: Mutex::new(db) })
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A short, unused job id (8 hex characters).
+    pub fn new_id(&self) -> Result<String> {
+        for _ in 0..10 {
+            let id = hex::encode(rand::random::<[u8; 4]>());
+            if self.find_job(&id)?.is_none() {
+                return Ok(id);
+            }
+        }
+        bail!("could not allocate a unique job id")
+    }
+
+    pub fn create_job(&self, j: &mut Job) -> Result<()> {
+        j.created_at = Local::now();
+        j.updated_at = j.created_at;
+        self.db().execute(
+            &format!("INSERT INTO jobs ({JOB_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+            params![
+                j.id, j.kind.as_str(), j.source, j.output, j.format, j.concurrency, j.status.as_str(),
+                j.bytes_done, j.bytes_total, j.resume_offset, j.info_hash, serde_json::to_string(&j.resolved_paths)?,
+                j.error_msg, j.limit_rate, j.sha256, j.retry_count, serde_json::to_string(&j.options)?,
+                j.created_at.timestamp(), j.updated_at.timestamp()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Reads job `id`, lets `f` change it, and writes it back, atomically
+    /// with respect to every other store call.
+    pub fn modify_job(&self, id: &str, f: impl FnOnce(&mut Job)) -> Result<Job> {
+        let db = self.db();
+        let mut j = get(&db, id)?.with_context(|| format!("job {id} not found"))?;
+        f(&mut j);
+        write_job(&db, &mut j)?;
+        Ok(j)
+    }
+
+    pub fn update_job(&self, j: &mut Job) -> Result<()> {
+        write_job(&self.db(), j)
+    }
+
+    /// Records byte counts without rewriting the row, and the resume
+    /// offset with them for single-stream url jobs.
+    pub fn update_progress(&self, id: &str, done: i64, total: i64, resume_offset: Option<i64>) -> Result<()> {
+        self.db()
+            .prepare_cached(
+                "UPDATE jobs SET bytes_done=?, bytes_total=?, resume_offset=COALESCE(?, resume_offset), updated_at=? WHERE id=?",
+            )?
+            .execute(params![done, total, resume_offset, now(), id])?;
+        Ok(())
+    }
+
+    pub fn update_status(&self, id: &str, status: JobStatus, error: &str) -> Result<()> {
+        self.db().execute(
+            "UPDATE jobs SET status=?, error_msg=?, updated_at=? WHERE id=?",
+            params![status.as_str(), error, now(), id],
+        )?;
+        Ok(())
+    }
+
+    /// Records another on-disk file for a job, unless it's already there.
+    pub fn append_resolved_path(&self, id: &str, path: &str) -> Result<()> {
+        self.modify_job(id, |j| {
+            if !j.resolved_paths.iter().any(|p| p == path) {
+                j.resolved_paths.push(path.to_string());
+            }
+        })?;
+        Ok(())
+    }
+
+    pub fn delete_job(&self, id: &str) -> Result<()> {
+        self.db().execute("DELETE FROM jobs WHERE id=?", [id])?;
+        Ok(())
+    }
+
+    fn find_job(&self, id: &str) -> Result<Option<Job>> {
+        get(&self.db(), id)
+    }
+
+    pub fn job(&self, id: &str) -> Result<Job> {
+        self.find_job(id)?.with_context(|| format!("job {id} not found"))
+    }
+
+    fn query_jobs(&self, rest: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Job>> {
+        let db = self.db();
+        let mut q = db.prepare_cached(&format!("SELECT {JOB_COLUMNS} FROM jobs {rest}"))?;
+        let jobs = q.query_map(args, job_from_row)?.collect::<rusqlite::Result<_>>()?;
+        Ok(jobs)
+    }
+
+    /// Every job, oldest first.
+    pub fn jobs(&self) -> Result<Vec<Job>> {
+        self.query_jobs("ORDER BY created_at ASC", &[])
+    }
+
+    /// Jobs waiting for a slot, oldest first. Its own indexed query
+    /// because it runs on every job completion.
+    pub fn queued_jobs(&self) -> Result<Vec<Job>> {
+        self.query_jobs("WHERE status=? ORDER BY created_at ASC", &[&JobStatus::Queued.as_str()])
+    }
+
+    pub fn settings(&self) -> Result<Settings> {
+        let db = self.db();
+        let mut q = db.prepare("SELECT key, value FROM settings")?;
+        let kv: HashMap<String, String> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut s = Settings::default();
+        for (k, field) in s.rows() {
+            if let Some(v) = kv.get(k) {
+                field.load(v);
+            }
+        }
+        Ok(s)
+    }
+
+    /// Persists every field. Callers validate first.
+    pub fn save_settings(&self, s: &Settings) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        for (k, field) in s.clone().rows() {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![k, field.store()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn exec(&self, sql: &str) {
+        self.db().execute_batch(sql).unwrap();
+    }
+}
+
+fn get(db: &Connection, id: &str) -> Result<Option<Job>> {
+    Ok(db
+        .prepare_cached(&format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id=?"))?
+        .query_row([id], job_from_row)
+        .optional()?)
+}
+
+fn write_job(db: &Connection, j: &mut Job) -> Result<()> {
+    j.updated_at = Local::now();
+    db.execute(
+        "UPDATE jobs SET type=?, source=?, output=?, format=?, concurrency=?, status=?, bytes_done=?, bytes_total=?, \
+         resume_offset=?, info_hash=?, resolved_paths=?, error_msg=?, limit_rate=?, sha256=?, retry_count=?, options=?, \
+         updated_at=? WHERE id=?",
+        params![
+            j.kind.as_str(), j.source, j.output, j.format, j.concurrency, j.status.as_str(), j.bytes_done, j.bytes_total,
+            j.resume_offset, j.info_hash, serde_json::to_string(&j.resolved_paths)?, j.error_msg, j.limit_rate, j.sha256,
+            j.retry_count, serde_json::to_string(&j.options)?, j.updated_at.timestamp(), j.id
+        ],
+    )?;
+    Ok(())
+}
+
+fn migrate(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS jobs (
+            id            TEXT PRIMARY KEY,
+            type          TEXT NOT NULL,
+            source        TEXT NOT NULL,
+            output        TEXT NOT NULL,
+            format        TEXT NOT NULL DEFAULT '',
+            concurrency   INTEGER NOT NULL DEFAULT 1,
+            status        TEXT NOT NULL,
+            bytes_done    INTEGER NOT NULL DEFAULT 0,
+            bytes_total   INTEGER NOT NULL DEFAULT 0,
+            resume_offset INTEGER NOT NULL DEFAULT 0,
+            info_hash     TEXT NOT NULL DEFAULT '',
+            error_msg     TEXT NOT NULL DEFAULT '',
+            created_at    INTEGER NOT NULL,
+            updated_at    INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )?;
+    // Columns added after jobs first shipped without them.
+    let have: Vec<String> =
+        db.prepare("SELECT name FROM pragma_table_info('jobs')")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    for (col, def) in [
+        ("resolved_paths", "TEXT NOT NULL DEFAULT '[]'"),
+        ("limit_rate", "INTEGER NOT NULL DEFAULT 0"),
+        ("sha256", "TEXT NOT NULL DEFAULT ''"),
+        ("retry_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("options", "TEXT NOT NULL DEFAULT '{}'"),
+    ] {
+        if !have.iter().any(|c| c == col) {
+            db.execute_batch(&format!("ALTER TABLE jobs ADD COLUMN {col} {def}"))?;
+        }
+    }
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs(created_at);
+         CREATE INDEX IF NOT EXISTS jobs_status_created_at ON jobs(status, created_at);",
+    )?;
+    Ok(())
+}
+
+fn job_from_row(r: &Row) -> rusqlite::Result<Job> {
+    fn bad(col: usize, what: String) -> rusqlite::Error {
+        rusqlite::Error::FromSqlConversionFailure(col, SqlType::Text, what.into())
+    }
+    fn json<T: Default + for<'de> Deserialize<'de>>(r: &Row, col: usize) -> rusqlite::Result<T> {
+        let s: String = r.get(col)?;
+        if s.is_empty() {
+            return Ok(T::default());
+        }
+        let v: Option<T> = serde_json::from_str(&s).map_err(|e| bad(col, e.to_string()))?;
+        Ok(v.unwrap_or_default())
+    }
+    let time = |col| -> rusqlite::Result<DateTime<Local>> { Ok(Local.timestamp_opt(r.get(col)?, 0).single().unwrap_or_default()) };
+    let kind: String = r.get(1)?;
+    let status: String = r.get(6)?;
+    Ok(Job {
+        id: r.get(0)?,
+        kind: JobType::parse(&kind).ok_or_else(|| bad(1, format!("unknown job type {kind:?}")))?,
+        source: r.get(2)?,
+        output: r.get(3)?,
+        format: r.get(4)?,
+        concurrency: r.get(5)?,
+        status: JobStatus::parse(&status).ok_or_else(|| bad(6, format!("unknown job status {status:?}")))?,
+        bytes_done: r.get(7)?,
+        bytes_total: r.get(8)?,
+        resume_offset: r.get(9)?,
+        info_hash: r.get(10)?,
+        resolved_paths: json(r, 11)?,
+        error_msg: r.get(12)?,
+        limit_rate: r.get(13)?,
+        sha256: r.get(14)?,
+        retry_count: r.get(15)?,
+        options: json(r, 16)?,
+        created_at: time(17)?,
+        updated_at: time(18)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open() -> (tempfile::TempDir, Store) {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::open(&t.path().join("godl.db")).unwrap();
+        (t, s)
+    }
+
+    fn job(s: &Store) -> Job {
+        let mut j = Job::new(s.new_id().unwrap(), JobType::Url, "https://x/a".into(), "/tmp/a".into());
+        j.options.headers = vec!["A: b".into()];
+        j.options.torbox_id = 7;
+        s.create_job(&mut j).unwrap();
+        j
+    }
+
+    #[test]
+    fn jobs_round_trip() {
+        let (_t, s) = open();
+        let j = job(&s);
+        let got = s.job(&j.id).unwrap();
+        assert_eq!((got.kind, got.status, &got.options), (JobType::Url, JobStatus::Queued, &j.options));
+        s.update_progress(&j.id, 5, 10, None).unwrap();
+        assert_eq!(s.job(&j.id).unwrap().resume_offset, 0);
+        s.update_progress(&j.id, 6, 10, Some(6)).unwrap();
+        s.update_progress(&j.id, 7, 10, None).unwrap();
+        let got = s.job(&j.id).unwrap();
+        assert_eq!((got.bytes_done, got.bytes_total, got.resume_offset), (7, 10, 6));
+        s.update_status(&j.id, JobStatus::Failed, "boom").unwrap();
+        assert!(s.queued_jobs().unwrap().is_empty());
+        assert_eq!(s.jobs().unwrap()[0].error_msg, "boom");
+        s.delete_job(&j.id).unwrap();
+        assert_eq!(s.job(&j.id).unwrap_err().to_string(), format!("job {} not found", j.id));
+    }
+
+    #[test]
+    fn concurrent_appends_all_land() {
+        let (_t, s) = open();
+        let j = job(&s);
+        std::thread::scope(|sc| {
+            for i in 0..20 {
+                let (s, id) = (&s, &j.id);
+                sc.spawn(move || {
+                    s.append_resolved_path(id, &format!("/f{i}")).unwrap();
+                    s.append_resolved_path(id, "/same").unwrap();
+                });
+            }
+        });
+        assert_eq!(s.job(&j.id).unwrap().resolved_paths.len(), 21);
+    }
+
+    #[test]
+    fn settings_default_then_round_trip() {
+        let (_t, s) = open();
+        assert_eq!(s.settings().unwrap(), Settings::default());
+        let want = Settings { max_concurrent: 3, webui: true, webui_password: "p".into(), show_tray: false, ..Default::default() };
+        s.save_settings(&want).unwrap();
+        assert_eq!(s.settings().unwrap(), want);
+        s.exec("UPDATE settings SET value='junk' WHERE key='webui_port'");
+        assert_eq!(s.settings().unwrap().webui_port, DEFAULT_WEBUI_PORT);
+    }
+
+    #[test]
+    fn migrates_the_first_schema() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("godl.db");
+        Connection::open(&p)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE jobs (id TEXT PRIMARY KEY, type TEXT NOT NULL, source TEXT NOT NULL, output TEXT NOT NULL,
+                 format TEXT NOT NULL DEFAULT '', concurrency INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL,
+                 bytes_done INTEGER NOT NULL DEFAULT 0, bytes_total INTEGER NOT NULL DEFAULT 0,
+                 resume_offset INTEGER NOT NULL DEFAULT 0, info_hash TEXT NOT NULL DEFAULT '',
+                 error_msg TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 INSERT INTO jobs (id,type,source,output,status,created_at,updated_at) VALUES ('old','torrent','m','/o','paused',1700000000,1700000000);",
+            )
+            .unwrap();
+        let s = Store::open(&p).unwrap();
+        let j = s.job("old").unwrap();
+        assert_eq!((j.kind, j.status, j.resolved_paths.len(), j.created_at.timestamp()), (JobType::Torrent, JobStatus::Paused, 0, 1700000000));
+        drop(s);
+        Store::open(&p).unwrap(); // and again, with nothing to do
+    }
+
+    /// The exact JSON the Go releases put on the socket.
+    #[test]
+    fn json_matches_the_go_releases() {
+        let go = r#"{"ID":"a1","Type":"url","Source":"s","Output":"o","Format":"","Concurrency":4,"LimitRate":0,"Sha256":"","Status":"active","BytesDone":1,"BytesTotal":2,"ResumeOffset":0,"InfoHash":"","ResolvedPaths":null,"ErrorMsg":"","RetryCount":0,"Options":{"headers":["A: b"]},"CreatedAt":"2026-01-02T03:04:05+01:00","UpdatedAt":"2026-01-02T03:04:05Z"}"#;
+        let j: Job = serde_json::from_str(go).unwrap();
+        assert_eq!((j.id.as_str(), j.concurrency, j.resolved_paths.len()), ("a1", 4, 0));
+        let back = serde_json::to_value(&j).unwrap();
+        let want: serde_json::Value = serde_json::from_str(go).unwrap();
+        let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&back), keys(&want));
+
+        let s = serde_json::to_value(Settings::default()).unwrap();
+        for k in ["MaxConcurrent", "WebUI", "WebUIPort", "WebUIHTTPS", "TorBoxAPIKey", "TorBoxDefault", "ShowTray", "AutoRetryMaxAttempts"] {
+            assert!(s.get(k).is_some(), "{k}");
+        }
+    }
+}

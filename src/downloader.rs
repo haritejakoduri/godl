@@ -1,0 +1,363 @@
+//! HTTP downloads for `godl url` and TorBox files: concurrent ranged
+//! chunks when the server supports them, a single stream otherwise, with
+//! resume from a saved offset or a chunk sidecar file.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use futures_util::future::join_all;
+use reqwest::{Client, Method, StatusCode};
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    canceled::Canceled,
+    ghrelease,
+    httpx::{self, Body},
+    limiter::{self, Limiter},
+    paths,
+    reqhdr::HeaderSet,
+};
+
+/// Called a few times a second with bytes done and the total (-1 if
+/// unknown).
+pub type ProgressFn = Arc<dyn Fn(i64, i64) + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub struct Options {
+    pub url: String,
+    pub output: PathBuf,
+    pub concurrency: usize,
+    /// Resumes a single stream. The chunked path uses its sidecar.
+    pub start_offset: i64,
+    pub progress: Option<ProgressFn>,
+    /// This job's own cap, shared by every chunk.
+    pub limiter: Option<Arc<Limiter>>,
+    /// The daemon-wide cap, waited on as well.
+    pub global_limiter: Option<Arc<Limiter>>,
+    /// Expected hex digest, checked once at the end. Empty to skip.
+    pub sha256: String,
+    pub headers: Option<Arc<HeaderSet>>,
+}
+
+impl Options {
+    fn report(&self, done: i64, total: i64) {
+        if let Some(p) = &self.progress {
+            p(done, total);
+        }
+    }
+
+    async fn throttle(&self, n: usize) {
+        limiter::wait_all(n, [self.limiter.as_deref(), self.global_limiter.as_deref()]).await;
+    }
+
+    async fn get(&self, client: &Client, range: Option<&str>) -> Result<reqwest::Response> {
+        httpx::fetch(client, Method::GET, &self.url, self.headers.as_deref(), range).await
+    }
+}
+
+/// What happened, and how far it got either way: on a pause or failure
+/// `bytes_done` is the caller's new resume point.
+pub struct Outcome {
+    pub bytes_done: i64,
+    pub result: Result<()>,
+}
+
+impl Outcome {
+    fn failed(bytes_done: i64, e: anyhow::Error) -> Self {
+        Self { bytes_done, result: Err(e) }
+    }
+}
+
+pub const SIDECAR_SUFFIX: &str = ".godl-progress.json";
+
+pub fn sidecar_path(output: &Path) -> PathBuf {
+    paths::with_suffix(output, SIDECAR_SUFFIX)
+}
+
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+const SIDECAR_INTERVAL: Duration = Duration::from_millis(250);
+
+/// The server answered a ranged request with the whole file. Every chunk
+/// would write a full copy at its own offset, so chunking is abandoned.
+#[derive(Debug, thiserror::Error)]
+#[error("server ignored the Range header")]
+struct RangeIgnored;
+
+pub async fn run(cancel: &CancellationToken, opt: &Options) -> Outcome {
+    let started = async {
+        let client = httpx::job_client()?;
+        let (ranges, total) = probe(&client, opt).await?;
+        Ok((client, ranges, total))
+    };
+    let (client, ranges, total) = match cancel.run_until_cancelled(started).await {
+        None => return Outcome::failed(opt.start_offset, Canceled.into()),
+        Some(Err(e)) => return Outcome::failed(0, e),
+        Some(Ok(v)) => v,
+    };
+
+    let mut out = if opt.concurrency > 1 && ranges && total > 0 {
+        let out = run_chunked(cancel, &client, opt, total).await;
+        if out.result.as_ref().is_err_and(|e| e.is::<RangeIgnored>()) {
+            // What the chunks wrote is garbage; start over as one stream.
+            let _ = fs::remove_file(sidecar_path(&opt.output));
+            run_single(cancel, &client, &Options { start_offset: 0, ..opt.clone() }, false, total).await
+        } else {
+            out
+        }
+    } else {
+        run_single(cancel, &client, opt, ranges, total).await
+    };
+
+    if out.result.is_ok() && !opt.sha256.is_empty() {
+        let (path, want) = (opt.output.clone(), opt.sha256.clone());
+        let checked = tokio::task::spawn_blocking(move || verify_checksum(&path, &want)).await;
+        if let Err(e) = checked.map_err(Into::into).flatten() {
+            let _ = fs::remove_file(&opt.output);
+            let _ = fs::remove_file(sidecar_path(&opt.output));
+            out = Outcome::failed(0, e);
+        }
+    }
+    out
+}
+
+/// A whole-file digest can't say which part is bad, so a mismatch means
+/// deleting and redownloading everything — as curl, wget and aria2 do.
+fn verify_checksum(path: &Path, want: &str) -> Result<()> {
+    let got = ghrelease::hash_file(path)?;
+    let want = want.trim().to_lowercase();
+    if got != want {
+        bail!(
+            "sha256 mismatch (got {got}, want {want}): the downloaded file doesn't match the expected checksum — likely corrupted or altered in transit, not a godl error; deleted it and a retry will redownload the whole file, since a whole-file checksum can't tell which part was bad"
+        );
+    }
+    Ok(())
+}
+
+/// Whether the server honors ranges, and the total size (-1 if unknown):
+/// HEAD first, then a one-byte GET for servers that mishandle HEAD.
+async fn probe(client: &Client, opt: &Options) -> Result<(bool, i64)> {
+    if let Ok(r) = httpx::fetch(client, Method::HEAD, &opt.url, opt.headers.as_deref(), None).await
+        && r.status().is_success()
+    {
+        return Ok((httpx::header(&r, "accept-ranges") == Some("bytes"), httpx::content_length(&r)));
+    }
+    let r = opt.get(client, Some("bytes=0-0")).await?;
+    match r.status() {
+        StatusCode::PARTIAL_CONTENT => {
+            let total = httpx::header(&r, "content-range").and_then(|v| v.rsplit_once('/')?.1.parse().ok());
+            Ok((true, total.unwrap_or(-1)))
+        }
+        StatusCode::OK => Ok((false, httpx::content_length(&r))),
+        s => bail!("unexpected status probing {}: {}", opt.url, httpx::status_text(s)),
+    }
+}
+
+fn open_output(path: &Path) -> Result<fs::File> {
+    fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))
+}
+
+/// Streams the whole file, or what's left of it, over one connection.
+async fn run_single(cancel: &CancellationToken, client: &Client, opt: &Options, ranges: bool, total: i64) -> Outcome {
+    let mut written = 0;
+    if opt.start_offset > 0 && ranges && fs::metadata(&opt.output).is_ok_and(|m| m.len() as i64 >= opt.start_offset) {
+        written = opt.start_offset;
+    }
+    let work = async {
+        let file = Arc::new(open_output(&opt.output)?);
+        if written == 0 {
+            file.set_len(0)?;
+        }
+        let range = (written > 0).then(|| format!("bytes={written}-"));
+        let resp = opt.get(client, range.as_deref()).await?;
+        match resp.status() {
+            StatusCode::PARTIAL_CONTENT => {}
+            // Asked to resume, sent everything: start over.
+            StatusCode::OK => {
+                written = 0;
+                file.set_len(0)?;
+            }
+            // The offset is the end: the file was complete already.
+            StatusCode::RANGE_NOT_SATISFIABLE if written > 0 && written == total => return Ok(()),
+            s => bail!("unexpected status: {}", httpx::status_text(s)),
+        }
+        let mut body = Body::new(resp);
+        let mut last = Instant::now();
+        while let Some(data) = body.next().await? {
+            opt.throttle(data.len()).await;
+            let n = data.len() as i64;
+            httpx::write_at(&file, data, written as u64).await?;
+            written += n;
+            if last.elapsed() > PROGRESS_INTERVAL {
+                opt.report(written, total);
+                last = Instant::now();
+            }
+        }
+        // Drop anything a longer previous attempt left past the end.
+        file.set_len(written as u64)?;
+        opt.report(written, total);
+        Ok(())
+    };
+    let result = cancel.run_until_cancelled(work).await.unwrap_or_else(|| Err(Canceled.into()));
+    Outcome { bytes_done: written, result }
+}
+
+/// Field names as the Go releases wrote them, so a download they left
+/// half done resumes.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Chunk {
+    start: i64,
+    end: i64,
+    done: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Sidecar {
+    #[serde(rename = "URL")]
+    url: String,
+    #[serde(rename = "Total")]
+    total: i64,
+    #[serde(rename = "Chunks")]
+    chunks: Vec<Chunk>,
+}
+
+/// The existing resume state if it still describes this download, or a
+/// fresh even split with the output extended to its final size.
+fn load_or_init_sidecar(opt: &Options, total: i64) -> Result<Sidecar> {
+    let saved = fs::read(sidecar_path(&opt.output)).ok().and_then(|d| serde_json::from_slice::<Sidecar>(&d).ok());
+    if let Some(s) = saved
+        && s.total == total
+        && !s.chunks.is_empty()
+        && s.url == opt.url
+        && opt.output.exists()
+    {
+        return Ok(s);
+    }
+    let n = (opt.concurrency as i64).clamp(1, total);
+    let size = total / n;
+    let chunks = (0..n).map(|i| Chunk { start: i * size, end: if i == n - 1 { total } else { (i + 1) * size }, done: 0 }).collect();
+    open_output(&opt.output)?.set_len(total as u64)?;
+    Ok(Sidecar { url: opt.url.clone(), total, chunks })
+}
+
+
+/// Via a temp file and rename: a crash mid-write would otherwise leave
+/// truncated JSON and cost the whole download.
+fn write_sidecar(path: &Path, s: &Sidecar) {
+    let tmp = paths::with_suffix(path, ".tmp");
+    let Ok(data) = serde_json::to_vec(s) else { return };
+    if fs::write(&tmp, data).is_ok() && fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// Splits the file into ranged requests written straight to their final
+/// offsets, checkpointing each chunk's progress to the sidecar.
+async fn run_chunked(cancel: &CancellationToken, client: &Client, opt: &Options, total: i64) -> Outcome {
+    let sc_path = sidecar_path(&opt.output);
+    let opened = load_or_init_sidecar(opt, total).and_then(|s| Ok((s, Arc::new(open_output(&opt.output)?))));
+    let (sidecar, file) = match opened {
+        Ok(v) => v,
+        Err(e) => return Outcome::failed(0, e),
+    };
+    let done = AtomicI64::new(sidecar.chunks.iter().map(|c| c.done).sum());
+    let n = sidecar.chunks.len();
+    let state = Mutex::new(sidecar);
+    let snapshot = || state.lock().unwrap().clone();
+
+    let ignored = AtomicBool::new(false);
+    let siblings = cancel.child_token();
+    let ticker = async {
+        let mut t = tokio::time::interval(SIDECAR_INTERVAL);
+        loop {
+            t.tick().await;
+            opt.report(done.load(Ordering::Relaxed), total);
+            write_sidecar(&sc_path, &snapshot());
+        }
+    };
+    let chunks = join_all((0..n).map(|i| {
+        let (state, done, ignored, siblings, file) = (&state, &done, &ignored, &siblings, &file);
+        async move {
+            let r = siblings.run_until_cancelled(fetch_chunk(client, opt, file, state, i, done)).await;
+            match r {
+                Some(Err(e)) if e.is::<RangeIgnored>() => {
+                    ignored.store(true, Ordering::Relaxed);
+                    siblings.cancel();
+                    Ok(())
+                }
+                Some(r) => r,
+                None => Ok(()),
+            }
+        }
+    }));
+    let results = tokio::select! {
+        r = chunks => r,
+        _ = ticker => unreachable!("the ticker never ends"),
+    };
+
+    // First: the cancellation it caused would mask the real reason, and
+    // the partial file is unusable.
+    if ignored.load(Ordering::Relaxed) {
+        return Outcome::failed(0, RangeIgnored.into());
+    }
+    let sidecar = snapshot();
+    write_sidecar(&sc_path, &sidecar);
+    let bytes_done = done.load(Ordering::Relaxed);
+    if let Some(e) = results.into_iter().find_map(Result::err) {
+        return Outcome::failed(bytes_done, e);
+    }
+    if cancel.is_cancelled() {
+        return Outcome::failed(bytes_done, Canceled.into());
+    }
+    if sidecar.chunks.iter().any(|c| c.done < c.end - c.start) {
+        return Outcome::failed(bytes_done, anyhow!("download did not complete"));
+    }
+    let _ = fs::remove_file(&sc_path);
+    opt.report(total, total);
+    Outcome { bytes_done: total, result: Ok(()) }
+}
+
+async fn fetch_chunk(client: &Client, opt: &Options, file: &Arc<fs::File>, state: &Mutex<Sidecar>, i: usize, done: &AtomicI64) -> Result<()> {
+    let c = state.lock().unwrap().chunks[i].clone();
+    let mut pos = c.start + c.done;
+    if pos >= c.end {
+        return Ok(());
+    }
+    let resp = opt.get(client, Some(&format!("bytes={pos}-{}", c.end - 1))).await?;
+    match resp.status() {
+        StatusCode::PARTIAL_CONTENT => {}
+        StatusCode::OK => return Err(RangeIgnored.into()),
+        s => bail!("chunk [{},{}): unexpected status {}", c.start, c.end, httpx::status_text(s)),
+    }
+    let mut body = Body::new(resp);
+    while pos < c.end {
+        let Some(mut data) = body.next().await? else { break };
+        // Never outside this chunk's window, whatever the server sends:
+        // extra bytes would overwrite the next chunk's region.
+        data.truncate((c.end - pos).min(data.len() as i64) as usize);
+        opt.throttle(data.len()).await;
+        let n = data.len() as i64;
+        httpx::write_at(file, data, pos as u64).await?;
+        pos += n;
+        state.lock().unwrap().chunks[i].done = pos - c.start;
+        done.fetch_add(n, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     canceled::Canceled,
-    ghrelease,
+    disk, ghrelease,
     httpx::{self, Body, Transfer},
     limiter::{self, Limiter},
     paths,
@@ -84,7 +84,8 @@ pub fn sidecar_path(output: &Path) -> PathBuf {
 }
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
-const SIDECAR_INTERVAL: Duration = Duration::from_millis(250);
+/// Not too often: on a phone it takes another app's help to rename a file.
+const SIDECAR_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The server answered a ranged request with the whole file. Every chunk
 /// would write a full copy at its own offset, so chunking is abandoned.
@@ -108,7 +109,7 @@ pub async fn run(cancel: &CancellationToken, opt: &Options) -> Outcome {
         let out = run_chunked(cancel, &client, opt, total).await;
         if out.result.as_ref().is_err_and(|e| e.is::<RangeIgnored>()) {
             // What the chunks wrote is garbage; start over as one stream.
-            let _ = fs::remove_file(sidecar_path(&opt.output));
+            remove(&sidecar_path(&opt.output));
             run_single(cancel, &client, &Options { start_offset: 0, ..opt.clone() }, false, total).await
         } else {
             out
@@ -121,8 +122,8 @@ pub async fn run(cancel: &CancellationToken, opt: &Options) -> Outcome {
         let (path, want) = (opt.output.clone(), opt.sha256.clone());
         let checked = tokio::task::spawn_blocking(move || verify_checksum(&path, &want)).await;
         if let Err(e) = checked.map_err(Into::into).flatten() {
-            let _ = fs::remove_file(&opt.output);
-            let _ = fs::remove_file(sidecar_path(&opt.output));
+            remove(&opt.output);
+            remove(&sidecar_path(&opt.output));
             out = Outcome::failed(0, e);
         }
     }
@@ -165,17 +166,23 @@ fn open_output(path: &Path) -> Result<fs::File> {
     fs::OpenOptions::new().create(true).write(true).truncate(false).open(path).with_context(|| format!("opening {}", path.display()))
 }
 
+fn remove(path: &Path) {
+    let _ = disk::wait(|| fs::remove_file(path));
+}
+
 /// Streams the whole file, or what's left of it, over one connection.
 async fn run_single(cancel: &CancellationToken, client: &Transfer, opt: &Options, ranges: bool, total: i64) -> Outcome {
     let mut written = 0;
-    if opt.start_offset > 0 && ranges && fs::metadata(&opt.output).is_ok_and(|m| m.len() as i64 >= opt.start_offset) {
-        written = opt.start_offset;
-    }
     let work = async {
-        let file = Arc::new(open_output(&opt.output)?);
-        if written == 0 {
-            file.set_len(0)?;
-        }
+        let file = disk::wait(|| {
+            let file = open_output(&opt.output)?;
+            if opt.start_offset > 0 && ranges && file.metadata()?.len() as i64 >= opt.start_offset {
+                written = opt.start_offset;
+            } else {
+                file.set_len(0)?;
+            }
+            anyhow::Ok(file)
+        })?;
         let range = (written > 0).then(|| format!("bytes={written}-"));
         let resp = opt.get(client, range.as_deref()).await?;
         match resp.status() {
@@ -183,7 +190,7 @@ async fn run_single(cancel: &CancellationToken, client: &Transfer, opt: &Options
             // Asked to resume, sent everything: start over.
             StatusCode::OK => {
                 written = 0;
-                file.set_len(0)?;
+                disk::wait(|| file.set_len(0))?;
             }
             // The offset is the end: the file was complete already.
             StatusCode::RANGE_NOT_SATISFIABLE if written > 0 && written == total => return Ok(()),
@@ -194,7 +201,7 @@ async fn run_single(cancel: &CancellationToken, client: &Transfer, opt: &Options
         while let Some(data) = body.next().await? {
             opt.throttle(data.len()).await;
             let n = data.len() as i64;
-            httpx::write_at(&file, data, written as u64).await?;
+            disk::write_at(&file, &data, written as u64)?;
             written += n;
             if last.elapsed() > PROGRESS_INTERVAL {
                 opt.report(written, total);
@@ -202,7 +209,7 @@ async fn run_single(cancel: &CancellationToken, client: &Transfer, opt: &Options
             }
         }
         // Drop anything a longer previous attempt left past the end.
-        file.set_len(written as u64)?;
+        disk::wait(|| file.set_len(written as u64))?;
         opt.report(written, total);
         Ok(())
     };
@@ -231,22 +238,25 @@ struct Sidecar {
 }
 
 /// The existing resume state if it still describes this download, or a
-/// fresh even split with the output extended to its final size.
-fn load_or_init_sidecar(opt: &Options, total: i64) -> Result<Sidecar> {
-    let saved = fs::read(sidecar_path(&opt.output)).ok().and_then(|d| serde_json::from_slice::<Sidecar>(&d).ok());
+/// fresh even split.
+fn load_or_init_sidecar(opt: &Options, total: i64) -> Sidecar {
+    let path = sidecar_path(&opt.output);
+    let saved = fs::read(&path).ok().and_then(|d| serde_json::from_slice::<Sidecar>(&d).ok());
     if let Some(s) = saved
         && s.total == total
         && !s.chunks.is_empty()
         && s.url == opt.url
         && opt.output.exists()
     {
-        return Ok(s);
+        return s;
     }
     let n = (opt.concurrency as i64).clamp(1, total);
     let size = total / n;
     let chunks = (0..n).map(|i| Chunk { start: i * size, end: if i == n - 1 { total } else { (i + 1) * size }, done: 0 }).collect();
-    open_output(&opt.output)?.set_len(total as u64)?;
-    Ok(Sidecar { url: opt.url.clone(), total, chunks })
+    let s = Sidecar { url: opt.url.clone(), total, chunks };
+    // Before the file gets its full size: one without this is finished.
+    write_sidecar(&path, &s);
+    s
 }
 
 /// Via a temp file and rename: a crash mid-write would otherwise leave
@@ -263,7 +273,12 @@ fn write_sidecar(path: &Path, s: &Sidecar) {
 /// offsets, checkpointing each chunk's progress to the sidecar.
 async fn run_chunked(cancel: &CancellationToken, client: &Transfer, opt: &Options, total: i64) -> Outcome {
     let sc_path = sidecar_path(&opt.output);
-    let opened = load_or_init_sidecar(opt, total).and_then(|s| Ok((s, Arc::new(open_output(&opt.output)?))));
+    let opened = disk::wait(|| {
+        let sidecar = load_or_init_sidecar(opt, total);
+        let file = open_output(&opt.output)?;
+        file.set_len(total as u64)?;
+        anyhow::Ok((sidecar, file))
+    });
     let (sidecar, file) = match opened {
         Ok(v) => v,
         Err(e) => return Outcome::failed(0, e),
@@ -277,14 +292,20 @@ async fn run_chunked(cancel: &CancellationToken, client: &Transfer, opt: &Option
         state: Mutex::new(sidecar),
     });
     let snapshot = || shared.state.lock().unwrap().clone();
+    let save = |s: &Sidecar| disk::wait(|| write_sidecar(&sc_path, s));
 
     let siblings = cancel.child_token();
     let ticker = async {
-        let mut t = tokio::time::interval(SIDECAR_INTERVAL);
+        let mut t = tokio::time::interval(PROGRESS_INTERVAL);
+        let (mut saved, mut at) = (0, Instant::now());
         loop {
             t.tick().await;
-            opt.report(shared.done.load(Ordering::Relaxed), total);
-            write_sidecar(&sc_path, &snapshot());
+            let done = shared.done.load(Ordering::Relaxed);
+            opt.report(done, total);
+            if done != saved && at.elapsed() >= SIDECAR_INTERVAL {
+                save(&snapshot());
+                (saved, at) = (done, Instant::now());
+            }
         }
     };
     // A task each: in a single one, every packet of every connection would
@@ -311,7 +332,7 @@ async fn run_chunked(cancel: &CancellationToken, client: &Transfer, opt: &Option
         return Outcome::failed(0, RangeIgnored.into());
     }
     let sidecar = snapshot();
-    write_sidecar(&sc_path, &sidecar);
+    save(&sidecar);
     let bytes_done = shared.done.load(Ordering::Relaxed);
     if let Some(e) = results.into_iter().find_map(Result::err) {
         return Outcome::failed(bytes_done, e);
@@ -322,7 +343,7 @@ async fn run_chunked(cancel: &CancellationToken, client: &Transfer, opt: &Option
     if sidecar.chunks.iter().any(|c| c.done < c.end - c.start) {
         return Outcome::failed(bytes_done, anyhow!("download did not complete"));
     }
-    let _ = fs::remove_file(&sc_path);
+    remove(&sc_path);
     opt.report(total, total);
     Outcome { bytes_done: total, result: Ok(()) }
 }
@@ -331,7 +352,7 @@ async fn run_chunked(cancel: &CancellationToken, client: &Transfer, opt: &Option
 struct Chunked {
     client: Transfer,
     opt: Options,
-    file: Arc<fs::File>,
+    file: fs::File,
     state: Mutex<Sidecar>,
     done: AtomicI64,
 }
@@ -357,7 +378,7 @@ impl Chunked {
             data.truncate((c.end - pos).min(data.len() as i64) as usize);
             self.opt.throttle(data.len()).await;
             let n = data.len() as i64;
-            httpx::write_at(&self.file, data, pos as u64).await?;
+            disk::write_at(&self.file, &data, pos as u64)?;
             pos += n;
             self.state.lock().unwrap().chunks[i].done = pos - c.start;
             self.done.fetch_add(n, Ordering::Relaxed);

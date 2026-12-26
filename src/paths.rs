@@ -7,6 +7,8 @@ use std::{
 
 use anyhow::{Context, Result};
 
+use crate::disk;
+
 fn env_path(name: &str) -> Option<PathBuf> {
     env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
@@ -102,7 +104,7 @@ pub fn downloads_dir() -> Result<PathBuf> {
             system_downloads_dir(&home).unwrap_or_else(|| home.join("Downloads"))
         }
     };
-    fs::create_dir_all(&d).with_context(|| format!("creating {}", d.display()))?;
+    disk::wait(|| fs::create_dir_all(&d)).with_context(|| format!("creating {}", d.display()))?;
     Ok(d)
 }
 

@@ -2,7 +2,7 @@
 //! right for a release manifest and catastrophic for a 40GB file, so the
 //! two are built separately.
 
-use std::{error::Error, sync::Arc, time::Duration};
+use std::{error::Error, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::{Bytes, BytesMut};
@@ -11,7 +11,6 @@ use reqwest::{
     header::{HeaderMap, HeaderValue, LOCATION, RANGE},
     redirect::Policy,
 };
-use tokio::runtime::{Handle, RuntimeFlavor};
 use url::Url;
 
 use crate::reqhdr::HeaderSet;
@@ -280,38 +279,10 @@ impl Body {
     }
 }
 
-/// Writes `data` at `pos` in a way that a slow disk can't stall every
-/// other transfer. Where possible that means moving the others to another
-/// thread rather than this, whose processor has the data at hand.
-pub async fn write_at(file: &Arc<std::fs::File>, data: Bytes, pos: u64) -> std::io::Result<()> {
-    if Handle::current().runtime_flavor() == RuntimeFlavor::MultiThread {
-        return tokio::task::block_in_place(|| write_all_at(file, &data, pos));
-    }
-    let file = file.clone();
-    tokio::task::spawn_blocking(move || write_all_at(&file, &data, pos)).await.map_err(std::io::Error::other)?
-}
-
-/// Writes all of `data` at `pos`, leaving the file's own position alone.
-#[cfg(unix)]
-pub fn write_all_at(f: &std::fs::File, data: &[u8], pos: u64) -> std::io::Result<()> {
-    std::os::unix::fs::FileExt::write_all_at(f, data, pos)
-}
-
-#[cfg(windows)]
-pub fn write_all_at(f: &std::fs::File, mut data: &[u8], mut pos: u64) -> std::io::Result<()> {
-    while !data.is_empty() {
-        let n = std::os::windows::fs::FileExt::seek_write(f, data, pos)?;
-        if n == 0 {
-            return Err(std::io::ErrorKind::WriteZero.into());
-        }
-        data = &data[n..];
-        pos += n as u64;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;

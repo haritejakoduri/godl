@@ -20,6 +20,7 @@ pub mod cmd;
 pub mod connections;
 pub mod daemon;
 pub mod desktop;
+pub mod disk;
 pub mod downloader;
 pub mod ffmpeg;
 pub mod fileserver;

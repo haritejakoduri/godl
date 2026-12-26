@@ -15,6 +15,7 @@ use url::Url;
 
 use super::{Daemon, FileEntry, TORRENT_INFO_TIMEOUT, parts::Parts};
 use crate::{
+    disk,
     downloader::SIDECAR_SUFFIX,
     httpx, jobreq, paths,
     store::{Job, JobStatus, JobType},
@@ -211,7 +212,7 @@ pub(super) fn on_disk(job: &Job) -> Vec<FileEntry> {
         }
     }
     let mut found = vec![];
-    roots.iter().for_each(|r| walk(r, &mut found));
+    disk::wait(|| roots.iter().for_each(|r| walk(r, &mut found)));
     let whole: HashSet<&Path> = job.resolved_paths.iter().map(Path::new).collect();
     let mut seen = HashSet::new();
     let mut files = vec![];

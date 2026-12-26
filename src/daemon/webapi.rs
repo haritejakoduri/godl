@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     connections::{Connection, Kind},
-    fileserver, jobreq, limiter, paths,
+    disk, fileserver, jobreq, limiter, paths,
     reqhdr::{self, HeaderSet},
     social,
     store::{DEFAULT_WEBUI_PORT, JobOptions, JobStatus, JobType, Settings},
@@ -265,7 +265,7 @@ impl AddForm {
                 let (mut options, _) = self.headers()?;
                 options.cookies_from_browser = self.cookies_from_browser.trim().into();
                 let output = jobreq::output_path(output, "")?;
-                std::fs::create_dir_all(&output)?;
+                disk::wait(|| std::fs::create_dir_all(&output))?;
                 let outputs = vec![output; links.len()];
                 Ok(each(links, outputs, Request { format, ..like(Cmd::AddSocial, options) }))
             }

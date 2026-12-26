@@ -8,7 +8,10 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result};
@@ -17,7 +20,7 @@ use librqbit::{
     storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage},
 };
 
-use crate::paths;
+use crate::{disk, paths};
 
 pub struct Slot {
     pub path: PathBuf,
@@ -25,11 +28,12 @@ pub struct Slot {
     /// Alignment filler the torrent carries, never written.
     pub padding: bool,
     file: RwLock<Option<Arc<fs::File>>>,
+    finished: AtomicBool,
 }
 
 impl Slot {
     pub fn new(path: PathBuf, len: u64, padding: bool) -> Self {
-        Self { path, len, padding, file: RwLock::new(None) }
+        Self { path, len, padding, file: RwLock::new(None), finished: AtomicBool::new(false) }
     }
 
     fn part(&self) -> PathBuf {
@@ -65,9 +69,17 @@ impl Slot {
         Ok(f)
     }
 
-    /// Gives a complete file its real name.
+    /// Gives a complete file its real name, the first time it's called.
     fn finish(&self) -> io::Result<()> {
-        if self.padding || self.path.exists() {
+        if !self.padding && !self.finished.load(Ordering::Relaxed) {
+            disk::wait(|| self.rename())?;
+            self.finished.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn rename(&self) -> io::Result<()> {
+        if self.path.exists() {
             return Ok(());
         }
         if self.len == 0 {
@@ -143,7 +155,7 @@ impl TorrentStorage for Files {
             return Ok(());
         }
         let f = s.open(true).with_context(|| format!("opening {}", s.path.display()))?;
-        crate::httpx::write_all_at(&f, buf, offset).with_context(|| format!("writing {}", s.path.display()))
+        disk::write_all_at(&f, buf, offset).with_context(|| format!("writing {}", s.path.display()))
     }
 
     fn ensure_file_length(&self, id: usize, len: u64) -> Result<()> {

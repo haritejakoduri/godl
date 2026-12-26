@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 
 use super::{Daemon, Request, queue::Runtime};
 use crate::{
-    canceled, downloader, format, limiter, notify, paths,
+    canceled, disk, downloader, format, limiter, notify, paths,
     store::{Job, JobStatus, JobType},
 };
 
@@ -183,7 +183,7 @@ impl Daemon {
         self.halt(id).await;
         let job = self.job(id)?;
         if purge {
-            delete_files(&job);
+            disk::wait(|| delete_files(&job));
         }
         if let Some(forget) = self.forget_torbox(&job) {
             tokio::spawn(forget);
@@ -201,7 +201,7 @@ fn start_over(job: &mut Job) {
     job.error_msg.clear();
     job.status = JobStatus::Queued;
     if matches!(job.kind, JobType::Url | JobType::WebDav) {
-        delete_files(job);
+        disk::wait(|| delete_files(job));
     }
     if job.kind == JobType::WebDav {
         job.resolved_paths.clear();

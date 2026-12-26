@@ -5,7 +5,7 @@ use std::{collections::HashSet, fs};
 
 use anyhow::Result;
 
-use crate::paths;
+use crate::{disk, paths};
 
 /// Resolves an output setting to an absolute path. Empty means the
 /// Downloads folder, with `name` (if any) as the file inside it.
@@ -37,7 +37,7 @@ pub fn url_outputs(names: &[String], output: &str) -> Result<Vec<String>> {
         return Ok(vec![output_path(output, name)?]);
     }
     let dir = std::path::PathBuf::from(output_path(output, "")?);
-    fs::create_dir_all(&dir)?;
+    disk::wait(|| fs::create_dir_all(&dir))?;
     let mut taken = HashSet::new();
     Ok(names.iter().map(|n| paths::to_string(&dir.join(unique_name(n, &mut taken)))).collect())
 }

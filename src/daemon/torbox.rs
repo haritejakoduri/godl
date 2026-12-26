@@ -11,7 +11,7 @@ use super::{
     queue::Runtime,
 };
 use crate::{
-    downloader, format,
+    disk, downloader, format,
     store::Job,
     torbox::{self, ApiError, Client, File, Torrent},
     torrent::Selection,
@@ -68,8 +68,9 @@ impl Daemon {
         // The downloader makes files their full size at once; only its
         // sidecar being gone says one is finished.
         let have = |f: &Part| {
-            let whole = f.local.metadata().is_ok_and(|m| m.len() as i64 == f.len);
-            (whole && !downloader::sidecar_path(&f.local).exists()).then_some(f.len)
+            let whole =
+                disk::wait(|| f.local.metadata().is_ok_and(|m| m.len() as i64 == f.len) && !downloader::sidecar_path(&f.local).exists());
+            whole.then_some(f.len)
         };
         let fetch = |f: &'_ Arc<Part>| {
             let progress = {
@@ -104,7 +105,7 @@ impl Daemon {
     /// attempt asks for a new one; it resumes from the sidecar.
     async fn fetch_from_torbox(&self, client: &Client, torrent: i64, f: &Part, mut opt: downloader::Options, rt: &Runtime) -> Result<()> {
         if let Some(dir) = f.local.parent() {
-            std::fs::create_dir_all(dir)?;
+            disk::wait(|| std::fs::create_dir_all(dir))?;
         }
         let id = f.remote.parse()?;
         for attempt in 1.. {

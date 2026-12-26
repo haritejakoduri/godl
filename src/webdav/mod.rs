@@ -22,6 +22,7 @@ use url::Url;
 use self::gate::{HostGate, jitter};
 use crate::{
     connections::Connection,
+    disk,
     httpx::{self, Body, Transfer},
     limiter::{self, Limiter},
 };
@@ -243,12 +244,15 @@ impl Client {
         limits: [Option<&Limiter>; 2],
         progress: &mut (dyn FnMut(i64) + Send),
     ) -> Result<i64> {
-        if let Some(dir) = local.parent() {
-            fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
-        let file = fs::OpenOptions::new().create(true).write(true).truncate(false).open(local);
-        let file = Arc::new(file.with_context(|| format!("opening {}", local.display()))?);
-        let mut written = file.metadata()?.len();
+        let (file, mut written) = disk::wait(|| {
+            if let Some(dir) = local.parent() {
+                fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            }
+            let file = fs::OpenOptions::new().create(true).write(true).truncate(false).open(local);
+            let file = file.with_context(|| format!("opening {}", local.display()))?;
+            let len = file.metadata()?.len();
+            anyhow::Ok((file, len))
+        })?;
 
         let resp = self
             .send(|c| {
@@ -260,7 +264,7 @@ impl Client {
             StatusCode::PARTIAL_CONTENT => {}
             StatusCode::OK => {
                 written = 0;
-                file.set_len(0)?;
+                disk::wait(|| file.set_len(0))?;
             }
             // Nothing past what's here: it was complete already.
             StatusCode::RANGE_NOT_SATISFIABLE if httpx::header(&resp, "content-range") == Some(format!("bytes */{written}").as_str()) => {
@@ -280,7 +284,7 @@ impl Client {
             let Some(data) = data? else { break };
             limiter::wait_all(data.len(), limits).await;
             let n = data.len() as u64;
-            httpx::write_at(&file, data, written).await?;
+            disk::write_at(&file, &data, written)?;
             written += n;
             if last.elapsed() > Duration::from_millis(200) {
                 progress(written as i64);

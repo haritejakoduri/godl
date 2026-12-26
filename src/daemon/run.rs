@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     canceled::Canceled,
-    downloader, ffmpeg, jsruntime,
+    disk, downloader, ffmpeg, jsruntime,
     limiter::Limiter,
     paths, reqhdr,
     store::{Job, JobOptions, JobStatus, JobType},
@@ -171,7 +171,7 @@ impl Daemon {
         // One deleted since it was finished is fetched again.
         let have = |f: &Part| {
             let known = j.resolved_paths.contains(&paths::to_string(&f.local));
-            known.then(|| f.local.metadata().ok().map(|m| m.len() as i64)).flatten()
+            known.then(|| disk::wait(|| f.local.metadata()).ok().map(|m| m.len() as i64)).flatten()
         };
         let fetch = |f: &'_ Arc<Part>| {
             let f = f.clone();
@@ -342,7 +342,7 @@ async fn each_line(r: impl tokio::io::AsyncRead + Unpin, on_line: &(dyn Fn(&str)
 /// The size of the files yt-dlp said it saved, or why there are none.
 pub(super) fn saved_size(saved: &[String]) -> Result<i64> {
     let Some(first) = saved.first() else { bail!("yt-dlp finished without saving a file") };
-    let sizes: Vec<_> = saved.iter().filter_map(|p| PathBuf::from(p).metadata().ok()).filter(|m| m.is_file()).collect();
+    let sizes: Vec<_> = disk::wait(|| saved.iter().filter_map(|p| PathBuf::from(p).metadata().ok()).filter(|m| m.is_file()).collect());
     if sizes.is_empty() {
         bail!("yt-dlp reported saving {}, but it isn't there", paths::base_name(first));
     }

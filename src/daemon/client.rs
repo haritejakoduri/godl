@@ -12,7 +12,7 @@ use super::{
     ipc::{self, Conn},
     protocol::{Cmd, JobView, Kind, Request, Response},
 };
-use crate::{paths, version::VERSION};
+use crate::{paths, process, version::VERSION};
 
 /// The hidden subcommand godl re-runs itself with to be the daemon.
 pub const DAEMON_ARG: &str = "__daemon";
@@ -42,9 +42,9 @@ pub async fn ensure_running() -> Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
     let log = open.open(&log_path).with_context(|| format!("opening {}", log_path.display()))?;
-    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    let mut cmd = std::process::Command::new(process::current_exe()?);
     cmd.arg(DAEMON_ARG).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
-    detach(&mut cmd).spawn().context("starting godl daemon")?;
+    process::detach(&mut cmd).spawn().context("starting godl daemon")?;
     for _ in 0..100 {
         if ping(&sock).await.is_some() {
             return Ok(());
@@ -54,38 +54,16 @@ pub async fn ensure_running() -> Result<()> {
     bail!("timed out waiting for godl daemon to start (see {})", log_path.display())
 }
 
-/// Unties a process from this terminal, so it outlives it.
-fn detach(cmd: &mut std::process::Command) -> &mut std::process::Command {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: setsid is async-signal-safe and touches no memory.
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            })
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
-    }
-}
-
 /// Shows an icon for this daemon. The new process decides for itself
 /// whether that's possible, and exits quietly if not.
 pub(super) fn spawn_tray() {
     if std::env::var_os(NO_TRAY_ENV).is_some_and(|v| !v.is_empty()) || cfg!(test) {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = process::current_exe() else { return };
     let mut cmd = std::process::Command::new(exe);
     cmd.args([TRAY_COMMAND, &format!("--{TRAY_ATTACHED_FLAG}")]).stdin(Stdio::null());
-    match detach(&mut cmd).spawn() {
+    match process::detach(&mut cmd).spawn() {
         // Reaped here, or it would stay a zombie for as long as we run.
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
         Err(e) => crate::log!("tray: {e}"),

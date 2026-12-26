@@ -44,6 +44,8 @@ pub struct Config {
     /// 0 takes any free port; a taken one is stepped past.
     pub port: u16,
     pub self_signed: bool,
+    /// A certificate and its key, as PEM files, instead.
+    pub tls_files: Option<(PathBuf, PathBuf)>,
     /// Allows a host other machines can reach without a password.
     pub insecure_no_auth: bool,
 }

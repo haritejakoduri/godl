@@ -1,0 +1,251 @@
+//! The long help texts.
+
+pub const ROOT: &str = r#"godl downloads direct HTTP(S) links, torrents, yt-dlp-supported
+social/media links, and files/folders from WebDAV servers, through a
+background daemon, so jobs keep running after you close the terminal.
+
+Run "godl" with no arguments for a live TUI dashboard (start new
+downloads, track progress), or use the pause/resume/retry/cancel/
+remove/list subcommands to script it.
+
+New here? "godl guide" opens an illustrated tour of everything godl
+can do."#;
+
+pub const SOCIAL: &str = r#"Download from a social/media site via yt-dlp.
+
+Like url and torrent jobs, this starts in the background and returns
+immediately — track it with "godl status" (live progress bar, speed,
+ETA) or "godl list". Pass --wait to instead stay attached and stream
+yt-dlp's own output live, the way url/torrent don't.
+
+Picking a video/audio resolution — easiest via a named preset with
+-p/--preset (see "godl social --list-presets" for the full list):
+
+  godl social <link>                 # best combined quality (default)
+  godl social <link> -p 1080p        # cap at 1080p, best audio
+  godl social <link> -p 720p         # cap at 720p, best audio
+  godl social <link> -p worst        # lowest quality (quick preview/test)
+  godl social <link> -p audio        # audio only, best available quality
+
+Or, for full control, pass a yt-dlp format selector directly with
+-f/--format instead (not together with -p):
+
+  godl social <link> -f "bv*+ba"                              # best video + best audio, merged (needs ffmpeg — auto-installed)
+  godl social <link> -f "bv*[height<=1080]+ba"                # cap at 1080p, best audio
+  godl social <link> -f "bv*[height<=720]+ba/b[height<=720]"  # 720p, falling back to a combined stream if separate ones aren't available
+
+Not sure which resolutions/formats exist for a given link? List them
+first without downloading anything:
+
+  godl social <link> --list-formats
+
+then pass whichever format code or filter you want via -f.
+
+Login-only, private or age-restricted videos usually just need your
+browser's cookies:
+
+  godl social <link> --cookies-from-browser firefox
+  godl social <link> --cookies cookies.txt
+
+Several links at once, one job each:
+
+  godl social -i links.txt -p 720p
+
+If yt-dlp isn't found on PATH, godl downloads a standalone copy from its
+GitHub releases the first time it's needed (saved under godl's data dir
+for reuse) — no separate install step required, though a system install
+(pip install -U yt-dlp) is used instead if present. Same goes for
+ffmpeg, needed to merge separately-downloaded video+audio streams."#;
+
+pub const TORRENT: &str = r#"Download via BitTorrent, from a magnet link or a .torrent file.
+
+Pick only some of a torrent's files — list them first, then pass their
+numbers, ranges or glob patterns to --files:
+
+  godl torrent <magnet> --list-files
+  godl torrent <magnet> --files 2,5-7
+  godl torrent <magnet> --files "*.mkv"
+
+Keep sharing after the download finishes until a ratio or a time limit
+is reached, whichever comes first:
+
+  godl torrent <magnet> --seed-ratio 1.5
+  godl torrent <magnet> --seed-time 2h
+
+Send it through TorBox (torbox.app) instead: TorBox downloads the
+torrent on its servers, then godl fetches the files from TorBox over a
+fast direct connection. Set your TorBox API key in Settings ("s" in
+"godl status", or the web interface) first:
+
+  godl torrent <magnet> --torbox
+
+With "Use TorBox for new torrents" on, --p2p sends one past TorBox.
+
+Watch it while it downloads with "godl stream <job-id>" (or "o" in
+"godl status")."#;
+
+pub const STREAM: &str = r#"Play a torrent job in mpv (or VLC) while it's still downloading.
+
+godl prioritizes the pieces the player is about to read, including
+after a seek, so playback starts within seconds instead of waiting for
+the whole file. With several files in the torrent it picks the largest
+video/audio file; choose another with --file (numbered as in
+"godl torrent --list-files"). A finished job plays from disk.
+
+  godl stream 1a2b3c4d
+  godl stream 1a2b3c4d --file 3
+  godl stream 1a2b3c4d --url     # just print the URL, for another player"#;
+
+pub const PLAY: &str = r#"Stream a yt-dlp-supported link (YouTube and the like) straight in
+mpv, or VLC if mpv isn't installed — no job, nothing saved to disk.
+One of the two players has to be installed already; godl supplies its
+own yt-dlp to resolve the link.
+
+Quality works like "godl social": a preset with -p/--preset (see
+"godl social --list-presets"), or a yt-dlp format selector with
+-f/--format.
+
+  godl play <link>              # best quality
+  godl play <link> -p 720p      # cap at 720p
+  godl play <link> -p audio     # audio only
+
+To keep the file as well, use "godl social" — pressing "o" on the job
+in "godl status" plays it while it downloads."#;
+
+pub const GUIDE: &str = r#"Open godl's user guide — what it can do and the commands for each
+task, on one page — in your browser. The guide is built into godl, so
+this works offline.
+
+  godl guide                  # open it
+  godl guide -o guide.html    # save it as a file instead
+
+The page is served from this machine only (127.0.0.1) for as long as
+the command runs, rather than opened as a file: sandboxed browsers
+(Snap, Flatpak) often can't read files outside a few folders. Press
+Ctrl+C once the page has loaded."#;
+
+pub const WEB: &str = r#"godl's web interface does everything the terminal dashboard does:
+start and manage downloads, pick a torrent's files, browse WebDAV
+servers, share a folder, change settings, and watch videos in the page
+with a choice of audio language.
+
+It opens in a window of its own — no tabs, no address bar, its own icon
+in the dock or taskbar. That window comes from a Chromium-family
+browser (Chrome, Edge, Chromium, Brave, Vivaldi) running in app mode,
+which is why it may not be the browser you have set as default. Where
+there is no such browser — a Mac with only Safari, say — it opens as an
+ordinary tab instead, and --browser asks for that on purpose.
+
+It is off until you turn it on, and is served by godl's background
+daemon, so it stays available after this command returns.
+
+  godl web                  # turn it on if needed, and open its window
+  godl web --browser        # open it as a browser tab instead
+  godl web --off            # turn it off
+
+By default only this machine can reach it. To use it from a phone or
+another computer on your network, give it a username and password:
+
+  godl web --network --username alice    # asks for a password
+  godl web --local                       # back to this machine only
+
+Over the network it is plain http, like "godl serve": fine on your own
+home network, not for the open internet."#;
+
+pub const WEBDAV: &str = r#"Downloads from a WebDAV server using credentials saved with
+"godl connection add". If <remote-path> is a file, just that file is
+downloaded; if it's a folder, the whole folder is downloaded
+recursively, preserving its directory structure under -o."#;
+
+pub const SERVE: &str = r#"Serves a local directory over HTTP(S): a full WebDAV endpoint at
+/dav/ (so Windows Explorer, macOS Finder, Linux's file manager, rclone,
+or godl's own "godl connection add" + TUI browser can mount or browse
+it — including bulk multi-file download the same way as any other
+WebDAV connection), plus a plain browser page at / for anyone who'd
+rather just click links, with a "download selected as .zip" button for
+grabbing several files or folders at once without mounting anything.
+
+Read-only by default — pass --allow-write to also accept uploads/
+deletes over WebDAV. Refuses to start on a non-loopback address
+without either --username/--password or an explicit --insecure-no-auth,
+since anyone who can reach the address can otherwise download
+everything under <dir>.
+
+  godl serve ~/Public -p 8080 --username alice
+  godl serve ~/Public --self-signed --username alice   # https://, untrusted cert
+  godl serve ~/Public --host 127.0.0.1                 # this machine only, no auth needed"#;
+
+pub const REMOVE: &str = r#"Remove a job from the list. Stops it first if it's still active/queued.
+
+By default only the list entry goes away — the downloaded (or
+partially downloaded) file is left on disk. Pass --purge to also
+delete it: for url jobs that's the exact output file; for
+torrent/social jobs, godl deletes the specific file(s) it resolved
+during the download, not the whole -o directory (which usually holds
+other things too)."#;
+
+pub const UPDATE: &str = r#"godl normally checks for a newer yt-dlp build at most once a day (and
+ffmpeg once a week) automatically, the next time either is needed —
+this forces that check immediately instead of waiting. Try this first
+if "godl social" starts failing: YouTube and other sites change often
+enough that yt-dlp needs to keep up, and a stale bundled copy is the
+most common cause.
+
+godl always installs and maintains its own copy of yt-dlp/ffmpeg
+(under its data dir), never a system install on PATH, so this always
+checks the copy godl itself is actually using.
+
+This also checks for a newer godl release and updates the running
+binary in place, on Linux and macOS. A godl installed from the .rpm package
+is upgraded through dnf instead (it asks for your sudo password) —
+everywhere else (Windows, a godl installed via apt, or another
+platform entirely) it tells you where to get the update instead of
+trying to replace anything itself."#;
+
+pub const RESTART: &str = r#"Restart godl's background daemon.
+
+Downloads that were running carry on from where they were once it's
+back. godl does this by itself after an update, the next time you run
+any command; this is for doing it by hand."#;
+
+pub const TRAY: &str = r#"Show a system tray icon for godl's background daemon.
+
+The daemon already does this for itself: it puts an icon up when it
+starts, so you normally never need this command. Turn that off in
+Settings ("Show tray icon") if you would rather it didn't.
+
+Run by hand, this shows an icon that outlives the daemon and offers to
+start it again — useful if you turned the automatic one off, or want an
+icon up before any download exists.
+
+The menu reports what the daemon is doing and can open the web
+interface or the dashboard, pause or resume everything, restart the
+daemon, check for updates, and stop it."#;
+
+pub const DESKTOP: &str = r#"Add godl to your system's application menu, with its icon.
+
+  godl desktop install
+  godl desktop remove
+  godl desktop status
+
+What that means depends on the system:
+
+  Linux     a .desktop entry and hicolor icons under ~/.local/share
+  Windows   a Start Menu shortcut under your own profile
+  macOS     a godl.app bundle in ~/Applications
+
+All of them are per-user, so no administrator rights are needed and
+nothing outside your own account is touched. Opening the entry starts
+godl's web interface.
+
+The .deb and .rpm already do the Linux half at install time, and the
+Windows installer does the Start Menu shortcut. Use this when godl came
+from a raw binary, or to point an existing entry at a binary you have
+since moved."#;
+
+pub const CONNECTION_ADD: &str = r#"Saves a named WebDAV connection so "godl webdav <name> <remote-path>"
+can download from it without re-entering credentials every time.
+
+Credentials are stored under godl's data directory (~/.local/share/godl
+by default), in a file only your user account can read. Running this
+again with an existing name overwrites that connection's settings."#;

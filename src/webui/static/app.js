@@ -145,7 +145,7 @@ async function api(method, path, body, raw) {
   try {
     resp = await fetch(path, opts);
   } catch {
-    throw new Error("Can't reach godl. Is it still running?");
+    throw new Error("Can’t reach godl. Is it still running?");
   }
   if (resp.status === 401) {
     banner('This page has to sign in again. Run "godl web" in a terminal to open it afresh.');

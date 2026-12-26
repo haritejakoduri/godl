@@ -76,6 +76,8 @@ small { font-size: 0.875rem; color: var(--muted); font-weight: 400; }
 code { font: 0.9em var(--mono); }
 em { font-style: normal; }
 .i { width: 24px; height: 24px; fill: currentColor; flex: none; display: block; }
+/* Black in some phones' web views, until the script has put the shape itself there. */
+.i > use { display: none; }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 :focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
 /* Older web views can't tell a tap from a key; the script does. */

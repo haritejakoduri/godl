@@ -334,18 +334,18 @@
       <legend>This page</legend>
       <label class="switch not-app"><span>Web interface<small>Turning it off closes this page. <code>godl web</code> turns it on again.</small></span><input type="checkbox" id="s-web"></label>
       <label class="line not-app"><span>Port</span><input type="number" id="s-web-port" min="1" max="65535" inputmode="numeric"></label>
-      <label class="switch"><span>Let other devices on my network open it<small>It's plain http, so only do this on a home network you trust.</small></span><input type="checkbox" id="s-web-net"></label>
+      <label class="switch"><span>Let other devices on my network open it<small>It’s plain http, so only do this on a home network you trust.</small></span><input type="checkbox" id="s-web-net"></label>
       <label class="line"><span>Username<small>Needed for other devices</small></span><input type="text" id="s-web-user" spellcheck="false" autocapitalize="off"></label>
       <label class="line"><span>Password<small id="s-web-pass-state"></small></span><input type="password" id="s-web-pass" autocomplete="new-password"></label>
     </fieldset>
 
     <fieldset class="set">
       <legend>TorBox</legend>
-      <p class="hint">With a <a href="https://torbox.app" target="_blank" rel="noopener">TorBox</a> account, its servers can fetch a torrent first and send it here over a fast direct connection. That's quicker when few people have the torrent, and immediate when TorBox already has it.</p>
+      <p class="hint">With a <a href="https://torbox.app" target="_blank" rel="noopener">TorBox</a> account, its servers can fetch a torrent first and send it here over a fast direct connection. That’s quicker when few people have the torrent, and immediate when TorBox already has it.</p>
       <label class="line"><span>API key<small id="s-tb-key-state"></small></span><input type="password" id="s-tb-key" autocomplete="off" spellcheck="false"></label>
       <label class="switch" id="s-tb-clear-wrap" hidden><span>Remove the saved key</span><input type="checkbox" id="s-tb-clear"></label>
       <label class="switch"><span>Use TorBox for new torrents<small>You can still choose for each one.</small></span><input type="checkbox" id="s-tb-default"></label>
-      <label class="switch"><span>Keep torrents in my TorBox account<small>Otherwise they're removed there once they're here.</small></span><input type="checkbox" id="s-tb-keep"></label>
+      <label class="switch"><span>Keep torrents in my TorBox account<small>Otherwise they’re removed there once they’re here.</small></span><input type="checkbox" id="s-tb-keep"></label>
     </fieldset>
     <p class="hint foot">godl <span id="version"></span> · <a href="guide" target="_blank" rel="noopener">User guide</a> · <a href="font-license.txt" target="_blank" rel="noopener">Font license</a></p>
 

@@ -61,7 +61,7 @@ const STEP = 100;
 function growing(tag, draw) {
   const g = {
     n: STEP,
-    end: el(tag, { class: 'more', 'aria-hidden': 'true', hidden: true }),
+    end: el(tag, { class: 'goes-on', 'aria-hidden': 'true', hidden: true }),
     // Whether there's more to come, of `all`.
     of(all) { g.end.hidden = all <= g.n; },
     // From the start again, or as far as what was `y` down the page.

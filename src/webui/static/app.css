@@ -192,7 +192,7 @@ input[type=checkbox], input[type=radio] { width: 22px; height: 22px; margin: 0; 
 /* ---------- lists ---------- */
 
 /* Lies over the last of a list that goes on, so as to come into view first. */
-.more { visibility: hidden; height: 1500px; margin-top: -1500px; pointer-events: none; }
+.goes-on { visibility: hidden; height: 1500px; margin-top: -1500px; pointer-events: none; }
 
 .chips { display: flex; overflow-x: auto; scroll-padding: 0 48px; padding: 12px calc(var(--pad) - 8px) 4px var(--pad); scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }

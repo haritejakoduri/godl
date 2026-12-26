@@ -42,7 +42,7 @@ pub async fn ensure_running() -> Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
     let log = open.open(&log_path).with_context(|| format!("opening {}", log_path.display()))?;
-    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    let mut cmd = std::process::Command::new(paths::current_exe()?);
     cmd.arg(DAEMON_ARG).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     detach(&mut cmd).spawn().context("starting godl daemon")?;
     for _ in 0..100 {
@@ -82,7 +82,7 @@ pub(super) fn spawn_tray() {
     if std::env::var_os(NO_TRAY_ENV).is_some_and(|v| !v.is_empty()) || cfg!(test) {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = paths::current_exe() else { return };
     let mut cmd = std::process::Command::new(exe);
     cmd.args([TRAY_COMMAND, &format!("--{TRAY_ATTACHED_FLAG}")]).stdin(Stdio::null());
     match detach(&mut cmd).spawn() {

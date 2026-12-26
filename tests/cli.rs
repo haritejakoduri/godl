@@ -24,7 +24,8 @@ struct Ran {
 
 impl Rig {
     fn new() -> Self {
-        Self { dir: tempfile::tempdir().unwrap() }
+        // Without links, as godl prints paths: a Mac's /var is one.
+        Self { dir: tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap() }
     }
 
     fn path(&self, name: &str) -> PathBuf {

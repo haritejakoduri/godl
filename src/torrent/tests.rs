@@ -2,6 +2,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use super::*;
 
+const PIECE: usize = 32 << 10;
+
 /// A three-file torrent with a loopback client seeding it.
 pub(crate) struct Seed {
     pub dir: tempfile::TempDir,
@@ -21,7 +23,7 @@ pub(crate) async fn seed() -> Seed {
     for (n, d) in &content {
         fs::write(show.join(n), d).unwrap();
     }
-    let opts = librqbit::CreateTorrentOptions { piece_length: Some(32 << 10), ..Default::default() };
+    let opts = librqbit::CreateTorrentOptions { piece_length: Some(PIECE as u32), ..Default::default() };
     let made = librqbit::create_torrent(&show, opts, &librqbit::spawn_utils::BlockingSpawner::new(1)).await.unwrap();
     let torrent = paths::to_string(&dir.path().join("show.torrent"));
     fs::write(&torrent, made.as_bytes().unwrap()).unwrap();
@@ -83,7 +85,15 @@ async fn select_stream_and_resume() {
 
     assert_eq!(wait(&e, "j").await.total, 2 << 20);
     assert!(fs::read(out.join("Show/a-episode.mkv")).unwrap() == s.content[mkv].1);
-    assert!(!out.join("Show/c-notes.txt").exists() && !out.join("Show/c-notes.txt.part").exists(), "an unselected file appeared");
+    // The torrent has its files in the order the disk lists them, so the
+    // two can be neighbours with a piece in common.
+    let pieces = |i: usize| {
+        let start: usize = s.content[..i].iter().map(|c| c.1.len()).sum();
+        start / PIECE..(start + s.content[i].1.len()).div_ceil(PIECE)
+    };
+    let common = pieces(mkv).start < pieces(notes).end && pieces(notes).start < pieces(mkv).end;
+    assert!(!out.join("Show/c-notes.txt").exists(), "an unselected file appeared");
+    assert_eq!(out.join("Show/c-notes.txt.part").exists(), common, "of others, only what a chosen file's pieces hold");
 
     let both = format!("{},{}", mkv + 1, notes + 1);
     assert!(e.select("j", &Selection::parse("9").unwrap()).await.is_err());

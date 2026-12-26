@@ -517,7 +517,7 @@ async fn torrent_job_from_add_to_purge() {
     rig.store.modify_job(&id, |j| j.limit_rate = 0).unwrap();
     rig.ask(Request::job(Cmd::Resume, &id)).await;
     rig.until(&id, "started seeding", |v| v.job.status == JobStatus::Seeding).await;
-    assert!(rig.runtime(&id).is_none(), "seeding holds no slot");
+    rig.until(&id, "given up its slot", |_| rig.runtime(&id).is_none()).await;
     assert!(fs::read(rig.out("Show/a-episode.mkv")).unwrap() == *mkv);
     assert!(!rig.out("Show/b-info.nfo").exists());
     assert_eq!(rig.ask(Request::job(Cmd::Pause, &id)).await.job.unwrap().job.status, JobStatus::Completed);

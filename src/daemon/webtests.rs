@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{tests::*, webapi::AddForm, *};
-use crate::testutil::Reply;
+use crate::testutil::{self, Reply};
 
 fn free_port() -> i64 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().into()
@@ -70,7 +70,7 @@ async fn the_web_interface_follows_the_settings() {
 
     apply(&|s| s.webui = false).await.unwrap();
     // Not on a connection from before, which may still be closing.
-    assert!(std::net::TcpStream::connect(("127.0.0.1", port as u16)).is_err());
+    testutil::closed(&format!("127.0.0.1:{port}")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -100,7 +100,7 @@ async fn the_settings_page() {
     s["webui"] = false.into();
     let (status, saved) = b.call("PUT", "/api/settings", s).await;
     assert!(status == 200 && saved["webui"] == false && saved["torbox_key_set"] == false, "{saved}");
-    assert!(reqwest::get(&b.base).await.is_err());
+    testutil::closed(b.base.trim_start_matches("http://")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -127,7 +127,7 @@ async fn downloading_and_playing_from_the_page() {
     assert_eq!(r["files"][0]["path"], "clip.mp4");
     let play = async |v| rig.resolve_media(serde_json::from_value(v).unwrap()).await;
     let src = play(json!({ "kind": "job", "job": id })).await.unwrap();
-    assert!(src.name == "clip.mp4" && format!("{src:?}").contains(&out), "{src:?}");
+    assert!(src.name == "clip.mp4" && format!("{src:?}").contains(&format!("{out:?}")), "{src:?}");
     assert!(play(json!({ "kind": "job", "job": id, "file": 2 })).await.is_err());
     assert!(play(json!({ "kind": "disk", "path": "/etc/passwd" })).await.is_err());
 
@@ -179,8 +179,7 @@ async fn sharing_a_folder_from_the_page() {
     assert!(r["error"].as_str().unwrap().starts_with("already sharing"));
     b.call("DELETE", "/api/share", Value::Null).await;
     assert!(rig.share_state().is_none());
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(reqwest::get(&url).await.is_err());
+    testutil::closed(url.trim_start_matches("http://").trim_end_matches('/')).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

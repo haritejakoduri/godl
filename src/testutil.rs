@@ -1,6 +1,6 @@
 //! A small scripted HTTP server for tests.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -110,4 +110,17 @@ pub async fn serve(f: impl Fn(Req) -> Reply + Send + Sync + 'static) -> Server {
         }
     });
     Server { addr, task }
+}
+
+/// Waits for a port to be given up. It can take a moment longer than it
+/// should: a program another test is starting holds a copy of every socket
+/// until it runs.
+pub async fn closed(addr: &str) {
+    for _ in 0..200 {
+        if tokio::net::TcpStream::connect(addr).await.is_err() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{addr} is still open");
 }

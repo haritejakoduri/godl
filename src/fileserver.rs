@@ -423,6 +423,11 @@ mod tests {
         }
     }
 
+    /// Names to be escaped in a URL and in HTML, as they are and escaped.
+    /// Windows doesn't have ? and < in names.
+    const IN_URL: [&str; 2] = if cfg!(windows) { ["b #1%.txt", "b%20%231%25.txt"] } else { ["b #1?.txt", "b%20%231%3F.txt"] };
+    const IN_HTML: [&str; 2] = if cfg!(windows) { ["&lt;.txt", "&amp;lt;.txt"] } else { ["<b>&.txt", "&lt;b&gt;&amp;.txt"] };
+
     fn tree() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         let w = |p: &str, data: &str| {
@@ -431,9 +436,9 @@ mod tests {
             fs::write(p, data).unwrap();
         };
         w("docs/a.txt", "hello a");
-        w("docs/b #1?.txt", "hello b");
+        w(&format!("docs/{}", IN_URL[0]), "hello b");
         w("photos/vacation/img.jpg", "fake jpeg");
-        w("<b>&.txt", "x");
+        w(IN_HTML[0], "x");
         d
     }
 
@@ -464,10 +469,9 @@ mod tests {
         let second = start(Config { port: first.port, ..cfg(d.path()) }).await.unwrap();
         assert!(second.port > first.port);
         assert_eq!(first.urls(), [format!("http://127.0.0.1:{}/", first.port)]);
-        let url = first.urls().remove(0);
+        let addr = format!("127.0.0.1:{}", first.port);
         drop(first);
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(http().get(url).send().await.is_err());
+        crate::testutil::closed(&addr).await;
         let all = Config { host: "0.0.0.0".into(), insecure_no_auth: true, ..cfg(d.path()) };
         let all = start(all).await.unwrap();
         assert_eq!(all.urls().len(), 1 + reachable_ips().len());
@@ -482,12 +486,12 @@ mod tests {
         let docs = c.list("/docs").await.unwrap();
         let mut names: Vec<_> = docs.iter().map(|e| (e.name(), e.size, e.is_dir)).collect();
         names.sort();
-        assert_eq!(names, [("a.txt", Some(7), false), ("b #1?.txt", Some(7), false)]);
+        assert_eq!(names, [("a.txt", Some(7), false), (IN_URL[0], Some(7), false)]);
         assert!(docs.iter().all(|e| e.modified.is_some()));
         assert!(c.stat("/photos").await.unwrap().is_dir);
         let files = c.walk("/photos").await.unwrap();
         assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/photos/vacation/img.jpg"]);
-        let r = http().get(c.url_for("/docs/b #1?.txt")).header("authorization", c.auth_header()).header("range", "bytes=6-");
+        let r = http().get(c.url_for(&format!("/docs/{}", IN_URL[0]))).header("authorization", c.auth_header()).header("range", "bytes=6-");
         let r = r.send().await.unwrap();
         assert_eq!((r.status().as_u16(), r.text().await.unwrap()), (206, "b".into()));
     }
@@ -546,9 +550,9 @@ mod tests {
             (r.status().as_u16(), r.text().await.unwrap())
         };
         let (_, page) = get("").await;
-        assert!(page.find("docs/</a>").unwrap() < page.find("&lt;b&gt;&amp;.txt</a>").unwrap(), "folders first, names escaped");
+        assert!(page.find("docs/</a>").unwrap() < page.find(&format!("{}</a>", IN_HTML[1])).unwrap(), "folders first, names escaped");
         let (_, page) = get("?dir=docs").await;
-        assert!(page.contains("href=\"/dav/docs/b%20%231%3F.txt\"") && page.contains("../"));
+        assert!(page.contains(&format!("href=\"/dav/docs/{}\"", IN_URL[1])) && page.contains("../"));
         let (_, page) = get("?dir=photos/vacation").await;
         assert!(page.contains("img.jpg") && page.contains("<a href=\"/?dir=photos\">photos</a>"));
         assert_eq!(get("?dir=../../../etc").await.0, 400);

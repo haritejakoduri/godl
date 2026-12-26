@@ -484,9 +484,10 @@ fn torbox_is_offered_once_set_up() {
 
 #[tokio::test]
 async fn requests_are_completed_like_the_command_lines() {
-    let named = Request { source: "https://example.com/a.iso".into(), output: "/tmp/custom.iso".into(), ..Request::new(Cmd::AddUrl) };
+    let custom = std::env::temp_dir().join("custom.iso").to_str().unwrap().to_string();
+    let named = Request { source: "https://example.com/a.iso".into(), output: custom.clone(), ..Request::new(Cmd::AddUrl) };
     let r = effects::prepare(named).await.unwrap();
-    assert_eq!((&r.output[..], r.concurrency), ("/tmp/custom.iso", 4));
+    assert_eq!((r.output, r.concurrency), (custom, 4));
     let dir = crate::jobreq::output_path("", "").unwrap();
     let r = effects::prepare(Request { source: "x.torrent".into(), ..Request::new(Cmd::AddTorrent) }).await.unwrap();
     assert!(Path::new(&r.source).is_absolute());
@@ -820,8 +821,7 @@ async fn serving_starts_and_stops() {
     assert!(tokio::net::TcpStream::connect(addr).await.is_ok());
     ui.press("x");
     ui.shows("stopped serving");
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+    testutil::closed(addr).await;
 }
 
 #[test]
@@ -958,7 +958,7 @@ async fn a_finished_job_plays_from_disk() {
         (make(JobType::Url, Active, "/d/m.mkv", &[]), None),
         (make(JobType::Url, Completed, "/d/m.mkv", &[]), Some("/d/m.mkv")),
         (make(JobType::Url, Completed, "", &[]), None),
-        (make(JobType::Torrent, Seeding, "/d", &["My Show"]), Some("/d/My Show")),
+        (make(JobType::Torrent, Seeding, "/d", &["My Show"]), Path::new("/d").join("My Show").to_str()),
         (make(JobType::Torrent, Completed, "/d", &[]), None),
         (make(JobType::Social, Completed, "/d", &["/d/v.mp4"]), Some("/d/v.mp4")),
         (make(JobType::WebDav, Completed, "/d", &["/d/a", "/d/b"]), Some("/d/a")),

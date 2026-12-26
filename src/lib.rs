@@ -11,10 +11,12 @@ macro_rules! log {
 
 pub mod canceled;
 pub mod connections;
+pub mod daemon;
 pub mod downloader;
 pub mod ffmpeg;
 pub mod format;
 pub mod ghrelease;
+pub mod httpserve;
 pub mod httpx;
 pub mod jobreq;
 pub mod jsruntime;

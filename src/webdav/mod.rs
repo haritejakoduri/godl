@@ -309,4 +309,4 @@ pub fn join_source(conn: &str, path: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

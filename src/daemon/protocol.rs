@@ -1,0 +1,183 @@
+//! What travels over the daemon's socket: one JSON object per line. The
+//! field names are the Go releases', because the first thing an updated
+//! godl does is ask an old daemon to stop.
+
+use serde::{Deserialize, Serialize};
+
+use crate::store::{Job, JobOptions, Settings, nullable};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cmd {
+    AddUrl,
+    AddSocial,
+    AddTorrent,
+    /// `source` is "connection:/remote/path", so no credentials travel.
+    #[serde(rename = "add_webdav")]
+    AddWebDav,
+    Pause,
+    Resume,
+    Retry,
+    Cancel,
+    Remove,
+    List,
+    /// Streams snapshots instead of answering once.
+    Subscribe,
+    #[default]
+    Ping,
+    /// Stops the daemon; unfinished jobs resume in the next one.
+    Shutdown,
+    GetSettings,
+    SetSettings,
+    /// Lists a torrent's files without downloading anything.
+    TorrentFiles,
+    /// Answers with a loopback URL a player can stream from.
+    StreamTorrent,
+    /// A job's files with per-file progress.
+    JobFiles,
+    /// Every file of a torrent job, marked with whether it's chosen.
+    TorrentChoice,
+    SelectFiles,
+}
+
+fn unset<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Request {
+    pub cmd: Cmd,
+    #[serde(skip_serializing_if = "unset")]
+    pub source: String,
+    #[serde(skip_serializing_if = "unset")]
+    pub output: String,
+    #[serde(skip_serializing_if = "unset")]
+    pub concurrency: i64,
+    #[serde(skip_serializing_if = "unset")]
+    pub format: String,
+    #[serde(skip_serializing_if = "unset")]
+    pub limit_rate: i64,
+    #[serde(skip_serializing_if = "unset")]
+    pub sha256: String,
+    #[serde(skip_serializing_if = "unset")]
+    pub options: JobOptions,
+    #[serde(skip_serializing_if = "unset")]
+    pub job_id: String,
+    /// stream_torrent: from 1; 0 picks the largest media file.
+    #[serde(skip_serializing_if = "unset")]
+    pub file_index: usize,
+    /// remove: delete the downloaded files too.
+    #[serde(skip_serializing_if = "unset")]
+    pub purge: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Settings>,
+}
+
+impl Request {
+    pub fn new(cmd: Cmd) -> Self {
+        Self { cmd, ..Default::default() }
+    }
+
+    pub fn job(cmd: Cmd, id: &str) -> Self {
+        Self { cmd, job_id: id.into(), ..Default::default() }
+    }
+}
+
+/// One file in a listing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileEntry {
+    /// From 0.
+    pub index: usize,
+    pub path: String,
+    /// 0 when unknown.
+    pub length: i64,
+    #[serde(skip_serializing_if = "unset")]
+    pub done: i64,
+    /// Left out by --files.
+    #[serde(skip_serializing_if = "unset")]
+    pub skipped: bool,
+}
+
+/// A job plus the live figures the daemon doesn't store.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JobView {
+    #[serde(flatten)]
+    pub job: Job,
+    #[serde(default)]
+    pub speed_bps: f64,
+    /// -1 if unknown.
+    #[serde(default)]
+    pub eta_seconds: i64,
+    /// Only while seeding.
+    #[serde(default, skip_serializing_if = "unset")]
+    pub upload_bps: f64,
+    #[serde(default, skip_serializing_if = "unset")]
+    pub ratio: f64,
+    /// What a job that isn't transferring yet is waiting on, or that its
+    /// files come "from TorBox".
+    #[serde(default, skip_serializing_if = "unset")]
+    pub phase: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Result,
+    Log,
+    Snapshot,
+    Error,
+}
+
+/// Most commands get one of these. add_social is followed by a `Log`
+/// for every line until the job ends; subscribe gets `Snapshot`s.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Response {
+    #[serde(rename = "type")]
+    pub kind: Kind,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "unset")]
+    pub error: String,
+    /// ping. Daemons before 0.8.1 leave it out.
+    #[serde(skip_serializing_if = "unset")]
+    pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job: Option<JobView>,
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
+    pub jobs: Vec<JobView>,
+    /// What's in effect now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Settings>,
+    /// job_files: why the listing is partial.
+    #[serde(skip_serializing_if = "unset")]
+    pub note: String,
+    #[serde(skip_serializing_if = "unset")]
+    pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
+    pub files: Vec<FileEntry>,
+    #[serde(skip_serializing_if = "unset")]
+    pub stream_url: String,
+    /// job_files: every file of a running torrent at its own index, so a
+    /// choice can be made from the listing.
+    #[serde(skip_serializing_if = "unset")]
+    pub live: bool,
+    #[serde(skip_serializing_if = "unset")]
+    pub job_id_for_log: String,
+    #[serde(skip_serializing_if = "unset")]
+    pub line: String,
+    #[serde(skip_serializing_if = "unset")]
+    pub log_done: bool,
+}
+
+impl Response {
+    pub fn ok() -> Self {
+        Self { ok: true, ..Default::default() }
+    }
+
+    pub fn error(e: impl std::fmt::Display) -> Self {
+        Self { kind: Kind::Error, error: format!("{e:#}"), ..Default::default() }
+    }
+}

@@ -1,0 +1,397 @@
+//! What each type of job does while it runs, and seeding afterwards.
+
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use tokio::{io::AsyncBufReadExt, process::Command};
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    Daemon,
+    parts::{Limits, Part, Parts, under},
+    queue::Runtime,
+};
+use crate::{
+    canceled::Canceled,
+    downloader, ffmpeg, jsruntime,
+    limiter::Limiter,
+    paths, reqhdr,
+    store::{Job, JobOptions, JobStatus, JobType},
+    torrent::Selection,
+    webdav, ytdlp,
+};
+
+/// Matches "godl url"'s default number of pieces, so a folder of small
+/// files moves about as fast as one big file does.
+const WEBDAV_FILES_AT_ONCE: usize = 4;
+
+/// The lower of a job's own cap and the global one, 0 being no cap.
+fn lower_rate(a: i64, b: i64) -> i64 {
+    match (a > 0, b > 0) {
+        (true, true) => a.min(b),
+        (true, false) => a,
+        _ => b.max(0),
+    }
+}
+
+impl Daemon {
+    pub(super) fn limits(&self, j: &Job) -> Limits {
+        Limits { own: Limiter::per_job(j.limit_rate), global: self.global_limiter.clone() }
+    }
+
+    pub(super) async fn run(self: &Arc<Self>, j: &Job, rt: &Arc<Runtime>) -> Result<()> {
+        // Everything but these two stops cleanly just by being dropped.
+        match j.kind {
+            JobType::Url => return self.run_url(j, rt).await,
+            JobType::Torrent if !j.options.torbox() => return self.run_torrent(j, rt).await,
+            _ => {}
+        }
+        let work = async {
+            match j.kind {
+                JobType::Social => self.run_social(j, rt).await,
+                JobType::WebDav => self.run_webdav(j, rt).await,
+                _ => self.run_torbox(j, rt).await,
+            }
+        };
+        let r = rt.cancel.run_until_cancelled(work).await.unwrap_or(Err(Canceled.into()));
+        if j.kind == JobType::Social {
+            self.end_log(&j.id);
+        }
+        r
+    }
+
+    async fn run_url(self: &Arc<Self>, j: &Job, rt: &Arc<Runtime>) -> Result<()> {
+        // Read now rather than when the job was added, so a resume picks
+        // up an updated cookies file.
+        let headers = reqhdr::HeaderSet::build(&j.options.headers, &j.options.cookies_file)?;
+        let limits = self.limits(j);
+        let progress = {
+            let (d, id, rt) = (self.clone(), j.id.clone(), rt.clone());
+            // Several pieces keep their place in a sidecar instead.
+            let single = j.concurrency <= 1;
+            move |done, total| d.report(&id, &rt, done, total, single)
+        };
+        let out = downloader::run(
+            &rt.cancel,
+            &downloader::Options {
+                url: j.source.clone(),
+                output: j.output.clone().into(),
+                concurrency: j.concurrency.max(1) as usize,
+                start_offset: j.resume_offset,
+                progress: Some(Arc::new(progress)),
+                limiter: limits.own,
+                global_limiter: Some(limits.global),
+                sha256: j.sha256.clone(),
+                headers: Some(Arc::new(headers)),
+            },
+        )
+        .await;
+        rt.live.lock().unwrap().done = out.bytes_done;
+        out.result
+    }
+
+    async fn run_torrent(&self, j: &Job, rt: &Runtime) -> Result<()> {
+        let r = rt.cancel.run_until_cancelled(self.download_torrent(j, rt)).await.unwrap_or(Err(Canceled.into()));
+        if r.is_err() {
+            if let Ok(Some(p)) = self.torrents.progress(&j.id)
+                && p.checking.is_none()
+            {
+                let mut l = rt.live.lock().unwrap();
+                (l.done, l.total) = (p.done, p.total);
+            }
+            self.torrents.drop_job(&j.id).await;
+        } else if !j.options.seeds() {
+            // It would otherwise keep its connections open.
+            self.torrents.drop_job(&j.id).await;
+        }
+        r
+    }
+
+    async fn download_torrent(&self, j: &Job, rt: &Runtime) -> Result<()> {
+        Selection::parse(&j.options.torrent_files)?;
+        rt.set_phase("getting the torrent's details from peers");
+        let meta = self.torrents.resolve(&j.source).await?;
+        self.store.modify_job(&j.id, |job| {
+            job.info_hash = meta.info_hash.clone();
+            job.resolved_paths = vec![meta.name.clone()];
+        })?;
+        // The choice may have been changed while peers were asked.
+        let spec = self.store.job(&j.id)?.options.torrent_files;
+        let added = self.torrents.add(&j.id, meta, Path::new(&j.output), &Selection::parse(&spec)?, j.limit_rate).await;
+        added.map_err(|e| if spec.is_empty() { e } else { anyhow!("--files {spec:?} {e:#}") })?;
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            tick.tick().await;
+            let p = self.torrents.progress(&j.id)?.context("the torrent stopped by itself")?;
+            if let Some(n) = p.checking {
+                rt.set_phase(match n {
+                    0 => String::new(),
+                    n => format!("checking what's already here · {}", crate::format::bytes(n)),
+                });
+                continue;
+            }
+            rt.set_phase("");
+            self.report(&j.id, rt, p.done, p.total, false);
+            if p.done >= p.total {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn run_webdav(self: &Arc<Self>, j: &Job, rt: &Runtime) -> Result<()> {
+        let (conn, remote) = webdav::split_source(&j.source).with_context(|| format!("invalid webdav job source {:?}", j.source))?;
+        let client = webdav::Client::connect(&self.connections.get(conn)?)?;
+        let root = client.stat(&remote).await.with_context(|| format!("stat {remote}"))?;
+        let is_dir = root.is_dir;
+        let mut found = if is_dir { client.walk(&remote).await? } else { vec![root] };
+        found.sort_by(|a, b| a.path.cmp(&b.path));
+        let part = |(index, e): (usize, webdav::Entry)| {
+            let path = webdav_name(&remote, &e.path, is_dir);
+            Part {
+                index,
+                local: under(Path::new(&j.output), &path),
+                path,
+                remote: e.path,
+                len: e.size.unwrap_or(0),
+                selected: true,
+                done: Default::default(),
+            }
+        };
+        let parts = Parts::new(found.into_iter().enumerate().map(part).collect());
+        let limits = self.limits(j);
+        let (parts, limits, client) = (&parts, &limits, &client);
+        // One deleted since it was finished is fetched again.
+        let have = |f: &Part| {
+            let known = j.resolved_paths.contains(&paths::to_string(&f.local));
+            known.then(|| f.local.metadata().ok().map(|m| m.len() as i64)).flatten()
+        };
+        let fetch = |f: &'_ Arc<Part>| {
+            let f = f.clone();
+            async move {
+            let mut progress = |done| self.part_progress(j, rt, parts, &f, done);
+            client
+                .download(&f.remote, &f.local, limits.refs(), &mut progress)
+                .await
+                .with_context(|| format!("downloading {}", f.remote))?;
+            self.store.append_resolved_path(&j.id, &paths::to_string(&f.local))
+            }
+        };
+        self.fetch_parts(j, rt, parts, WEBDAV_FILES_AT_ONCE, have, fetch).await
+    }
+
+    async fn run_social(&self, j: &Job, rt: &Runtime) -> Result<()> {
+        let r = self.download_social(j, rt).await;
+        if let Err(e) = &r {
+            self.log(&j.id, &format!("error: {e:#}"));
+        }
+        r
+    }
+
+    async fn download_social(&self, j: &Job, rt: &Runtime) -> Result<()> {
+        let emit = |line: &str| self.log(&j.id, line);
+        let exe = ytdlp::ensure(&emit).await?;
+        let mut cmd = Command::new(exe);
+        cmd.args(self.ytdlp_args(j).await).arg(&j.source);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        let mut child = cmd.spawn().context("starting yt-dlp")?;
+        let on_line = |line: &str| {
+            if let Some((done, total)) = parse_progress(line) {
+                self.report(&j.id, rt, done, total, false);
+            } else if let Some(path) = line.strip_prefix(FILE_PREFIX) {
+                let _ = self.store.append_resolved_path(&j.id, path);
+            } else {
+                emit(line);
+            }
+        };
+        let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        tokio::join!(each_line(out, &on_line), each_line(err, &on_line));
+        let status = child.wait().await?;
+        if !status.success() {
+            bail!("yt-dlp: {status}");
+        }
+        // Its progress counts one stream at a time, and nothing at all if
+        // the file was already there. What's on disk is the truth.
+        let size = saved_size(&self.store.job(&j.id)?.resolved_paths)?;
+        let mut l = rt.live.lock().unwrap();
+        (l.done, l.total) = (size, size);
+        Ok(())
+    }
+
+    async fn ytdlp_args(&self, j: &Job) -> Vec<String> {
+        let emit = |line: &str| self.log(&j.id, line);
+        let mut args: Vec<String> = vec![
+            "--newline".into(),
+            "-P".into(),
+            j.output.clone(),
+            "--progress-template".into(),
+            format!(
+                "download:{PROGRESS_PREFIX}%(progress.status)s|%(progress.downloaded_bytes)s|\
+                 %(progress.total_bytes)s|%(progress.total_bytes_estimate)s"
+            ),
+            // The final path, after merging. "--print after_move:" says
+            // the same but silently turns the progress lines off.
+            "--progress-template".into(),
+            format!("postprocess:{FILE_PREFIX}%(info.filepath)s"),
+        ];
+        if !j.format.is_empty() {
+            args.extend(["-f".into(), j.format.clone()]);
+        }
+        args.extend(ytdlp_auth_args(&j.options));
+        // YouTube's streams need a JavaScript runtime.
+        args.extend(jsruntime::args(&emit).await);
+        // Its bytes don't pass through here, so the global cap can only
+        // be an upper bound for each such job.
+        let rate = lower_rate(j.limit_rate, self.global_limiter.rate());
+        if rate > 0 {
+            args.extend(["--limit-rate".into(), rate.to_string()]);
+        }
+        match ffmpeg::ensure(&emit).await {
+            Ok(dir) => args.extend(["--ffmpeg-location".into(), paths::to_string(&dir)]),
+            Err(e) => emit(&format!("warning: {e:#} — separately downloaded video/audio streams won't be merged")),
+        }
+        args
+    }
+}
+
+/// A remote file's path below the output directory: with the downloaded
+/// folder's own name, so two albums' "vacation" folders don't mix. The
+/// connection's root has no name to keep.
+pub(super) fn webdav_name(root: &str, file: &str, root_is_dir: bool) -> String {
+    let base = |p: &str| p.rsplit('/').next().unwrap_or_default().to_string();
+    let root = root.trim_end_matches('/');
+    if !root_is_dir {
+        return base(file);
+    }
+    let rel = file.strip_prefix(root).unwrap_or(file).trim_start_matches('/');
+    match base(root) {
+        n if n.is_empty() => rel.into(),
+        n => format!("{n}/{rel}"),
+    }
+}
+
+/// A job's headers and cookies as yt-dlp's own flags.
+pub fn ytdlp_auth_args(o: &JobOptions) -> Vec<String> {
+    let mut args = vec![];
+    for (name, value) in o.headers.iter().filter_map(|h| reqhdr::parse_header(h).ok()) {
+        args.extend(["--add-headers".into(), format!("{name}:{value}")]);
+    }
+    for (flag, v) in [("--cookies", &o.cookies_file), ("--cookies-from-browser", &o.cookies_from_browser)] {
+        if !v.is_empty() {
+            args.extend([flag.into(), v.clone()]);
+        }
+    }
+    args
+}
+
+/// Mark the lines yt-dlp prints for godl rather than the user.
+const PROGRESS_PREFIX: &str = "GODLPROGRESS ";
+const FILE_PREFIX: &str = "GODLFILE ";
+
+/// Reads "GODLPROGRESS status|done|total|estimate", where yt-dlp writes
+/// "NA" for what it doesn't know.
+pub(super) fn parse_progress(line: &str) -> Option<(i64, i64)> {
+    let fields: Vec<&str> = line.strip_prefix(PROGRESS_PREFIX)?.split('|').collect();
+    let [status, done, total, estimate] = fields[..] else { return None };
+    // An estimate is a float.
+    let num = |s: &str| s.parse::<f64>().ok().map(|n| n as i64);
+    let total = num(total).or(num(estimate)).unwrap_or(0);
+    match num(done) {
+        Some(d) => Some((d, total)),
+        // A file that was already there is reported once, without a count.
+        None if status == "finished" && total > 0 => Some((total, total)),
+        None => None,
+    }
+}
+
+async fn each_line(r: impl tokio::io::AsyncRead + Unpin, on_line: &(dyn Fn(&str) + Send + Sync)) {
+    let mut r = tokio::io::BufReader::new(r);
+    let mut buf = vec![];
+    while r.read_until(b'\n', &mut buf).await.is_ok_and(|n| n > 0) {
+        let line = String::from_utf8_lossy(&buf);
+        let line = line.trim_end_matches(['\r', '\n']);
+        if !line.is_empty() {
+            on_line(line);
+        }
+        buf.clear();
+    }
+}
+
+/// The size of the files yt-dlp said it saved, or why there are none.
+pub(super) fn saved_size(saved: &[String]) -> Result<i64> {
+    let Some(first) = saved.first() else { bail!("yt-dlp finished without saving a file") };
+    let sizes: Vec<_> = saved.iter().filter_map(|p| PathBuf::from(p).metadata().ok()).filter(|m| m.is_file()).collect();
+    if sizes.is_empty() {
+        bail!("yt-dlp reported saving {}, but it isn't there", paths::base_name(first));
+    }
+    Ok(sizes.iter().map(|m| m.len() as i64).sum())
+}
+
+/// A finished torrent that keeps uploading.
+pub(super) struct Seeder {
+    cancel: CancellationToken,
+    ended: CancellationToken,
+    /// Bytes/second, and the ratio reached.
+    pub stats: Arc<Mutex<(f64, f64)>>,
+}
+
+impl Daemon {
+    /// Keeps a finished torrent uploading until one of its limits is
+    /// reached. What it uploaded while downloading counts too.
+    pub(super) fn start_seeding(self: &Arc<Self>, j: &Job) {
+        let s = Seeder { cancel: CancellationToken::new(), ended: CancellationToken::new(), stats: Default::default() };
+        let (cancel, ended, stats) = (s.cancel.clone(), s.ended.clone(), s.stats.clone());
+        self.seeding.lock().unwrap().insert(j.id.clone(), s);
+        if let Err(e) = self.store.update_status(&j.id, JobStatus::Seeding, "") {
+            crate::log!("job {}: recording it as seeding failed: {e:#}", j.id);
+        }
+        let (d, j) = (self.clone(), j.clone());
+        tokio::spawn(async move {
+            cancel.run_until_cancelled(d.seed_until_done(&j, &stats)).await;
+            d.torrents.drop_job(&j.id).await;
+            let _ = d.store.update_status(&j.id, JobStatus::Completed, "");
+            d.seeding.lock().unwrap().remove(&j.id);
+            ended.cancel();
+        });
+    }
+
+    async fn seed_until_done(&self, j: &Job, stats: &Mutex<(f64, f64)>) {
+        let o = &j.options;
+        let start = Instant::now();
+        let (mut last, mut at) = (self.torrents.uploaded(&j.id), start);
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let up = self.torrents.uploaded(&j.id);
+            let ratio = if j.bytes_total > 0 { up as f64 / j.bytes_total as f64 } else { 0.0 };
+            *stats.lock().unwrap() = ((up - last) as f64 / at.elapsed().as_secs_f64(), ratio);
+            (last, at) = (up, Instant::now());
+            let long_enough = o.seed_time_sec > 0 && start.elapsed() >= Duration::from_secs(o.seed_time_sec as u64);
+            if (o.seed_ratio > 0.0 && ratio >= o.seed_ratio) || long_enough {
+                return;
+            }
+        }
+    }
+
+    /// Ends a job's seeding early, leaving it completed.
+    pub(super) async fn stop_seeding(&self, id: &str) {
+        let ended = self.seeding.lock().unwrap().get(id).map(|s| {
+            s.cancel.cancel();
+            s.ended.clone()
+        });
+        if let Some(e) = ended {
+            e.cancelled().await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn lower_rate_ignores_unset_ones() {
+    for (a, b, want) in [(0, 0, 0), (5, 0, 5), (0, 5, 5), (3, 5, 3), (5, 3, 3), (-1, 5, 5), (-1, -1, 0)] {
+        assert_eq!(lower_rate(a, b), want, "{a} {b}");
+    }
+}

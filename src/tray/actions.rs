@@ -79,7 +79,7 @@ pub async fn check_for_updates() -> Result<()> {
             notify::send("godl", &format!("Updated to {latest}. Restarting the daemon…")).await;
             return restart_daemon().await;
         }
-        Ok((Outcome::Managed, latest)) => format!("godl {latest} is available — install it with your package manager."),
+        Ok((Outcome::Managed, _)) => "Your package manager installed godl, and is what updates it.".into(),
         Ok((Outcome::Unsupported, _)) => "This build can't update itself. Reinstall to upgrade.".into(),
         Ok((Outcome::AlreadyLatest, _)) => "godl is already up to date.".into(),
     };

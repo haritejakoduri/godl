@@ -1,13 +1,13 @@
 //! Opens the dashboard in a terminal window, the tray having none.
 
-use std::{path::Path, process::{Command, Stdio}};
+use std::process::Command;
 
 use anyhow::{Result, bail};
 
-use crate::paths;
+use crate::{paths, process};
 
 pub fn open_dashboard() -> Result<()> {
-    try_each(&candidates(&paths::to_string(&paths::current_exe()?)))
+    try_each(&candidates(&paths::to_string(&process::current_exe()?)))
 }
 
 /// There's no one way to a terminal on Linux: first the one the user chose
@@ -49,7 +49,7 @@ fn try_each(candidates: &[Vec<String>]) -> Result<()> {
     let mut failed = vec![];
     for argv in candidates {
         let Some(program) = paths::look_path(&argv[0]) else { continue };
-        match spawn(&program, &argv[1..]) {
+        match process::spawn_detached(Command::new(program).args(&argv[1..])) {
             Ok(()) => return Ok(()),
             Err(e) => failed.push(format!("{}: {e}", argv[0])),
         }
@@ -58,14 +58,6 @@ fn try_each(candidates: &[Vec<String>]) -> Result<()> {
         bail!("no terminal emulator would start ({})", failed.join("; "));
     }
     bail!("no terminal emulator found to open the dashboard in")
-}
-
-fn spawn(program: &Path, args: &[String]) -> std::io::Result<()> {
-    let mut child =
-        Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-    // Reaped, or each window ever opened would leave a zombie behind.
-    std::thread::spawn(move || child.wait());
-    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", test))]

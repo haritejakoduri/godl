@@ -9,12 +9,12 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::paths;
+use crate::process;
 
 /// Registers this godl. Doing it again rewrites the entry, which is how one
 /// naming a godl that moved gets fixed.
 pub fn install() -> Result<()> {
-    let exe = paths::current_exe()?;
+    let exe = process::current_exe()?;
     // What a symlink leads to, minus Windows' \\?\ form of it.
     install_for(&if cfg!(windows) { exe } else { exe.canonicalize().unwrap_or(exe) })
 }

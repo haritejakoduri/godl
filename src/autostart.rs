@@ -28,7 +28,7 @@ mod imp {
 
     use crate::{
         desktop::{exec_quote, remove_file},
-        paths,
+        paths, process,
     };
 
     fn entry() -> Result<PathBuf> {
@@ -42,7 +42,7 @@ mod imp {
     pub fn install() -> Result<()> {
         let path = entry()?;
         fs::create_dir_all(path.parent().unwrap())?;
-        let exe = exec_quote(&paths::to_string(&paths::current_exe()?));
+        let exe = exec_quote(&paths::to_string(&process::current_exe()?));
         // The last two are the defaults, spelled out for any desktop that
         // thinks otherwise.
         let body = format!(
@@ -73,7 +73,7 @@ mod imp {
 
     use anyhow::Result;
 
-    use crate::{desktop::remove_file, paths};
+    use crate::{desktop::remove_file, paths, process};
 
     fn entry() -> Result<PathBuf> {
         Ok(paths::home_dir()?.join(format!("Library/LaunchAgents/{}.plist", super::LABEL)))
@@ -88,7 +88,7 @@ mod imp {
     pub fn install() -> Result<()> {
         let path = entry()?;
         fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(&path, super::launch_agent(&paths::to_string(&paths::current_exe()?)))?;
+        fs::write(&path, super::launch_agent(&paths::to_string(&process::current_exe()?)))?;
         launchctl("load", &path);
         Ok(())
     }
@@ -138,7 +138,7 @@ mod imp {
     use anyhow::Result;
     use winreg::{RegKey, enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE}};
 
-    use crate::paths;
+    use crate::{paths, process};
 
     /// Everything under here runs once at login.
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -147,7 +147,7 @@ mod imp {
     pub fn install() -> Result<()> {
         let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey_with_flags(RUN, KEY_SET_VALUE)?;
         // Quoted, being a command line, and profile folders have spaces.
-        Ok(key.set_value(NAME, &format!("\"{}\" tray", paths::to_string(&paths::current_exe()?)))?)
+        Ok(key.set_value(NAME, &format!("\"{}\" tray", paths::to_string(&process::current_exe()?)))?)
     }
 
     pub fn remove() -> Result<()> {

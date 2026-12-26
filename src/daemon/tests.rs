@@ -251,7 +251,8 @@ async fn progress_reaches_the_store_only_now_and_then() {
 async fn new_jobs_are_checked_and_take_the_default_limit() {
     let rig = rig().await;
     rig.set(|s| s.default_rate_limit = "500K".into());
-    let req = |rate, pieces| Request { source: "x".into(), limit_rate: rate, concurrency: pieces, ..Default::default() };
+    let req =
+        |rate, pieces| Request { source: "x".into(), output: "/tmp/x".into(), limit_rate: rate, concurrency: pieces, ..Default::default() };
     assert_eq!(rig.create_job(JobType::Url, req(0, 0)).unwrap().limit_rate, 500 * 1024);
     assert_eq!(rig.create_job(JobType::Url, req(7, 0)).unwrap().limit_rate, 7);
     assert!(rig.create_job(JobType::Url, req(0, 65)).unwrap_err().to_string().contains("at most 64"));

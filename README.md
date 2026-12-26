@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/haritejakoduri/godl/actions/workflows/ci.yml/badge.svg)](https://github.com/haritejakoduri/godl/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/haritejakoduri/godl)](https://github.com/haritejakoduri/godl/releases/latest)
-[![Go version](https://img.shields.io/github/go-mod/go-version/haritejakoduri/godl)](go.mod)
+[![Rust version](https://img.shields.io/badge/rust-1.89%2B-orange)](Cargo.toml)
 [![License: MIT](https://img.shields.io/github/license/haritejakoduri/godl)](LICENSE)
 
 A terminal download manager for direct HTTP(S) links, BitTorrent,
@@ -21,7 +21,7 @@ full-screen TUI dashboard shows live progress across all of them.
 
 Grab the latest build for your OS and architecture from the
 [Releases page](https://github.com/haritejakoduri/godl/releases/latest).
-Every binary is a single static file with no runtime dependencies.
+Every one is a single file with no runtime dependencies.
 
 | | x86-64 | ARM 64-bit | ARM 32-bit |
 |---|---|---|---|
@@ -99,7 +99,8 @@ cd godl
 ./scripts/install.sh
 ```
 
-Builds from source (requires Go 1.25+) and installs to `~/.local/bin`
+Builds from source (requires Rust 1.89+ and a C compiler, see
+[below](#building-from-source)) and installs to `~/.local/bin`
 (override with `GODL_INSTALL_DIR`). Re-run anytime to update.
 
 ```sh
@@ -166,12 +167,7 @@ downloads to land somewhere else by default.
 `-R`/`--limit-rate` (on `url`, `social`, `torrent`, and `webdav`) caps
 that job's own transfer speed, e.g. `-R 500K` or `-R 2M` (accepts a bare
 byte count too). Each job's cap is independent and survives pause/
-resume/retry — with one exception: anacrolix/torrent, the BitTorrent
-library godl uses, only supports a rate limit shared across its whole
-client rather than one per torrent, so `-R` on `godl torrent` really
-means "cap every currently-active torrent job at this combined rate,"
-not just the one you passed it to. A job that doesn't pass `-R` at all
-falls back to the Settings tab's **default rate limit** (see `godl
+resume/retry. A job that doesn't pass `-R` at all falls back to the Settings tab's **default rate limit** (see `godl
 status` below), if one's set — `-R` always wins when both are present.
 
 ### `godl url` — direct HTTP(S) downloads
@@ -211,8 +207,8 @@ Headers and cookies go on every request the job makes — the size
 probe, the filename lookup and each chunk — and are saved with the job,
 so pause/resume/retry keep sending them (the cookies file is re-read on
 each start, so refreshing it and retrying just works). A redirect to a
-different domain drops `Cookie`/`Authorization`, as Go's HTTP client
-always does, so they can't leak to a third-party host.
+different domain drops `Cookie`/`Authorization`, so they can't leak to
+a third-party host.
 
 #### Many links at once
 
@@ -600,13 +596,12 @@ navigating away or quitting mid-edit):
   every concurrently active job of either type draws from the exact
   same token bucket, so total throughput across all of them together
   never exceeds this value no matter how many are running. `torrent`
-  (anacrolix/torrent only exposes one client-wide limiter, not a
-  per-job one — see `-R`'s own torrent caveat below) and `social`
-  (yt-dlp, a subprocess capped via its own `--limit-rate`) can't share
-  that bucket, so each such job is instead individually capped at this
-  rate (or its own `-R`/default, if lower) — meaning a torrent or
-  social job running alongside url/webdav ones can still push combined
-  throughput over this ceiling, even though no single job exceeds it.
+  jobs share a second one of the same size between them, inside the
+  BitTorrent library, and `social` ones (yt-dlp, a subprocess capped via
+  its own `--limit-rate`) can't share any, so each is individually
+  capped at this rate (or its own `-R`/default, if lower) — meaning
+  torrents or social jobs running alongside url/webdav ones can still
+  push combined throughput over this ceiling.
   Empty means unlimited.
 - **Auto-retry on failure** — a job that fails (not one you paused or
   canceled) is automatically re-queued after a backoff delay (5s, 15s,
@@ -662,9 +657,9 @@ and its own entry in the dock or taskbar. That window comes from a
 Chromium-family browser (Chrome, Edge, Chromium, Brave, Vivaldi) in app
 mode, which is why it may not be the browser you have set as default —
 godl asks for a window, and only those can give one. There is no
-embedded browser inside godl: shipping one would mean cgo on every
-platform and a WebKitGTK dependency on Linux, and godl would stop being
-a single file you can download and run. Where no such browser exists —
+embedded browser inside godl: shipping one would mean a WebKitGTK
+dependency on Linux, and godl would stop being a single file you can
+download and run. Where no such browser exists —
 a Mac with only Safari, say — it opens as an ordinary tab, which is
 what godl did everywhere before 0.9.2.
 
@@ -826,7 +821,7 @@ godl update
 
 Self-update downloads and verifies the platform's raw release binary
 (the same sha256-against-GitHub's-own-digest check described in
-`internal/ghrelease`'s doc comment) and swaps it in for the currently
+`src/ghrelease.rs`) and swaps it in for the currently
 running one — safe to do even while other godl commands are running,
 since replacing the file at a path doesn't disturb whatever already
 has it open; only the *next* invocation sees the new binary. This only
@@ -848,7 +843,7 @@ works where there's a raw binary to swap in, though:
   `sudo apt update && sudo apt upgrade` instead.
 - Any other platform without a published raw binary falls back to
   pointing you at the Releases page too. The ones that do have one are
-  listed in `rawAssets` in `internal/selfupdate`, which a test checks
+  listed in `RAW` in `src/selfupdate.rs`, which a test checks
   against the build scripts so the two cannot drift — that drift is
   what once left every Intel Mac being told no update existed.
 
@@ -861,72 +856,88 @@ godl runs as two processes: the `godl` binary you type commands into,
 and a background daemon it starts on first use that owns every job's
 lifetime — so downloads keep running after the terminal closes. They
 talk over a Unix socket (newline-delimited JSON; see
-`internal/daemon/protocol.go`).
+`src/daemon/protocol.rs`), on Windows too.
 
 ```
-main.go            → cmd.Execute()
-cmd/               cobra commands and plain-CLI output only
-tui/               the terminal dashboard (bubbletea)
-internal/
+src/
+  main.rs          → cmd::main()
+  cmd/             the command line (clap) and its plain output only
+  tui/             the terminal dashboard (ratatui)
+  tray/            the tray icon: over D-Bus on Linux (ksni), native on
+                   Windows and macOS (tray-icon)
+  webui/ guide     the web interface and the user guide, pages included
   daemon/          the background daemon: job lifecycle, scheduling,
                    settings, and the socket protocol
-  store/           sqlite persistence for jobs and settings
+  store            sqlite persistence for jobs and settings
   downloader/      chunked HTTP(S) transfers, resume, checksums
-  torrentmgr/      BitTorrent, wrapping anacrolix/torrent: file
-                   selection, seeding stats, readers for streaming
-  ytdlp/ ffmpeg/   the yt-dlp and ffmpeg binaries godl manages, or
+  torrent/         BitTorrent, on librqbit: file selection, seeding
+                   stats, readers for streaming
+  ytdlp ffmpeg     the yt-dlp and ffmpeg binaries godl manages, or
                    finds installed where it has none to manage
   webdav/          WebDAV client: PROPFIND, recursive walk, download
-  fileserver/      `godl serve` — the other direction: serve a local
+  fileserver       `godl serve` — the other direction: serve a local
                    directory over HTTP(S) and WebDAV
-  connections/     saved WebDAV connection profiles
-  format/ social/  helpers shared by every front end
-  urlname/ paths/
-  httpx/           HTTP clients, with the timeouts and pooling that
+  connections      saved WebDAV connection profiles
+  httpx            HTTP clients, with the timeouts and pooling that
                    transfers and metadata fetches each need
-  reqhdr/          a job's extra headers and cookies.txt cookies,
+  reqhdr           a job's extra headers and cookies.txt cookies,
                    matched to each request's URL
-  ratelimit/ mpv/ notify/ ghrelease/ selfupdate/ version/
+  desktop autostart      the application menu and the login entry
+  selfupdate ghrelease   `godl update`
+  format social urlname paths limiter mpv notify …
+installer/         godl-setup.exe
+build.rs           the icon and version inside the Windows programs
+vendor/            one dependency with a fix it needs; see its GODL.md
+tests/             the built binary, end to end
 ```
 
-The dependency direction is one-way and enforced by a test
-(`tui/boundary_test.go`): **`cmd` → `tui` → `internal/…`**, and nothing
-under `internal/` imports either front end. `tui` exposes exactly one
-function, `tui.Run()`. That's what keeps a second front end — a GUI —
-a matter of adding a sibling package that drives the same daemon client
-and the same `internal/format` helpers, rather than untangling the
+The dependency direction is one-way: **the front ends (`cmd`, `tui`,
+`tray`, `webui`) → everything else**, and nothing else imports a front
+end but the daemon, which serves the web interface. `tui` exposes
+exactly one function, `tui::run()`. That's what keeps a further front
+end a matter of adding a sibling module that drives the same daemon
+client and the same `format` helpers, rather than untangling the
 terminal UI from the core first.
 
 ## Building from source
 
 ```sh
-go build -trimpath -ldflags="-s -w" -o godl .
+cargo build --release      # target/release/godl
+cargo test
 ```
 
-Requires Go 1.25+. To build every release artifact (cross-platform
-binaries, the Windows installer, the `.deb`, and the `.rpm`) into
-`dist/`:
+Requires [Rust](https://rustup.rs) 1.89+ and a C compiler, for sqlite
+and the TLS library.
+
+To build every release artifact (binaries for each platform, the
+Windows installer, the `.deb`s, and the `.rpm`s) into `dist/`, on a
+Linux machine:
 
 ```sh
+pip install -r scripts/requirements.txt     # Zig and cargo-zigbuild
+sudo apt install fakeroot dpkg-dev rpm      # for the packages
 ./scripts/build-all.sh
 ```
 
-The macOS binaries are built separately, **on a Mac**, because the tray
-needs Cocoa and therefore cgo and the macOS SDK:
+Zig stands in for a C cross-compiler and linker for every one of those
+targets. The Linux binaries are static, against musl, which is what
+lets them run on any distribution and under Termux.
+
+The macOS binaries are built separately, **on a Mac**, because linking
+them takes Apple's SDK:
 
 ```sh
 ./scripts/build-darwin.sh
 ```
 
-It refuses to emit a binary whose tray resolved to the stub, so a macOS
-build silently missing the tray can't ship. CI builds both halves on
-every PR — Linux and the cross-compiles on `ubuntu-latest`, macOS on
-`macos-latest`.
+CI builds both halves on every PR, and runs the tests on Linux, macOS
+and Windows. The version is the one in `Cargo.toml`; raising it on
+master is what publishes a release.
 
 ### Android — development builds only
 
 ```sh
-./scripts/build-android.sh      # android/arm64, suffixed -dev
+ANDROID_NDK_HOME=… ./scripts/build-android.sh      # arm64, suffixed -dev
 ```
 
 **These are development builds and nothing more.** They are not
@@ -936,23 +947,12 @@ ends up. No Android artifact appears on the Releases page and the
 release workflow does not build one.
 
 What this is for: godl's core compiles for Android, and CI checks that
-it still does, so that whoever eventually embeds it in a real app —
-gomobile, in practice — does not start by fixing a build that rotted
-months earlier. Nothing is published because a bare Android executable
-has no shell to run it from.
+it still does, so that whoever eventually embeds it in a real app does
+not start by fixing a build that rotted months earlier. Nothing is
+published because a bare Android executable has no shell to run it from.
+The tray, the login entry and the application menu aren't part of it.
 
 Running godl on a phone *today* means [Termux](https://termux.dev),
 which uses the ordinary `linux-arm64` binary and needs none of this.
-
-Two things make Android different from Linux, both handled in the
-script and explained there: Go satisfies the `linux` build constraint
-on Android as well, which is why the tray's build tag names android
-explicitly, and the torrent stack's Android networking shim needs
-`-checklinkname=0` to link. Only arm64 builds without the NDK.
-
-The rest of the Linux platform glue — desktop entries, autostart, the
-terminal dashboard — is selected on Android too and does nothing
-useful there. It compiles and nothing on a phone reaches it; it wants
-revisiting when there is an app to test against.
 
 See `scripts/` for the individual build/install/uninstall scripts.

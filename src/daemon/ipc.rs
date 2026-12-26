@@ -53,7 +53,7 @@ mod imp {
 mod imp {
     use std::{
         io::{self, Read, Write},
-        os::windows::io::{AsSocket, BorrowedSocket},
+        os::windows::io::{AsRawSocket, AsSocket, BorrowedSocket},
         path::Path,
     };
 
@@ -90,15 +90,24 @@ mod imp {
         Ok(Box::new(Async::new(Stream(s))?.compat()))
     }
 
-    pub struct Listener(Async<UnixListener>);
+    struct Server(UnixListener);
+
+    impl AsSocket for Server {
+        fn as_socket(&self) -> BorrowedSocket<'_> {
+            // SAFETY: the listener keeps its socket open as long as it lives.
+            unsafe { BorrowedSocket::borrow_raw(self.0.as_raw_socket()) }
+        }
+    }
+
+    pub struct Listener(Async<Server>);
 
     impl Listener {
         pub fn bind(path: &Path) -> io::Result<Self> {
-            Ok(Self(Async::new(UnixListener::bind(path)?)?))
+            Ok(Self(Async::new(Server(UnixListener::bind(path)?))?))
         }
 
         pub async fn accept(&self) -> io::Result<Box<dyn Conn>> {
-            wrap(self.0.read_with(|l| l.accept()).await?.0)
+            wrap(self.0.read_with(|l| l.0.accept()).await?.0)
         }
     }
 

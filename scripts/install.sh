@@ -7,24 +7,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 INSTALL_DIR="${GODL_INSTALL_DIR:-$HOME/.local/bin}"
 
-if ! command -v go >/dev/null 2>&1; then
-	echo "error: go is not on PATH." >&2
-	echo "Install Go (https://go.dev/dl/) or, for a user-local install with no sudo:" >&2
-	# Named for this machine, not always amd64: this script is the
-	# documented way in on a Raspberry Pi and on ARM servers, where
-	# the amd64 tarball would download happily and then not run.
-	case "$(uname -m)" in
-	x86_64) go_arch=amd64 ;;
-	aarch64 | arm64) go_arch=arm64 ;;
-	armv7* | armv6*) go_arch=armv6l ;;
-	*) go_arch="$(uname -m)" ;;
-	esac
-	echo "  curl -sL https://go.dev/dl/go1.25.4.linux-${go_arch}.tar.gz | tar -C ~/.local -xz" >&2
-	echo "  export PATH=\$PATH:~/.local/go/bin" >&2
+if ! command -v cargo >/dev/null 2>&1; then
+	echo "error: cargo is not on PATH." >&2
+	echo "Install Rust (https://rustup.rs), which needs no sudo either:" >&2
+	echo "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" >&2
+	exit 1
+fi
+if ! command -v cc >/dev/null 2>&1; then
+	echo "error: no C compiler, which parts of godl need (Debian/Ubuntu: sudo apt install build-essential; macOS: xcode-select --install)." >&2
 	exit 1
 fi
 
-NEW_VERSION="$(grep -oP '(?<=Version = ")[^"]+' "$REPO_DIR/internal/version/version.go" || true)"
+NEW_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO_DIR/Cargo.toml" | head -n1)"
 OLD_VERSION=""
 if [ -x "$INSTALL_DIR/godl" ]; then
 	OLD_VERSION="$("$INSTALL_DIR/godl" --version 2>/dev/null | awk '{print $NF}' || true)"
@@ -32,8 +26,10 @@ fi
 
 mkdir -p "$INSTALL_DIR"
 echo "Building godl${NEW_VERSION:+ $NEW_VERSION}..."
-(cd "$REPO_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$INSTALL_DIR/godl" .)
-chmod +x "$INSTALL_DIR/godl"
+(cd "$REPO_DIR" && cargo build --release --locked --bin godl)
+# Moved into place, as a daemon may be running from the old file.
+cp "${CARGO_TARGET_DIR:-$REPO_DIR/target}/release/godl" "$INSTALL_DIR/godl.new"
+mv "$INSTALL_DIR/godl.new" "$INSTALL_DIR/godl"
 
 if [ -z "$OLD_VERSION" ]; then
 	echo "Installed godl${NEW_VERSION:+ $NEW_VERSION} to $INSTALL_DIR/godl"

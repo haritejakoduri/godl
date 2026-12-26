@@ -45,7 +45,7 @@ pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
 pub fn data_dir() -> Result<PathBuf> {
     let dir = match env_path("GODL_DATA_DIR") {
         Some(d) => d,
-        None => home_dir()?.join(".local/share/godl"),
+        None => home_dir()?.join(".local").join("share").join("godl"),
     };
     create_private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)

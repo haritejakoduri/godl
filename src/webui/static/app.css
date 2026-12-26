@@ -580,7 +580,8 @@ form > .field:first-child { margin-top: 0; }
   .nav a[aria-current] { color: #fff; background: rgba(255, 255, 255, 0.16); }
   .nav a[aria-current]::before { top: 0; bottom: 0; right: auto; width: 4px; height: auto; }
   .nav .add[aria-current] { background: #fff; }
-  .head { min-height: calc(4.5rem + env(safe-area-inset-top)); padding-right: calc(var(--pad) - 6px); background: var(--bg); color: var(--ink); }
+  .head { min-height: calc(4.5rem + env(safe-area-inset-top)); padding-right: var(--pad); background: var(--bg); color: var(--ink); }
+  .head.tight { padding-right: calc(var(--pad) - 10px); }
   .head :focus-visible { outline-color: var(--link); outline-offset: 0; }
   .head .ib:hover { background: var(--sunk); }
   .head h1 { font-size: 1.625rem; }

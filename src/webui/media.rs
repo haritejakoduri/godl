@@ -1,0 +1,463 @@
+//! What's inside a file, and the ffmpeg command lines that repackage it
+//! for a browser. The picture is only ever copied: a remux takes a few
+//! percent of one core, an encode takes all of several.
+
+use std::{collections::HashMap, path::PathBuf, process::Output};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::store::nullable;
+
+#[derive(Clone, Debug)]
+pub enum Input {
+    File(PathBuf),
+    Url(String),
+}
+
+/// Something the player can be pointed at.
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub name: String,
+    pub input: Input,
+    /// An `Authorization` header for the URL; empty for none. The browser
+    /// never sees it.
+    pub auth: String,
+    /// Skip TLS verification, as the connection it came from does.
+    pub insecure: bool,
+    /// Set for a web link, resolved by yt-dlp.
+    pub link: Option<Link>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Link {
+    /// What the site handed the URLs out to.
+    pub user_agent: String,
+    /// One per language, where the site serves sound separately. Empty
+    /// means the main URL has it.
+    pub audio: Vec<AudioInput>,
+    pub subs: Vec<String>,
+    /// More than 0 where the site slows long requests down: read it
+    /// through the relay in pieces this large.
+    pub chunk: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AudioInput {
+    pub url: String,
+    pub language: String,
+    pub codec: String,
+}
+
+impl Source {
+    pub fn file(name: String, path: PathBuf) -> Self {
+        Self { name, input: Input::File(path), auth: String::new(), insecure: false, link: None }
+    }
+
+    pub fn url(name: String, url: String) -> Self {
+        Self { name, input: Input::Url(url), auth: String::new(), insecure: false, link: None }
+    }
+
+    fn audio(&self) -> &[AudioInput] {
+        self.link.as_ref().map_or(&[], |l| &l.audio)
+    }
+}
+
+/// What the page needs to know before it can play something.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Info {
+    pub name: String,
+    /// In seconds, 0 if unknown.
+    pub duration: f64,
+    /// `None` if there's only sound.
+    pub video: Option<Video>,
+    pub audio: Vec<Track>,
+    pub subs: Vec<Track>,
+    /// Whether the browser can be handed the file as it is.
+    pub direct: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Video {
+    pub codec: String,
+    pub width: i64,
+    pub height: i64,
+    /// What the page asks the browser whether it can decode.
+    pub mime: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Track {
+    /// Among tracks of its own kind.
+    pub index: usize,
+    pub language: String,
+    pub title: String,
+    pub codec: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub channels: i64,
+    /// Whether subtitles are text. Blu-ray and DVD ones are pictures, and
+    /// can't become WebVTT.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub text: bool,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Probed {
+    format: Format,
+    #[serde(deserialize_with = "nullable")]
+    streams: Vec<Stream>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Format {
+    duration: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Stream {
+    codec_type: String,
+    codec_name: String,
+    profile: String,
+    level: i64,
+    width: i64,
+    height: i64,
+    pix_fmt: String,
+    channels: i64,
+    tags: HashMap<String, String>,
+    disposition: HashMap<String, i64>,
+}
+
+const TEXT_SUBS: &[&str] = &["subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"];
+
+impl Info {
+    pub fn from_probe(name: &str, p: Probed) -> Self {
+        let mut info = Info { name: name.into(), duration: p.format.duration.parse().unwrap_or(0.0), ..Default::default() };
+        for s in p.streams {
+            let tag = |k| s.tags.get(k).cloned().unwrap_or_default();
+            let track = |to: &Vec<Track>| Track {
+                index: to.len(),
+                language: tag("language"),
+                title: tag("title"),
+                codec: s.codec_name.clone(),
+                ..Default::default()
+            };
+            match s.codec_type.as_str() {
+                // Cover art counts as video too.
+                "video" if info.video.is_none() && s.disposition.get("attached_pic") != Some(&1) => {
+                    let mime = video_mime(&s.codec_name, &s.profile, s.level, &s.pix_fmt);
+                    info.video = Some(Video { codec: s.codec_name, width: s.width, height: s.height, mime });
+                }
+                "audio" => info.audio.push(Track { channels: s.channels, ..track(&info.audio) }),
+                "subtitle" => info.subs.push(Track { text: TEXT_SUBS.contains(&s.codec_name.as_str()), ..track(&info.subs) }),
+                _ => {}
+            }
+        }
+        info.direct = direct_playable(name, &info.audio);
+        info
+    }
+}
+
+/// Whether a browser reads this container by itself and there's no choice
+/// of sound to make: it plays the first track and offers no other.
+/// Whether it can decode the picture is for the page to ask it.
+fn direct_playable(name: &str, audio: &[Track]) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+    let reads = ["mp4", "m4v", "webm", "mp3", "m4a", "ogg", "opus", "flac", "wav"].contains(&ext.as_str());
+    let plays = |t: &Track| ["aac", "mp3", "opus", "vorbis", "flac", "pcm_s16le", "pcm_s24le"].contains(&t.codec.as_str());
+    reads && audio.len() < 2 && audio.iter().all(plays)
+}
+
+/// The type of an MP4 holding a codec, or "" for one no browser plays. It
+/// only has to be right enough for a browser's can-you-play answer.
+fn video_mime(codec: &str, profile: &str, level: i64, pix_fmt: &str) -> String {
+    let ten_bit = pix_fmt.contains("10");
+    let codecs = match codec {
+        "h264" => {
+            let idc = match profile {
+                "Constrained Baseline" | "Baseline" => 0x42,
+                "Main" => 0x4d,
+                "Extended" => 0x58,
+                "High 10" => 0x6e,
+                "High 4:2:2" => 0x7a,
+                "High 4:4:4 Predictive" => 0xf4,
+                _ => 0x64,
+            };
+            format!("avc1.{idc:02x}00{:02x}", if level > 0 { level } else { 40 })
+        }
+        "hevc" => {
+            let kind = if ten_bit || profile.contains("10") { "2.4" } else { "1.6" };
+            format!("hvc1.{kind}.L{}.B0", if level > 0 { level } else { 120 })
+        }
+        "vp9" if ten_bit => "vp09.02.10.10".into(),
+        "vp9" => "vp09.00.10.08".into(),
+        "av1" if ten_bit => "av01.0.08M.10".into(),
+        "av1" => "av01.0.08M.08".into(),
+        _ => return String::new(),
+    };
+    mp4(&codecs)
+}
+
+pub fn mp4(codecs: &str) -> String {
+    format!("video/mp4; codecs=\"{codecs}\"")
+}
+
+pub fn is_aac(codec: &str) -> bool {
+    codec == "aac" || codec.starts_with("mp4a")
+}
+
+/// A command line, built up.
+#[derive(Default)]
+struct Args(Vec<String>);
+
+impl Args {
+    fn add<const N: usize>(&mut self, args: [&str; N]) -> &mut Self {
+        self.0.extend(args.map(String::from));
+        self
+    }
+
+    /// The flags for opening an input of `src`'s, but not its name.
+    fn options(&mut self, src: &Source) -> &mut Self {
+        if let Input::File(_) = src.input {
+            return self;
+        }
+        if let Some(l) = src.link.as_ref().filter(|l| !l.user_agent.is_empty()) {
+            self.add(["-user_agent", &l.user_agent]);
+        }
+        if !src.auth.is_empty() {
+            self.add(["-headers", &format!("Authorization: {}\r\n", src.auth)]);
+        }
+        // A connection dropped halfway shouldn't end the film.
+        self.add(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"])
+    }
+
+    /// Opens an input of `src`'s at `seek` seconds. Before -i that's a
+    /// jump to a keyframe; after, it would decode all the way there.
+    fn open(&mut self, src: &Source, input: &str, seek: f64) -> &mut Self {
+        self.options(src);
+        if seek > 0.0 {
+            self.add(["-ss", &format!("{seek:.3}")]);
+        }
+        self.add(["-i", input])
+    }
+}
+
+fn main_input(src: &Source) -> String {
+    match &src.input {
+        Input::File(p) => p.to_string_lossy().into(),
+        Input::Url(u) => u.clone(),
+    }
+}
+
+fn ffmpeg(src: &Source, seek: f64) -> Args {
+    let mut a = Args::default();
+    a.add(["-hide_banner", "-loglevel", "error", "-nostdin"]).open(src, &main_input(src), seek);
+    a
+}
+
+pub fn probe_args(src: &Source) -> Vec<String> {
+    let mut a = Args::default();
+    a.add(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"]).options(src).add([&main_input(src)]);
+    a.0
+}
+
+/// Asks ffprobe for the last keyframe before `t`. A copied stream can
+/// only begin on one, so that's where one "from `t`" really starts.
+pub fn keyframe_args(src: &Source, t: f64) -> Vec<String> {
+    let mut a = Args::default();
+    a.add(["-v", "error", "-select_streams", "v:0", "-read_intervals", &format!("{t:.3}%+#1")])
+        .add(["-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+        .options(src)
+        .add([&main_input(src)]);
+    a.0
+}
+
+/// The stream the page plays: MP4 in fragments, which needs no seeking
+/// back to finish, from `seek` seconds in and with one audio track. Sound
+/// that isn't AAC is converted, which is cheap; the AC-3 and DTS that
+/// films come with play in no browser.
+pub fn stream_args(src: &Source, info: &Info, audio: usize, seek: f64) -> Vec<String> {
+    let mut a = ffmpeg(src, seek);
+    // Out of range falls back to the first.
+    let sound = if let Some(t) = src.audio().get(audio).or(src.audio().first()) {
+        a.open(src, &t.url, seek);
+        Some(("1:a:0".into(), &t.codec))
+    } else {
+        info.audio.get(audio).or(info.audio.first()).map(|t| (format!("0:a:{}", t.index), &t.codec))
+    };
+    if let Some(v) = &info.video {
+        a.add(["-map", "0:v:0", "-c:v", "copy"]);
+        if v.codec == "hevc" {
+            // ffmpeg's default tag, hev1, plays nowhere.
+            a.add(["-tag:v", "hvc1"]);
+        }
+    }
+    if let Some((map, codec)) = sound {
+        a.add(["-map", &map, "-c:a"]);
+        if is_aac(codec) {
+            a.add(["copy"]);
+        } else {
+            a.add(["aac", "-b:a", "160k", "-ac", "2"]);
+        }
+    }
+    a.add(["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"])
+        .add(["-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]);
+    a.0
+}
+
+/// A web link for another player: Matroska with every language in it, so
+/// the choice moves there.
+pub fn remux_args(src: &Source) -> Vec<String> {
+    let mut a = ffmpeg(src, 0.0);
+    for t in src.audio() {
+        a.open(src, &t.url, 0.0);
+    }
+    a.add(["-map", "0:v:0?"]);
+    if src.audio().is_empty() {
+        a.add(["-map", "0:a?"]);
+    }
+    for (i, t) in src.audio().iter().enumerate() {
+        a.add(["-map", &format!("{}:a:0", i + 1)]);
+        if !t.language.is_empty() {
+            a.add([&format!("-metadata:s:a:{i}"), &format!("language={}", t.language)]);
+        }
+    }
+    a.add(["-c", "copy", "-f", "matroska", "pipe:1"]);
+    a.0
+}
+
+/// A text subtitle track as WebVTT, timed from the start of the file; the
+/// page shifts it after a seek.
+pub fn subs_args(src: &Source, track: usize) -> Vec<String> {
+    let mut a = ffmpeg(src, 0.0);
+    a.add(["-map", &format!("0:s:{track}"), "-f", "webvtt", "pipe:1"]);
+    a.0
+}
+
+pub fn last_line(s: &[u8]) -> String {
+    String::from_utf8_lossy(s).trim().lines().last().unwrap_or_default().trim().into()
+}
+
+/// Runs a tool to its end. A failure is told in its own last words
+/// rather than as "exit status 1".
+pub async fn run(exe: &std::path::Path, args: Vec<String>) -> Result<Vec<u8>> {
+    let Output { status, stdout, stderr } = command(exe, args).output().await.with_context(|| format!("starting {}", exe.display()))?;
+    if !status.success() {
+        match last_line(&stderr) {
+            l if l.is_empty() => bail!("{status}"),
+            l => bail!("{l}"),
+        }
+    }
+    Ok(stdout)
+}
+
+/// A tool that dies with whoever is waiting for it.
+pub fn command(exe: &std::path::Path, args: Vec<String>) -> tokio::process::Command {
+    let mut c = tokio::process::Command::new(exe);
+    c.args(args).kill_on_drop(true).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    c.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(codec: &str) -> Track {
+        Track { codec: codec.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn copies_the_picture_and_picks_the_sound() {
+        let video = Some(Video { codec: "h264".into(), ..Default::default() });
+        let mut info = Info { video, audio: vec![track("aac"), Track { index: 1, ..track("ac3") }], ..Default::default() };
+        let src = Source::file("film.mkv".into(), "/films/film.mkv".into());
+        let args = |info: &Info, audio, seek| stream_args(&src, info, audio, seek).join(" ");
+        let a = args(&info, 1, 0.0);
+        assert!(a.contains("-i /films/film.mkv -map 0:v:0 -c:v copy -map 0:a:1 -c:a aac"), "{a}");
+        assert!(!a.contains("-ss") && !a.contains("-reconnect") && a.contains("frag_keyframe+empty_moov"), "{a}");
+        let a = args(&info, 0, 61.5);
+        assert!(a.contains("-ss 61.500 -i /films/film.mkv") && a.contains("-map 0:a:0 -c:a copy"), "{a}");
+        assert!(args(&info, 9, 0.0).contains("-map 0:a:0"));
+        info.video.as_mut().unwrap().codec = "hevc".into();
+        assert!(args(&info, 0, 0.0).contains("-tag:v hvc1"));
+    }
+
+    #[test]
+    fn a_link_with_separate_sound() {
+        let audio = |url: &str, language: &str, codec: &str| AudioInput { url: url.into(), language: language.into(), codec: codec.into() };
+        let tracks = vec![audio("https://cdn/en", "en", "mp4a.40.2"), audio("https://cdn/hi", "hi", "opus")];
+        let link = Link { user_agent: "UA".into(), audio: tracks, ..Default::default() };
+        let src = Source { link: Some(link), ..Source::url("talk".into(), "https://cdn/video".into()) };
+        let info = Info { video: Some(Video::default()), ..Default::default() };
+        let a = stream_args(&src, &info, 1, 0.0).join(" ");
+        assert!(a.contains("-i https://cdn/hi") && !a.contains("https://cdn/en"), "{a}");
+        assert!(a.contains("-map 1:a:0 -c:a aac") && a.contains("-user_agent UA"), "{a}");
+        let a = remux_args(&src).join(" ");
+        assert!(a.contains("-map 1:a:0 -metadata:s:a:0 language=en -map 2:a:0 -metadata:s:a:1 language=hi -c copy"), "{a}");
+    }
+
+    #[test]
+    fn credentials_go_in_a_header() {
+        let src = Source { auth: "Basic abc".into(), ..Source::url("x.mkv".into(), "https://dav/x.mkv".into()) };
+        let a = probe_args(&src).join(" ");
+        assert!(a.contains("-headers Authorization: Basic abc\r\n") && a.ends_with(" https://dav/x.mkv"), "{a:?}");
+    }
+
+    #[test]
+    fn reads_ffprobe() {
+        let p = r#"{"format":{"duration":"125.5"},"streams":[
+            {"codec_type":"video","codec_name":"mjpeg","disposition":{"attached_pic":1}},
+            {"codec_type":"video","codec_name":"h264","profile":"High","level":40,"width":1920,"height":1080,"pix_fmt":"yuv420p"},
+            {"codec_type":"audio","codec_name":"eac3","channels":6,"tags":{"language":"hin"}},
+            {"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle"},{"codec_type":"subtitle","codec_name":"ass"},
+            {"codec_type":"data"}]}"#;
+        let info = Info::from_probe("film.mkv", serde_json::from_str(p).unwrap());
+        assert_eq!(
+            serde_json::to_value(&info).unwrap(),
+            serde_json::json!({
+                "name": "film.mkv", "duration": 125.5, "direct": false,
+                "video": {"codec": "h264", "width": 1920, "height": 1080, "mime": "video/mp4; codecs=\"avc1.640028\""},
+                "audio": [{"index": 0, "language": "hin", "title": "", "codec": "eac3", "channels": 6}],
+                "subs": [
+                    {"index": 0, "language": "", "title": "", "codec": "hdmv_pgs_subtitle"},
+                    {"index": 1, "language": "", "title": "", "codec": "ass", "text": true},
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn what_a_browser_plays_as_it_is() {
+        for (name, audio, want) in [
+            ("a.mp4", vec!["aac"], true),
+            ("a.MP4", vec![], true),
+            ("a.webm", vec!["opus"], true),
+            ("a.mp4", vec!["aac", "aac"], false),
+            ("a.mp4", vec!["ac3"], false),
+            ("a.mkv", vec!["aac"], false),
+        ] {
+            assert_eq!(direct_playable(name, &audio.iter().map(|c| track(c)).collect::<Vec<_>>()), want, "{name} {audio:?}");
+        }
+    }
+
+    #[test]
+    fn video_types() {
+        for (codec, profile, level, pix, want) in [
+            ("h264", "Main", 31, "yuv420p", "avc1.4d001f"),
+            ("hevc", "Main 10", 120, "yuv420p10le", "hvc1.2.4.L120.B0"),
+            ("hevc", "Main", -99, "yuv420p", "hvc1.1.6.L120.B0"),
+            ("vp9", "", 0, "yuv420p", "vp09.00.10.08"),
+        ] {
+            assert_eq!(video_mime(codec, profile, level, pix), mp4(want));
+        }
+        assert_eq!(video_mime("mpeg4", "", 0, "yuv420p"), "");
+    }
+}

@@ -1,0 +1,261 @@
+//! The browser interface and the folder it can share. Both exist only
+//! while switched on: until then there's no listener and no timer.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use axum::{
+    Router,
+    http::header,
+    response::{Html, IntoResponse},
+    routing::get,
+};
+use serde::Serialize;
+use tokio::net::TcpListener;
+
+use super::{Daemon, SNAPSHOT_INTERVAL, webapi};
+use crate::{
+    fileserver::{self, Share},
+    guide, httpserve,
+    store::{DEFAULT_WEBUI_PORT, JobStatus, JobType, Settings},
+    webcert,
+    webui::{self, Auth, Broadcaster, Player},
+};
+
+/// What a request gets to finish once the interface is switched off. It
+/// may well be the one that asked for that. The live feeds never finish.
+const GRACE: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+pub(super) struct Web {
+    server: tokio::sync::Mutex<Option<WebServer>>,
+    share: Mutex<Option<Share>>,
+}
+
+struct WebServer {
+    key: Key,
+    server: httpserve::Server,
+}
+
+/// All that a server is started with. A settings change that leaves this
+/// alone leaves the server alone.
+#[derive(Clone, PartialEq)]
+struct Key {
+    port: u16,
+    network: bool,
+    https: bool,
+    username: String,
+    password: String,
+}
+
+impl Key {
+    fn of(s: &Settings) -> Result<Self> {
+        let port = if s.webui_port == 0 { DEFAULT_WEBUI_PORT } else { s.webui_port };
+        let port = port.try_into().context("web interface port must be between 1 and 65535")?;
+        let (username, password) = if s.webui_network { (&s.webui_username, &s.webui_password) } else { (&String::new(), &String::new()) };
+        // Loopback needs no encryption, and browsers trust it as it is.
+        let https = s.webui_network && s.webui_https;
+        Ok(Self { port, network: s.webui_network, https, username: username.clone(), password: password.clone() })
+    }
+}
+
+/// Refuses what wouldn't start, or would be unsafe to. The page can
+/// download to any folder and delete files.
+pub(super) fn validate(s: &Settings) -> Result<()> {
+    Key::of(s)?;
+    if s.webui_network && (s.webui_username.is_empty() || s.webui_password.is_empty()) {
+        bail!(
+            "opening the web interface to other devices needs a username and a password — anyone who could reach it could otherwise start and delete downloads"
+        );
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub(super) struct ShareState {
+    root: String,
+    urls: Vec<String>,
+    allow_write: bool,
+    username: String,
+    tls: bool,
+}
+
+/// A job as the page shows it, and no more: its headers and cookies can
+/// hold logins.
+#[derive(Serialize)]
+struct WebJob {
+    id: String,
+    #[serde(rename = "type")]
+    kind: JobType,
+    status: JobStatus,
+    source: String,
+    output: String,
+    done: i64,
+    total: i64,
+    speed: f64,
+    eta: i64,
+    #[serde(skip_serializing_if = "zero")]
+    upload: f64,
+    #[serde(skip_serializing_if = "zero")]
+    ratio: f64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    error: String,
+    created: i64,
+    /// "torbox" for a torrent fetched through it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    via: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    phase: String,
+}
+
+fn zero(n: &f64) -> bool {
+    *n == 0.0
+}
+
+impl Daemon {
+    /// Makes the running interface match `s`. If that fails, it's left
+    /// running as it was.
+    pub(super) async fn sync_web(self: &Arc<Self>, s: &Settings) -> Result<()> {
+        let mut web = self.web.server.lock().await;
+        if !s.webui {
+            if let Some(old) = web.take() {
+                old.server.close(GRACE).await;
+            }
+            return Ok(());
+        }
+        let key = Key::of(s)?;
+        let started = match web.take() {
+            Some(old) if old.key == key => {
+                *web = Some(old);
+                return Ok(());
+            }
+            // The old one is in the way of the new.
+            Some(old) if old.key.port == key.port => {
+                old.server.close(GRACE).await;
+                let new = self.start_web(key).await;
+                if new.is_err() {
+                    *web = self.start_web(old.key).await.ok();
+                }
+                new
+            }
+            Some(old) => match self.start_web(key).await {
+                Ok(new) => {
+                    old.server.close(GRACE).await;
+                    Ok(new)
+                }
+                Err(e) => {
+                    *web = Some(old);
+                    Err(e)
+                }
+            },
+            None => self.start_web(key).await,
+        };
+        *web = Some(started.context("starting the web interface")?);
+        Ok(())
+    }
+
+    async fn start_web(self: &Arc<Self>, key: Key) -> Result<WebServer> {
+        let (host, auth) = if key.network {
+            ("0.0.0.0", Auth::Password { username: key.username.clone(), password: key.password.clone() })
+        } else {
+            ("127.0.0.1", Auth::Token(webui::token(&self.data_dir)?))
+        };
+        // This port or none: people bookmark the address, so moving to
+        // the next free one would be worse than saying it's taken.
+        let addr = format!("{host}:{}", key.port);
+        let listener = TcpListener::bind(&addr).await.with_context(|| format!("listening on {addr}"))?;
+
+        let this = Arc::downgrade(self);
+        let events = Broadcaster::new(SNAPSHOT_INTERVAL, move || this.upgrade().map(|d| d.web_payload()).unwrap_or_default().into());
+        let this = self.clone();
+        let player = Player::new(move |req| {
+            let d = this.clone();
+            async move { d.resolve_media(req).await }
+        });
+        let mut app: Router = webapi::routes(self.clone(), events, key.network).merge(player.routes()).route("/guide", get(guide_page));
+
+        let mut open = webui::PUBLIC_PATHS.to_vec();
+        open.push(webui::LINK_PREFIX);
+        let mut tls = None;
+        if key.https {
+            let id = webcert::load(&self.data_dir).context("making its certificate")?;
+            tls = Some(id.tls);
+            // Public by nature, and a phone fetches it before it trusts
+            // the page enough to log in.
+            let headers =
+                [(header::CONTENT_TYPE, "application/x-x509-ca-cert"), (header::CONTENT_DISPOSITION, "attachment; filename=\"godl.crt\"")];
+            app = app.route(webui::CERT_PATH, get(async move || (headers, id.pem)));
+            open.push(webui::CERT_PATH);
+        }
+        let app = webui::guard(auth, open, app.fallback(webui::static_files));
+        crate::log!("web interface listening on {addr} ({})", if key.https { "https" } else { "http" });
+        Ok(WebServer { key, server: httpserve::Server::start(listener, tls, app) })
+    }
+
+    pub(super) async fn close_web(&self) {
+        self.web.server.lock().await.take();
+        self.stop_share();
+    }
+
+    /// One frame of the page's live feed.
+    pub(super) fn web_payload(&self) -> Vec<u8> {
+        let job = |v: super::JobView| WebJob {
+            id: v.job.id,
+            kind: v.job.kind,
+            status: v.job.status,
+            source: v.job.source,
+            output: v.job.output,
+            done: v.job.bytes_done,
+            total: v.job.bytes_total,
+            speed: v.speed_bps,
+            eta: v.eta_seconds,
+            upload: v.upload_bps,
+            ratio: v.ratio,
+            error: v.job.error_msg,
+            created: v.job.created_at.timestamp(),
+            via: v.job.options.via,
+            phase: v.phase,
+        };
+        let jobs: Vec<_> = self.snapshot().into_iter().map(job).collect();
+        serde_json::json!({ "jobs": jobs, "share": self.share_state() }).to_string().into()
+    }
+
+    pub(super) fn share_state(&self) -> Option<ShareState> {
+        self.web.share.lock().unwrap().as_ref().map(|s| ShareState {
+            root: s.root.display().to_string(),
+            urls: s.urls(),
+            allow_write: s.allow_write,
+            username: s.username.clone(),
+            tls: s.tls,
+        })
+    }
+
+    /// Shares a folder from here rather than from the page's request, so
+    /// that it carries on once the page is closed.
+    pub(super) async fn start_share(&self, cfg: fileserver::Config) -> Result<()> {
+        let free = |s: &Option<Share>| match s {
+            Some(s) => bail!("already sharing {} — stop that first", s.root.display()),
+            None => Ok(()),
+        };
+        free(&self.web.share.lock().unwrap())?;
+        let new = fileserver::start(cfg).await?;
+        let mut share = self.web.share.lock().unwrap();
+        free(&share)?;
+        *share = Some(new);
+        Ok(())
+    }
+
+    pub(super) fn stop_share(&self) {
+        self.web.share.lock().unwrap().take();
+    }
+}
+
+async fn guide_page() -> impl IntoResponse {
+    // One file with its style and script inside, which the page's own
+    // policy would block.
+    let policy = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'";
+    ([(header::CONTENT_SECURITY_POLICY, policy)], Html(guide::HTML))
+}

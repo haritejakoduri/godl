@@ -111,6 +111,7 @@ impl Serve {
             port,
             self_signed: f.on(SELF_SIGNED),
             insecure_no_auth: f.on(NO_AUTH),
+            tls_files: None,
         })
     }
 

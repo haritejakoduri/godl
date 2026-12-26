@@ -1,6 +1,6 @@
 [package]
 name = "godl"
-version = "0.9.7"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.89"
 description = "A terminal download manager for HTTP(S), BitTorrent, yt-dlp sites and WebDAV"

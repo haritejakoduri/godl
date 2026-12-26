@@ -289,8 +289,8 @@ impl AddForm {
     }
 
     fn headers(&self) -> Result<(JobOptions, HeaderSet)> {
-        let mut o = JobOptions::default();
-        o.headers = self.headers.iter().map(|h| h.trim()).filter(|h| !h.is_empty()).map(String::from).collect();
+        let headers = self.headers.iter().map(|h| h.trim()).filter(|h| !h.is_empty()).map(String::from).collect();
+        let mut o = JobOptions { headers, ..Default::default() };
         if !self.cookie.trim().is_empty() {
             o.headers.push(format!("Cookie: {}", self.cookie.trim()));
         }
@@ -638,6 +638,7 @@ async fn share(State(w): This, Input(s): Input<ShareForm>) -> Reply {
             host: Some(s.host.trim()).filter(|h| !h.is_empty()).unwrap_or("0.0.0.0").into(),
             port: if s.port == 0 { 8080 } else { s.port.try_into().context("port must be between 0 and 65535")? },
             self_signed: s.self_signed,
+            tls_files: None,
             insecure_no_auth: s.insecure_no_auth,
         };
         w.d.start_share(cfg).await

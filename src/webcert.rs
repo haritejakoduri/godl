@@ -12,7 +12,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, SanType};
 use rustls::{
     ServerConfig,
@@ -73,14 +73,24 @@ pub fn throwaway(host: &str) -> Result<Identity> {
     identity(pem, &key)
 }
 
+/// Someone's own certificate, with any that vouch for it after it.
+pub fn from_files(cert: &Path, key: &Path) -> Result<Identity> {
+    let read = |p: &Path| fs::read_to_string(p).with_context(|| format!("reading {}", p.display()));
+    let pem = read(cert)?;
+    if !pem.contains("-----BEGIN CERTIFICATE-----") {
+        bail!("{} holds no PEM certificate", cert.display());
+    }
+    identity(pem, &read(key)?).with_context(|| format!("using {} with {}", cert.display(), key.display()))
+}
+
 fn identity(pem: String, key: &str) -> Result<Identity> {
-    let cert = CertificateDer::from_pem_slice(pem.as_bytes())?;
+    let chain = CertificateDer::pem_slice_iter(pem.as_bytes()).collect::<Result<_, _>>()?;
     let key = PrivateKeyDer::from_pem_slice(key.as_bytes())?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut tls = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
-        .with_single_cert(vec![cert], key)?;
+        .with_single_cert(chain, key)?;
     tls.alpn_protocols = vec![b"http/1.1".into()];
     Ok(Identity { tls: Arc::new(tls), pem })
 }

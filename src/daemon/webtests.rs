@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{webapi::AddForm, tests::*, *};
+use super::{tests::*, webapi::AddForm, *};
 
 fn free_port() -> i64 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().into()
@@ -68,7 +68,8 @@ async fn the_web_interface_follows_the_settings() {
     assert!(cert.text().await.unwrap().contains("BEGIN CERTIFICATE"));
 
     apply(&|s| s.webui = false).await.unwrap();
-    assert!(c.get(&url).send().await.is_err());
+    // Not on a connection from before, which may still be closing.
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port as u16)).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -215,7 +216,8 @@ async fn the_new_download_form() {
     assert_eq!((r.len(), r[0].cmd, r[0].source.as_str(), r[0].limit_rate), (2, Cmd::AddSocial, "https://a/watch", 2 << 20));
     assert!(!r[0].format.is_empty() && r[0].output == out() && rig.out("new").is_dir());
 
-    let limits = AddForm { torrent_files: "1,3-4".into(), seed_ratio: 1.5, seed_time: "1h30m".into(), via: "p2p".into(), ..Default::default() };
+    let limits =
+        AddForm { torrent_files: "1,3-4".into(), seed_ratio: 1.5, seed_time: "1h30m".into(), via: "p2p".into(), ..Default::default() };
     let t = AddForm { kind: "torrent".into(), links: vec![MAGNET.into()], output: out(), ..limits };
     let o = t.requests().await.unwrap().remove(0).options;
     assert_eq!((o.torrent_files.as_str(), o.seed_ratio, o.seed_time_sec, o.via.as_str()), ("1,3-4", 1.5, 5400, "p2p"));

@@ -29,8 +29,7 @@ use tokio::{
 };
 
 use super::{
-    Failure, Input as Json, OrStatus, Reply, json,
-    link,
+    Failure, Input as Json, OrStatus, Reply, json, link,
     media::{self, Info, Input, Source},
     relay::Relay,
 };
@@ -377,7 +376,10 @@ async fn shared(
     let find = || {
         let mut open = p.open.lock().unwrap();
         let (made, id) = open.links.get(&token)?;
-        let id = Some(id.clone()).filter(|_| made.elapsed() < LINK_TTL)?;
+        if made.elapsed() >= LINK_TTL {
+            return None;
+        }
+        let id = id.clone();
         open.session(&id)
     };
     let Some(s) = find() else {

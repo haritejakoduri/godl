@@ -84,9 +84,8 @@ async fn check(State(gate): State<Arc<Gate>>, req: Request, next: Next) -> Respo
         None => next.run(req).await,
     };
     let h = resp.headers_mut();
-    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(
-        "default-src 'self'; media-src 'self' blob:; img-src 'self' data:; frame-ancestors 'none'",
-    ));
+    h.entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static("default-src 'self'; media-src 'self' blob:; img-src 'self' data:; frame-ancestors 'none'"));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     // The first URL carries the token.
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
@@ -106,7 +105,9 @@ impl Gate {
         // Browsers put an Origin on everything another site makes them
         // send. Without one it isn't a browser, and still has to log in.
         let reading = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-        if !reading && headers.get(header::ORIGIN).is_some_and(|o| o.to_str().ok().and_then(|o| o.split_once("://")).is_none_or(|(_, o)| o != host)) {
+        if !reading
+            && headers.get(header::ORIGIN).is_some_and(|o| o.to_str().ok().and_then(|o| o.split_once("://")).is_none_or(|(_, o)| o != host))
+        {
             return Some(text(StatusCode::FORBIDDEN, "godl: cross-site request refused"));
         }
         let path = req.uri().path();

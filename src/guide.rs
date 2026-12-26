@@ -1,8 +1,10 @@
 //! The end-user guide: one self-contained page inside the binary.
 
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use anyhow::{Context, Result};
+
+use crate::process;
 
 pub const HTML: &str = include_str!("guide.html");
 
@@ -17,11 +19,5 @@ pub fn open_in_browser(target: &str) -> Result<()> {
     } else {
         cmd = Command::new("xdg-open");
     }
-    // The opener hands off to the browser; what it prints is noise.
-    cmd.arg(target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = cmd.spawn().context("opening a browser")?;
-    // Some openers stay as long as the browser does. Something still has
-    // to collect them, or each one lingers as a zombie.
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    process::spawn_detached(cmd.arg(target)).context("opening a browser")
 }

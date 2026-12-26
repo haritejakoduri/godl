@@ -306,8 +306,13 @@ pub fn stream_args(src: &Source, info: &Info, audio: usize, seek: f64) -> Vec<St
             a.add(["aac", "-b:a", "160k", "-ac", "2"]);
         }
     }
-    a.add(["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"])
-        .add(["-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]);
+    a.add(["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]).add([
+        "-movflags",
+        "frag_keyframe+empty_moov+default_base_moof",
+        "-f",
+        "mp4",
+        "pipe:1",
+    ]);
     a.0
 }
 

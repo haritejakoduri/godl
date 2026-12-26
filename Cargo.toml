@@ -61,7 +61,7 @@ tokio-util = { version = "0.7", features = ["compat", "io", "rt"] }
 unicode-width = "0.2"
 url = "2"
 x509-parser = "0.18"
-zip = { version = "6", default-features = false, features = ["deflate"] }
+zip = { version = "8", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -59,7 +59,8 @@ pub struct Share {
     pub tls: bool,
     pub allow_write: bool,
     pub username: String,
-    _server: httpserve::Server,
+    /// Unset only in tests of what's said about a share.
+    pub(crate) _server: Option<httpserve::Server>,
 }
 
 impl Share {
@@ -94,10 +95,10 @@ pub async fn start(cfg: Config) -> Result<Share> {
             cfg.host
         );
     }
-    let tls = if cfg.self_signed {
-        Some(webcert::throwaway(&cfg.host).context("generating self-signed certificate")?.tls)
-    } else {
-        None
+    let tls = match &cfg.tls_files {
+        Some((cert, key)) => Some(webcert::from_files(cert, key)?.tls),
+        None if cfg.self_signed => Some(webcert::throwaway(&cfg.host).context("generating self-signed certificate")?.tls),
+        None => None,
     };
     let listener = listen(&cfg.host, cfg.port).await?;
     let port = listener.local_addr()?.port();
@@ -117,10 +118,10 @@ pub async fn start(cfg: Config) -> Result<Share> {
         root,
         host: cfg.host,
         port,
-        tls: cfg.self_signed,
+        tls: tls.is_some(),
         allow_write: cfg.allow_write,
         username: cfg.username,
-        _server: httpserve::Server::start(listener, tls, app),
+        _server: Some(httpserve::Server::start(listener, tls, app)),
     })
 }
 
@@ -236,7 +237,10 @@ fn resolve(root: &Path, rel: &str) -> Option<PathBuf> {
 fn special(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end().to_uppercase();
     let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && !n.starts_with('0'));
-    name.contains(':') || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT")
+    name.contains(':')
+        || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || numbered("COM")
+        || numbered("LPT")
 }
 
 fn escape(s: &str) -> String {
@@ -414,6 +418,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 0,
             self_signed: false,
+            tls_files: None,
             insecure_no_auth: false,
         }
     }
@@ -599,5 +604,18 @@ mod tests {
         let c = crate::httpx::transfer_client(true).unwrap();
         assert_eq!(c.get(&share.urls()[0]).send().await.unwrap().status(), 200);
         assert!(http().get(&share.urls()[0]).send().await.is_err(), "nothing vouches for it");
+
+        // One's own certificate, trusted by the client.
+        let certs = tempfile::tempdir().unwrap();
+        let own = rcgen::generate_simple_self_signed(["127.0.0.1".into()]).unwrap();
+        let (pem, cert, key) = (own.cert.pem(), certs.path().join("c.pem"), certs.path().join("k.pem"));
+        fs::write(&cert, &pem).unwrap();
+        fs::write(&key, own.signing_key.serialize_pem()).unwrap();
+        let share = start(Config { tls_files: Some((cert.clone(), key.clone())), ..cfg(d.path()) }).await.unwrap();
+        let c = reqwest::Client::builder().add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap()).build().unwrap();
+        assert_eq!(c.get(&share.urls()[0]).send().await.unwrap().status(), 200);
+        for (cert, key) in [(key.clone(), key), (cert.clone(), cert.clone()), (cert, "/nope".into())] {
+            assert!(start(Config { tls_files: Some((cert, key)), ..cfg(d.path()) }).await.is_err());
+        }
     }
 }

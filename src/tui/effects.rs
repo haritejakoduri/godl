@@ -24,15 +24,29 @@ pub enum Effect {
     /// Wait for the next animation frame.
     Tick,
     /// One command against several jobs.
-    Jobs { cmd: Cmd, ids: Vec<String>, purge: bool },
+    Jobs {
+        cmd: Cmd,
+        ids: Vec<String>,
+        purge: bool,
+    },
     /// Start a download; `output` is still as typed.
     Add(Request),
     Play(Box<JobView>),
     /// Stream a yt-dlp link without downloading it.
-    PlayLink { link: String, format: String },
-    PlayRemote { conn: Connection, path: String },
+    PlayLink {
+        link: String,
+        format: String,
+    },
+    PlayRemote {
+        conn: Connection,
+        path: String,
+    },
     /// Download from a WebDAV connection.
-    Fetch { conn: String, output: String, paths: Vec<String> },
+    Fetch {
+        conn: String,
+        output: String,
+        paths: Vec<String>,
+    },
     /// What an overlay asked for, under its number.
     Ask(u64, Ask),
 }
@@ -48,7 +62,10 @@ pub enum Ask {
     /// The same, after a moment.
     RefreshJobFiles(String),
     TorrentChoice(String),
-    SelectFiles { job: String, spec: String },
+    SelectFiles {
+        job: String,
+        spec: String,
+    },
     List(Client, String),
     Serve(fileserver::Config),
 }
@@ -106,11 +123,8 @@ impl Effect {
                 let (mut started, mut err) = (0, client::ensure_running().await.err());
                 if err.is_none() {
                     for p in paths {
-                        let req = Request {
-                            source: webdav::join_source(&conn, &p),
-                            output: output.clone(),
-                            ..Request::new(Cmd::AddWebDav)
-                        };
+                        let req =
+                            Request { source: webdav::join_source(&conn, &p), output: output.clone(), ..Request::new(Cmd::AddWebDav) };
                         match client::call(req).await {
                             Ok(_) => started += 1,
                             Err(e) => err = err.or(Some(e)),
@@ -147,9 +161,7 @@ impl Ask {
                 tokio::time::sleep(DETAILS_REFRESH).await;
                 Answer::JobFiles(job_files(&id).await)
             }
-            Self::TorrentChoice(id) => {
-                Answer::TorrentChoice(client::call(Request::job(Cmd::TorrentChoice, &id)).await.map(|r| r.files))
-            }
+            Self::TorrentChoice(id) => Answer::TorrentChoice(client::call(Request::job(Cmd::TorrentChoice, &id)).await.map(|r| r.files)),
             Self::SelectFiles { job, spec } => {
                 let mut req = Request::job(Cmd::SelectFiles, &job);
                 req.options.torrent_files = spec;
@@ -217,8 +229,7 @@ pub async fn target(j: &JobView) -> Result<(String, Option<mpv::Auth>)> {
     match job.kind {
         JobType::Url | JobType::Social => Ok((job.source.clone(), None)),
         JobType::WebDav => {
-            let (conn, path) = webdav::split_source(&job.source)
-                .with_context(|| format!("invalid webdav job source {:?}", job.source))?;
+            let (conn, path) = webdav::split_source(&job.source).with_context(|| format!("invalid webdav job source {:?}", job.source))?;
             let (url, auth) = remote(&Book::open()?.get(conn)?, &path)?;
             Ok((url, Some(auth)))
         }

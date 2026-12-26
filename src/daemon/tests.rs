@@ -470,8 +470,7 @@ async fn torrent_job_from_add_to_purge() {
     assert_eq!((listed.name.as_str(), listed.files.len()), ("Show", 3));
 
     let r = rig.ask(Request { source: seed.torrent.clone(), ..Request::new(Cmd::AddTorrent) }).await;
-    let bad = r.job.unwrap().job.id;
-    rig.ask(Request::job(Cmd::Remove, &bad)).await;
+    assert_eq!(r.error, "output is required");
     let nothing = rig.add(Cmd::AddTorrent, &seed.torrent, &rig.out(""), |r| r.options.torrent_files = "*.zip".into()).await;
     let j = rig.ended(&nothing).await;
     assert_eq!(j.error_msg, "--files \"*.zip\" matched none of the torrent's 3 file(s) — see \"godl torrent --list-files\"");

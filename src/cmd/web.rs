@@ -77,7 +77,9 @@ impl Web {
             );
         }
         if s.webui_network && s.webui_username.is_empty() {
-            bail!("--network needs --username (and a password): anyone who could reach the page could otherwise start and delete downloads");
+            bail!(
+                "--network needs --username (and a password): anyone who could reach the page could otherwise start and delete downloads"
+            );
         }
         if s.webui_network && s.webui_password.is_empty() {
             s.webui_password = ask()?;
@@ -138,7 +140,8 @@ impl Web {
 pub fn network_banner(s: &Settings, port: i64, ips: &[String]) -> (String, String) {
     let scheme = if s.webui_https { "https" } else { "http" };
     let local = format!("{scheme}://127.0.0.1:{port}/");
-    let mut out = format!("godl's web interface is on, for this machine and your network (sign in as {:?}):\n  {local}\n", s.webui_username);
+    let mut out =
+        format!("godl's web interface is on, for this machine and your network (sign in as {:?}):\n  {local}\n", s.webui_username);
     for ip in ips {
         out += &format!("  {scheme}://{ip}:{port}/\n");
     }

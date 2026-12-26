@@ -2,7 +2,10 @@
 //! loopback HTTP server reading straight from the torrent, which fetches
 //! the pieces ahead of the player first.
 
-use std::{net::SocketAddr, sync::{Arc, Weak}};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, Weak},
+};
 
 use anyhow::{Context, Result, bail};
 use axum::{

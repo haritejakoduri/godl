@@ -71,11 +71,7 @@ impl Limiter {
     pub fn shared(bytes_per_sec: i64) -> Arc<Self> {
         let rate = (bytes_per_sec > 0).then_some(bytes_per_sec as f64);
         Arc::new(Self {
-            state: Mutex::new(State {
-                rate,
-                tokens: burst(rate.unwrap_or(0.0)),
-                last: Instant::now(),
-            }),
+            state: Mutex::new(State { rate, tokens: burst(rate.unwrap_or(0.0)), last: Instant::now() }),
             turn: tokio::sync::Mutex::new(()),
             changed: Notify::new(),
         })
@@ -158,13 +154,7 @@ mod tests {
 
     #[test]
     fn parses_rates() {
-        for (s, want) in [
-            ("500", 500),
-            ("500K", 500 * 1024),
-            ("2m", 2 << 20),
-            ("1.5G", 3 << 29),
-            (" 1M ", 1 << 20),
-        ] {
+        for (s, want) in [("500", 500), ("500K", 500 * 1024), ("2m", 2 << 20), ("1.5G", 3 << 29), (" 1M ", 1 << 20)] {
             assert_eq!(parse_rate(s).unwrap(), want, "{s}");
         }
         for s in ["", "  ", "abc", "-5", "0", "K", "1T", "nan", "inf"] {

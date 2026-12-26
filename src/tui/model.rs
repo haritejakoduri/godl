@@ -34,12 +34,22 @@ pub enum Msg {
     Lost(String),
     /// Time for the next animation frame.
     Tick,
-    JobsDone { total: usize, failed: Vec<Error> },
+    JobsDone {
+        total: usize,
+        failed: Vec<Error>,
+    },
     Added(Result<()>),
     /// The player was started. It's never waited for, so naming what it
     /// was given is all that tells success from nothing happening.
-    Played { target: String, done: Result<()> },
-    Fetching { started: usize, output: String, err: Option<Error> },
+    Played {
+        target: String,
+        done: Result<()>,
+    },
+    Fetching {
+        started: usize,
+        output: String,
+        err: Option<Error>,
+    },
     Answer(u64, Answer),
 }
 
@@ -209,11 +219,8 @@ impl Model {
     fn arrange(&mut self) {
         let on = self.current().map(|j| j.job.id.clone());
         self.jobs = sort::jobs(&self.snapshot, self.sort, self.reversed);
-        self.cursor = self
-            .jobs
-            .iter()
-            .position(|j| Some(&j.job.id) == on.as_ref())
-            .unwrap_or(self.cursor.min(self.jobs.len().saturating_sub(1)));
+        self.cursor =
+            self.jobs.iter().position(|j| Some(&j.job.id) == on.as_ref()).unwrap_or(self.cursor.min(self.jobs.len().saturating_sub(1)));
     }
 
     pub fn current(&self) -> Option<&JobView> {

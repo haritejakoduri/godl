@@ -45,9 +45,9 @@ pub mod version;
 pub mod webcert;
 pub mod webdav;
 pub mod webui;
-pub mod ytdlp;
 #[cfg(windows)]
 pub mod windows;
+pub mod ytdlp;
 
 #[cfg(test)]
 mod testutil;

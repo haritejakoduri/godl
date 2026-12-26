@@ -16,10 +16,15 @@ pub async fn send(title: &str, body: &str) {
         // argv items rather than script text, so nothing needs quoting.
         cmd = Command::new("osascript");
         cmd.args([
-            "-e", "on run argv",
-            "-e", "display notification (item 1 of argv) with title (item 2 of argv)",
-            "-e", "end run",
-            "--", body, title,
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 1 of argv) with title (item 2 of argv)",
+            "-e",
+            "end run",
+            "--",
+            body,
+            title,
         ]);
     } else {
         return;

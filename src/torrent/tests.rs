@@ -61,7 +61,10 @@ async fn select_stream_and_resume() {
     let magnet = format!("magnet:?xt=urn:btih:{}", info_hash_of(&s.torrent).unwrap());
     let meta = e.list(&magnet, Duration::from_secs(20)).await.unwrap();
     assert_eq!(meta.name, "Show");
-    assert_eq!(meta.list(&Selection::default()).iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), s.content.iter().map(|c| c.0).collect::<Vec<_>>());
+    assert_eq!(
+        meta.list(&Selection::default()).iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+        s.content.iter().map(|c| c.0).collect::<Vec<_>>()
+    );
 
     let none = e.add("j", meta.clone(), &out, &Selection::parse("*.iso").unwrap(), 0).await.unwrap_err();
     assert!(none.to_string().contains("matched none of the torrent's 3 file(s)"), "{none}");

@@ -80,9 +80,8 @@ async fn update(api: &str, downloads: &str, os: &str, arch: &str, install: Insta
     };
     let Some(asset) = asset else { return Ok((Outcome::Unsupported, ver)) };
     emit(&format!("fetching godl {ver} release checksum..."));
-    let want = ghrelease::asset_digest(api, &asset)
-        .await
-        .context("looking up godl's published checksum (refusing to update unverified)")?;
+    let want =
+        ghrelease::asset_digest(api, &asset).await.context("looking up godl's published checksum (refusing to update unverified)")?;
     let url = format!("{downloads}/{tag}/{asset}");
     let label = format!("  {asset}");
     let run = async {

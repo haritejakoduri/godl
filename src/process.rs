@@ -56,7 +56,8 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let pid_file = t.path().join("pid");
         spawn_detached(Command::new("sh").arg("-c").arg(format!("echo $$ > {}.new; mv {0}.new {0}", pid_file.display()))).unwrap();
-        let wait = |what: &dyn Fn() -> bool| (0..200).any(|_| what() || (std::thread::sleep(std::time::Duration::from_millis(25)), false).1);
+        let wait =
+            |what: &dyn Fn() -> bool| (0..200).any(|_| what() || (std::thread::sleep(std::time::Duration::from_millis(25)), false).1);
         assert!(wait(&|| pid_file.exists()));
         let pid = std::fs::read_to_string(&pid_file).unwrap();
         assert!(wait(&|| !std::path::Path::new("/proc").join(pid.trim()).exists()), "still in the process table");

@@ -127,7 +127,10 @@ async fn resumes_from_a_sidecar() {
     partial[..500].copy_from_slice(&body[..500]);
     partial[500..600].copy_from_slice(&body[500..600]);
     fs::write(&o.output, partial).unwrap();
-    let sc = format!(r#"{{"URL":"{}","Total":1000,"Chunks":[{{"Start":0,"End":500,"Done":500}},{{"Start":500,"End":1000,"Done":100}}]}}"#, o.url);
+    let sc = format!(
+        r#"{{"URL":"{}","Total":1000,"Chunks":[{{"Start":0,"End":500,"Done":500}},{{"Start":500,"End":1000,"Done":100}}]}}"#,
+        o.url
+    );
     fs::write(sidecar_path(&o.output), sc).unwrap();
     go(&o).await.result.unwrap();
     assert!(fs::read(&o.output).unwrap() == body);

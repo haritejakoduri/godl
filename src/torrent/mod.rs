@@ -20,17 +20,16 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, ByteBufOwned, CloneToOwned, DhtSessionConfig, ListenerMode, ListenerOptions,
-    Magnet, ManagedTorrent, Session, SessionOptions, TorrentStatsState, ValidatedTorrentMetaV1Info, limits::LimitsConfig,
-    torrent_from_bytes,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ByteBufOwned, CloneToOwned, DhtSessionConfig, ListenerMode, ListenerOptions, Magnet,
+    ManagedTorrent, Session, SessionOptions, TorrentStatsState, ValidatedTorrentMetaV1Info, limits::LimitsConfig, torrent_from_bytes,
 };
 use tokio::{
     io::{AsyncRead, AsyncSeek},
     sync::OnceCell,
 };
 
-pub use self::selection::Selection;
 use self::files::{Files, Slot};
+pub use self::selection::Selection;
 use crate::{format, paths, version::VERSION};
 
 /// Tried first for incoming peers; any free port does if it's taken.
@@ -182,7 +181,7 @@ impl Engine {
             let public = self.isolated.is_none();
             let ip: std::net::IpAddr = if public { [0u16; 8].into() } else { [127, 0, 0, 1].into() };
             SessionOptions {
-                dht: public.then(|| DhtSessionConfig { bootstrap_addrs: None, port: None, persistence: None }),
+                dht: public.then_some(DhtSessionConfig { bootstrap_addrs: None, port: None, persistence: None }),
                 disable_trackers: !public,
                 disable_local_service_discovery: true,
                 listen: Some(ListenerOptions {
@@ -253,8 +252,7 @@ impl Engine {
         if !selected.contains(&true) {
             bail!("matched none of the torrent's {} file(s) — see \"godl torrent --list-files\"", selected.len());
         }
-        let files =
-            Files(Arc::new(meta.files.iter().map(|f| Slot::new(output.join(&f.rel), f.len as u64, f.padding)).collect()));
+        let files = Files(Arc::new(meta.files.iter().map(|f| Slot::new(output.join(&f.rel), f.len as u64, f.padding)).collect()));
         let mut peers = meta.peers.clone();
         peers.extend(self.isolated.iter().flatten());
         let opts = AddTorrentOptions {
@@ -383,7 +381,6 @@ impl Engine {
 fn indices(selected: &[bool]) -> Vec<usize> {
     selected.iter().enumerate().filter_map(|(i, s)| s.then_some(i)).collect()
 }
-
 
 #[cfg(test)]
 pub(crate) mod tests;

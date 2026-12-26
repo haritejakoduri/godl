@@ -200,7 +200,8 @@ impl Client {
     pub async fn link(&self, torrent_id: i64, file_id: i64) -> Result<String> {
         let q = [("token", self.key.clone()), ("torrent_id", torrent_id.to_string()), ("file_id", file_id.to_string())];
         let link: Option<String> = self.call(self.request(Method::GET, "/torrents/requestdl").query(&q)).await?;
-        link.filter(|l| l.starts_with("https://") || l.starts_with("http://")).ok_or_else(|| anyhow!("TorBox: no download link for that file"))
+        link.filter(|l| l.starts_with("https://") || l.starts_with("http://"))
+            .ok_or_else(|| anyhow!("TorBox: no download link for that file"))
     }
 
     /// Removes a torrent and its files from the account.

@@ -214,7 +214,8 @@ mod tests {
     async fn resolves_through_yt_dlp() {
         let t = tempfile::tempdir().unwrap();
         let exe = t.path().join("yt-dlp");
-        let script = "#!/bin/sh\nif [ \"$4\" = bad ]; then echo WARNING: w >&2; echo ERROR: gone >&2; exit 1; fi\necho \"$1$3\"; echo \"$4\"\n";
+        let script =
+            "#!/bin/sh\nif [ \"$4\" = bad ]; then echo WARNING: w >&2; echo ERROR: gone >&2; exit 1; fi\necho \"$1$3\"; echo \"$4\"\n";
         crate::ghrelease::write_executable(&exe, script.as_bytes()).unwrap();
         assert_eq!(resolve(&exe, "link", "fmt", &[]).await.unwrap(), ["-gfmt", "link"]);
         assert_eq!(resolve(&exe, "bad", "fmt", &[]).await.unwrap_err().to_string(), "ERROR: gone");

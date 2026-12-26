@@ -173,12 +173,12 @@ impl Daemon {
         let fetch = |f: &'_ Arc<Part>| {
             let f = f.clone();
             async move {
-            let mut progress = |done| self.part_progress(j, rt, parts, &f, done);
-            client
-                .download(&f.remote, &f.local, limits.refs(), &mut progress)
-                .await
-                .with_context(|| format!("downloading {}", f.remote))?;
-            self.store.append_resolved_path(&j.id, &paths::to_string(&f.local))
+                let mut progress = |done| self.part_progress(j, rt, parts, &f, done);
+                client
+                    .download(&f.remote, &f.local, limits.refs(), &mut progress)
+                    .await
+                    .with_context(|| format!("downloading {}", f.remote))?;
+                self.store.append_resolved_path(&j.id, &paths::to_string(&f.local))
             }
         };
         self.fetch_parts(j, rt, parts, WEBDAV_FILES_AT_ONCE, have, fetch).await

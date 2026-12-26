@@ -34,7 +34,15 @@ pub fn rgb(r: u8, g: u8, b: u8) -> Color {
         return Color::Rgb(r, g, b);
     }
     // The cube's steps are 0, 95, 135, 175, 215 and 255.
-    let step = |v: u8| if v < 48 { 0 } else if v < 115 { 1 } else { (v - 35) / 40 };
+    let step = |v: u8| {
+        if v < 48 {
+            0
+        } else if v < 115 {
+            1
+        } else {
+            (v - 35) / 40
+        }
+    };
     Color::Indexed(16 + 36 * step(r) + 6 * step(g) + step(b))
 }
 

@@ -59,9 +59,7 @@ fn rank(s: JobStatus) -> u8 {
 fn job_name(j: &JobView) -> String {
     let j = &j.job;
     let name = match (j.kind, j.resolved_paths.first()) {
-        (JobType::WebDav, _) if let Some((_, remote)) = webdav::split_source(&j.source) => {
-            paths::base_name(remote.trim_end_matches('/'))
-        }
+        (JobType::WebDav, _) if let Some((_, remote)) = webdav::split_source(&j.source) => paths::base_name(remote.trim_end_matches('/')),
         (JobType::Url, _) if !j.output.is_empty() => paths::base_name(&j.output),
         (_, Some(p)) => paths::base_name(p),
         _ => j.source.clone(),

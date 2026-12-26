@@ -155,7 +155,10 @@ fn a_download_from_start_to_removal() {
     let id = job_id(&started);
     assert_eq!(started, format!("Started job {id} -> {}\nTrack it with \"godl status\" or \"godl list\".\n", out.display()));
     let list = rig.wait("completed");
-    assert_eq!(list.lines().next().unwrap().split_whitespace().collect::<Vec<_>>(), ["ID", "TYPE", "STATUS", "PROGRESS", "SPEED", "SOURCE"]);
+    assert_eq!(
+        list.lines().next().unwrap().split_whitespace().collect::<Vec<_>>(),
+        ["ID", "TYPE", "STATUS", "PROGRESS", "SPEED", "SOURCE"]
+    );
     assert!(list.contains("100% (293.0 KiB/293.0 KiB)"), "{list}");
     assert_eq!(fs::read(&out).unwrap(), content);
 
@@ -202,7 +205,13 @@ fn several_links_from_a_file() {
     assert!(rig.path("dir/a.bin").exists() && rig.path("dir/a (2).bin").exists());
 
     // The same from a pipe.
-    let mut c = rig.cmd(&["url", "-i", "-", "-o", "piped.bin"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut c = rig
+        .cmd(&["url", "-i", "-", "-o", "piped.bin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     writeln!(c.stdin.take().unwrap(), "{url}/b.bin").unwrap();
     let r = ran(c.wait_with_output().unwrap());
     assert!(r.ok && r.out.contains(rig.path("piped.bin").to_str().unwrap()), "{}{}", r.out, r.err);

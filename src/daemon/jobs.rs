@@ -26,6 +26,10 @@ impl Daemon {
         if req.source.is_empty() {
             bail!("source is required");
         }
+        // Empty would mean whatever directory the daemon happens to be in.
+        if req.output.is_empty() {
+            bail!("output is required");
+        }
         // Each piece is a connection and a sidecar entry; a request
         // mustn't be able to ask for millions.
         if req.concurrency > MAX_PIECES {
@@ -97,9 +101,7 @@ impl Daemon {
             tokio::spawn(async move {
                 tokio::time::sleep(delay).await;
                 // Anything may have happened to it since.
-                if d.store.job(&id).is_ok_and(|j| j.status == JobStatus::Failed)
-                    && d.store.modify_job(&id, start_over).is_ok()
-                {
+                if d.store.job(&id).is_ok_and(|j| j.status == JobStatus::Failed) && d.store.modify_job(&id, start_over).is_ok() {
                     d.start_queued();
                 }
             });

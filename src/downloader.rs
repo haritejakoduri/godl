@@ -162,12 +162,7 @@ async fn probe(client: &Client, opt: &Options) -> Result<(bool, i64)> {
 }
 
 fn open_output(path: &Path) -> Result<fs::File> {
-    fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(path)
-        .with_context(|| format!("opening {}", path.display()))
+    fs::OpenOptions::new().create(true).write(true).truncate(false).open(path).with_context(|| format!("opening {}", path.display()))
 }
 
 /// Streams the whole file, or what's left of it, over one connection.
@@ -254,7 +249,6 @@ fn load_or_init_sidecar(opt: &Options, total: i64) -> Result<Sidecar> {
     Ok(Sidecar { url: opt.url.clone(), total, chunks })
 }
 
-
 /// Via a temp file and rename: a crash mid-write would otherwise leave
 /// truncated JSON and cost the whole download.
 fn write_sidecar(path: &Path, s: &Sidecar) {
@@ -331,7 +325,14 @@ async fn run_chunked(cancel: &CancellationToken, client: &Client, opt: &Options,
     Outcome { bytes_done: total, result: Ok(()) }
 }
 
-async fn fetch_chunk(client: &Client, opt: &Options, file: &Arc<fs::File>, state: &Mutex<Sidecar>, i: usize, done: &AtomicI64) -> Result<()> {
+async fn fetch_chunk(
+    client: &Client,
+    opt: &Options,
+    file: &Arc<fs::File>,
+    state: &Mutex<Sidecar>,
+    i: usize,
+    done: &AtomicI64,
+) -> Result<()> {
     let c = state.lock().unwrap().chunks[i].clone();
     let mut pos = c.start + c.done;
     if pos >= c.end {

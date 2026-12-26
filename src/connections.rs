@@ -141,8 +141,11 @@ mod tests {
     fn reads_the_go_releases_file() {
         let t = tempfile::tempdir().unwrap();
         let p = t.path().join("c.json");
-        fs::write(&p, r#"{"connections":[{"name":"n","type":"webdav","url":"https://h/","created_at":"2026-01-02T03:04:05.123456789+02:00"}]}"#)
-            .unwrap();
+        fs::write(
+            &p,
+            r#"{"connections":[{"name":"n","type":"webdav","url":"https://h/","created_at":"2026-01-02T03:04:05.123456789+02:00"}]}"#,
+        )
+        .unwrap();
         assert_eq!(Book::at(p.clone()).get("n").unwrap().url, "https://h/");
         fs::write(&p, r#"{"connections":null}"#).unwrap();
         assert!(Book::at(p).list().unwrap().is_empty());

@@ -364,10 +364,25 @@ impl Store {
         self.db().execute(
             &format!("INSERT INTO jobs ({JOB_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
             params![
-                j.id, j.kind.as_str(), j.source, j.output, j.format, j.concurrency, j.status.as_str(),
-                j.bytes_done, j.bytes_total, j.resume_offset, j.info_hash, serde_json::to_string(&j.resolved_paths)?,
-                j.error_msg, j.limit_rate, j.sha256, j.retry_count, serde_json::to_string(&j.options)?,
-                j.created_at.timestamp(), j.updated_at.timestamp()
+                j.id,
+                j.kind.as_str(),
+                j.source,
+                j.output,
+                j.format,
+                j.concurrency,
+                j.status.as_str(),
+                j.bytes_done,
+                j.bytes_total,
+                j.resume_offset,
+                j.info_hash,
+                serde_json::to_string(&j.resolved_paths)?,
+                j.error_msg,
+                j.limit_rate,
+                j.sha256,
+                j.retry_count,
+                serde_json::to_string(&j.options)?,
+                j.created_at.timestamp(),
+                j.updated_at.timestamp()
             ],
         )?;
         Ok(())
@@ -399,10 +414,7 @@ impl Store {
     }
 
     pub fn update_status(&self, id: &str, status: JobStatus, error: &str) -> Result<()> {
-        self.db().execute(
-            "UPDATE jobs SET status=?, error_msg=?, updated_at=? WHERE id=?",
-            params![status.as_str(), error, now(), id],
-        )?;
+        self.db().execute("UPDATE jobs SET status=?, error_msg=?, updated_at=? WHERE id=?", params![status.as_str(), error, now(), id])?;
         Ok(())
     }
 
@@ -481,10 +493,7 @@ impl Store {
 }
 
 fn get(db: &Connection, id: &str) -> Result<Option<Job>> {
-    Ok(db
-        .prepare_cached(&format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id=?"))?
-        .query_row([id], job_from_row)
-        .optional()?)
+    Ok(db.prepare_cached(&format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id=?"))?.query_row([id], job_from_row).optional()?)
 }
 
 fn write_job(db: &Connection, j: &mut Job) -> Result<()> {
@@ -494,9 +503,24 @@ fn write_job(db: &Connection, j: &mut Job) -> Result<()> {
          resume_offset=?, info_hash=?, resolved_paths=?, error_msg=?, limit_rate=?, sha256=?, retry_count=?, options=?, \
          updated_at=? WHERE id=?",
         params![
-            j.kind.as_str(), j.source, j.output, j.format, j.concurrency, j.status.as_str(), j.bytes_done, j.bytes_total,
-            j.resume_offset, j.info_hash, serde_json::to_string(&j.resolved_paths)?, j.error_msg, j.limit_rate, j.sha256,
-            j.retry_count, serde_json::to_string(&j.options)?, j.updated_at.timestamp(), j.id
+            j.kind.as_str(),
+            j.source,
+            j.output,
+            j.format,
+            j.concurrency,
+            j.status.as_str(),
+            j.bytes_done,
+            j.bytes_total,
+            j.resume_offset,
+            j.info_hash,
+            serde_json::to_string(&j.resolved_paths)?,
+            j.error_msg,
+            j.limit_rate,
+            j.sha256,
+            j.retry_count,
+            serde_json::to_string(&j.options)?,
+            j.updated_at.timestamp(),
+            j.id
         ],
     )?;
     Ok(())
@@ -662,7 +686,10 @@ mod tests {
             .unwrap();
         let s = Store::open(&p).unwrap();
         let j = s.job("old").unwrap();
-        assert_eq!((j.kind, j.status, j.resolved_paths.len(), j.created_at.timestamp()), (JobType::Torrent, JobStatus::Paused, 0, 1700000000));
+        assert_eq!(
+            (j.kind, j.status, j.resolved_paths.len(), j.created_at.timestamp()),
+            (JobType::Torrent, JobStatus::Paused, 0, 1700000000)
+        );
         drop(s);
         Store::open(&p).unwrap(); // and again, with nothing to do
     }
@@ -679,7 +706,8 @@ mod tests {
         assert_eq!(keys(&back), keys(&want));
 
         let s = serde_json::to_value(Settings::default()).unwrap();
-        for k in ["MaxConcurrent", "WebUI", "WebUIPort", "WebUIHTTPS", "TorBoxAPIKey", "TorBoxDefault", "ShowTray", "AutoRetryMaxAttempts"] {
+        for k in ["MaxConcurrent", "WebUI", "WebUIPort", "WebUIHTTPS", "TorBoxAPIKey", "TorBoxDefault", "ShowTray", "AutoRetryMaxAttempts"]
+        {
             assert!(s.get(k).is_some(), "{k}");
         }
     }

@@ -3,12 +3,7 @@
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
-use quick_xml::{
-    NsReader,
-    escape::resolve_predefined_entity,
-    events::Event,
-    name::ResolveResult,
-};
+use quick_xml::{NsReader, escape::resolve_predefined_entity, events::Event, name::ResolveResult};
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Found {

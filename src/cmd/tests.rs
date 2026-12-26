@@ -154,7 +154,15 @@ fn job_cells() {
 }
 
 fn share(host: &str, tls: bool, user: &str) -> crate::fileserver::Share {
-    crate::fileserver::Share { root: "/srv".into(), host: host.into(), port: 81, tls, allow_write: false, username: user.into(), _server: None }
+    crate::fileserver::Share {
+        root: "/srv".into(),
+        host: host.into(),
+        port: 81,
+        tls,
+        allow_write: false,
+        username: user.into(),
+        _server: None,
+    }
 }
 
 #[test]

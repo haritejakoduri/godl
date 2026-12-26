@@ -11,9 +11,9 @@ mod queue;
 mod run;
 mod settings;
 mod stream;
-mod torbox;
 #[cfg(test)]
 mod tests;
+mod torbox;
 mod web;
 mod webapi;
 #[cfg(test)]
@@ -33,6 +33,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+pub use self::run::ytdlp_auth_args;
 use self::{
     ipc::Conn,
     protocol::{Cmd, FileEntry, JobView, Kind, Request, Response},
@@ -40,7 +41,6 @@ use self::{
     run::Seeder,
     stream::StreamServer,
 };
-pub use self::run::ytdlp_auth_args;
 use crate::{
     connections::Book,
     limiter::Limiter,
@@ -391,13 +391,8 @@ async fn pump_logs(conn: &mut BufReader<Box<dyn Conn>>, id: &str, mut logs: broa
             Err(_) => return,
         };
         let done = msg.text.is_none();
-        let r = Response {
-            kind: Kind::Log,
-            job_id_for_log: id.into(),
-            line: msg.text.unwrap_or_default(),
-            log_done: done,
-            ..Response::ok()
-        };
+        let r =
+            Response { kind: Kind::Log, job_id_for_log: id.into(), line: msg.text.unwrap_or_default(), log_done: done, ..Response::ok() };
         if send(conn, &r).await.is_err() || done {
             return;
         }

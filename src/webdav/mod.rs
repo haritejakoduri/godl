@@ -55,8 +55,7 @@ struct Timing {
     backoff: Duration,
 }
 
-const TIMING: Timing =
-    Timing { propfind: Duration::from_secs(180), idle: Duration::from_secs(90), backoff: Duration::from_secs(1) };
+const TIMING: Timing = Timing { propfind: Duration::from_secs(180), idle: Duration::from_secs(90), backoff: Duration::from_secs(1) };
 
 /// Some backends rate-limit so hard that a lone listing can draw a 429.
 const ATTEMPTS: u32 = 5;
@@ -264,9 +263,7 @@ impl Client {
                 file.set_len(0)?;
             }
             // Nothing past what's here: it was complete already.
-            StatusCode::RANGE_NOT_SATISFIABLE
-                if httpx::header(&resp, "content-range") == Some(format!("bytes */{written}").as_str()) =>
-            {
+            StatusCode::RANGE_NOT_SATISFIABLE if httpx::header(&resp, "content-range") == Some(format!("bytes */{written}").as_str()) => {
                 progress(written as i64);
                 return Ok(written as i64);
             }

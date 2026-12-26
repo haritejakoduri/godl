@@ -316,8 +316,7 @@ async fn or_interrupted<T>(f: impl Future<Output = Result<T>>) -> Result<T> {
 /// Asks for a password without showing it, naming the ways to give one
 /// where there's no terminal to ask on.
 fn prompt_password(prompt: &str, var: &str) -> Result<String> {
-    rpassword::prompt_password(prompt)
-        .with_context(|| format!("reading password (pass --password or set {var} for non-interactive use)"))
+    rpassword::prompt_password(prompt).with_context(|| format!("reading password (pass --password or set {var} for non-interactive use)"))
 }
 
 /// The flag, or else the environment variable.

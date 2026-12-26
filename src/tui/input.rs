@@ -1,7 +1,10 @@
 //! A one-line text field.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{style::{Modifier, Style}, text::Span};
+use ratatui::{
+    style::{Modifier, Style},
+    text::Span,
+};
 use unicode_width::UnicodeWidthStr;
 
 use super::page::DIM;

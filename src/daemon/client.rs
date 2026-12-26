@@ -99,7 +99,9 @@ async fn stop_daemon(sock: &Path, ver: &str) -> Result<()> {
     if !asked {
         // Too old to be asked, and with no cleanup of its own to skip.
         let Some(pid) = ipc::server_pid(sock).await else {
-            bail!("couldn't tell which process the old daemon is — stop the old \"godl {DAEMON_ARG}\" process yourself, then run godl again");
+            bail!(
+                "couldn't tell which process the old daemon is — stop the old \"godl {DAEMON_ARG}\" process yourself, then run godl again"
+            );
         };
         #[cfg(unix)]
         // SAFETY: a plain signal to a process the kernel just named.

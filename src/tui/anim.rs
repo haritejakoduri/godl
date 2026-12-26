@@ -144,9 +144,7 @@ impl Anim {
 
     pub fn needs_frames(&self, now: Instant) -> bool {
         let busy = |a: &JobAnim| {
-            matches!(a.status, Some(JobStatus::Active | JobStatus::Seeding))
-                || a.bar.moving()
-                || a.flash_until.is_some_and(|t| now < t)
+            matches!(a.status, Some(JobStatus::Active | JobStatus::Seeding)) || a.bar.moving() || a.flash_until.is_some_and(|t| now < t)
         };
         !self.off && (self.speed.moving() || self.jobs.values().any(busy))
     }

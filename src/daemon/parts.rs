@@ -38,7 +38,11 @@ pub(super) struct Parts {
 impl Parts {
     pub fn new(files: Vec<Part>) -> Arc<Self> {
         let total = files.iter().filter(|f| f.selected).map(|f| f.len.max(0)).sum();
-        Arc::new(Self { files: files.into_iter().map(Arc::new).collect(), total: if total > 0 { total } else { -1 }, done: AtomicI64::new(0) })
+        Arc::new(Self {
+            files: files.into_iter().map(Arc::new).collect(),
+            total: if total > 0 { total } else { -1 },
+            done: AtomicI64::new(0),
+        })
     }
 
     /// Records how much of a file is here, and returns the sum.

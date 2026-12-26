@@ -59,7 +59,12 @@ enum Listing {
     /// A magnet's comes from peers, which can take a while.
     Loading,
     Failed(String),
-    Ready { name: String, files: Vec<FileEntry>, on: Vec<bool>, cursor: usize },
+    Ready {
+        name: String,
+        files: Vec<FileEntry>,
+        on: Vec<bool>,
+        cursor: usize,
+    },
 }
 
 impl Pick {

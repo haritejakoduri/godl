@@ -2,6 +2,7 @@
 //! while switched on: until then there's no listener and no timer.
 
 use std::{
+    io::ErrorKind,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -60,6 +61,18 @@ impl Key {
         let https = s.webui_network && s.webui_https;
         Ok(Self { port, network: s.webui_network, https, username: username.clone(), password: password.clone() })
     }
+}
+
+/// Tries more than once, as a port that was only just given up can still be
+/// taken: a program being started holds a copy of every socket until it runs.
+async fn listen(addr: &str) -> std::io::Result<TcpListener> {
+    for _ in 0..5 {
+        match TcpListener::bind(addr).await {
+            Err(e) if e.kind() == ErrorKind::AddrInUse => tokio::time::sleep(Duration::from_millis(50)).await,
+            done => return done,
+        }
+    }
+    TcpListener::bind(addr).await
 }
 
 /// Refuses what wouldn't start, or would be unsafe to. The page can
@@ -170,7 +183,7 @@ impl Daemon {
         // This port or none: people bookmark the address, so moving to
         // the next free one would be worse than saying it's taken.
         let addr = format!("{host}:{}", key.port);
-        let listener = TcpListener::bind(&addr).await.with_context(|| format!("listening on {addr}"))?;
+        let listener = listen(&addr).await.with_context(|| format!("listening on {addr}"))?;
 
         let this = Arc::downgrade(self);
         let events = Broadcaster::new(SNAPSHOT_INTERVAL, move || this.upgrade().map(|d| d.web_payload()).unwrap_or_default().into());

@@ -25,6 +25,7 @@ base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive"] }
+dav-server = { version = "0.12", default-features = false, features = ["localfs", "proppatch"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 futures-util = "0.3"
 hex = "0.4"
@@ -55,7 +56,7 @@ tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
-tokio-util = { version = "0.7", features = ["io", "rt"] }
+tokio-util = { version = "0.7", features = ["compat", "io", "rt"] }
 unicode-width = "0.2"
 url = "2"
 x509-parser = "0.18"
@@ -63,6 +64,19 @@ zip = { version = "6", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.4"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = "0.29"
+tao = { version = "0.38", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+async-io = "2"
+uds_windows = "1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.56"
 
 [dev-dependencies]
 tempfile = "3"

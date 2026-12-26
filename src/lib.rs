@@ -9,30 +9,44 @@ macro_rules! log {
     };
 }
 
+pub mod appwindow;
+pub mod autostart;
 pub mod canceled;
+pub mod cmd;
 pub mod connections;
 pub mod daemon;
+pub mod desktop;
 pub mod downloader;
 pub mod ffmpeg;
+pub mod fileserver;
 pub mod format;
 pub mod ghrelease;
+pub mod guide;
 pub mod httpserve;
 pub mod httpx;
 pub mod jobreq;
 pub mod jsruntime;
 pub mod limiter;
+pub mod mpv;
 pub mod notify;
 pub mod paths;
 pub mod progress;
 pub mod reqhdr;
+pub mod selfupdate;
 pub mod social;
 pub mod store;
 pub mod torbox;
 pub mod torrent;
+pub mod tray;
+pub mod tui;
 pub mod urlname;
 pub mod version;
+pub mod webcert;
 pub mod webdav;
+pub mod webui;
 pub mod ytdlp;
+#[cfg(windows)]
+pub mod windows;
 
 #[cfg(test)]
 mod testutil;

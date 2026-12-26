@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::{Context, Result, bail};
 use bytes::{Bytes, BytesMut};
 use reqwest::{
-    Client, Method, Response, StatusCode,
+    Client, Method, RequestBuilder, Response, StatusCode,
     header::{HeaderMap, HeaderValue, LOCATION, RANGE},
     redirect::Policy,
 };
@@ -25,6 +25,9 @@ const MAX_REDIRECTS: usize = 10;
 pub const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 /// For yt-dlp, ffmpeg and godl releases, on slow links too.
 pub const BINARY_FETCH_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// How much a server may send ahead over HTTP/2.
+const HTTP2_WINDOW: u32 = 16 << 20;
 
 /// How much a transfer hands to disk and the rate limiter at once.
 pub const COPY_SIZE: usize = 256 * 1024;
@@ -78,16 +81,64 @@ fn builder(insecure: bool) -> reqwest::ClientBuilder {
         .tls_danger_accept_invalid_certs(insecure)
 }
 
-/// For file content: no deadline on the request as a whole. Use
-/// [`header_timeout`] or [`fetch`] so a silent server still fails.
-pub fn transfer_client(insecure: bool) -> Result<Client> {
-    builder(insecure).build().context("building an HTTP client")
+/// What file content is fetched with. There's no deadline on a request as
+/// a whole, but a server that says nothing still fails.
+///
+/// It speaks HTTP/1.1, which gives every piece of a file a connection of
+/// its own. Over HTTP/2 they'd share one, and only so much of them may be
+/// on its way at a time: over any distance, a fraction of the speed.
+#[derive(Clone)]
+pub struct Transfer {
+    client: Client,
+    insecure: bool,
+    redirects: bool,
 }
 
-/// For downloads carrying a job's own headers, whose redirects [`fetch`]
-/// follows itself so credentials are re-decided at each hop.
-pub fn job_client() -> Result<Client> {
-    builder(false).redirect(Policy::none()).build().context("building an HTTP client")
+impl Transfer {
+    /// `insecure` skips TLS verification, for self-signed servers.
+    pub fn new(insecure: bool) -> Result<Self> {
+        Self::with(insecure, true)
+    }
+
+    /// For downloads carrying a job's own headers, whose redirects
+    /// [`fetch`] follows itself so credentials are re-decided at each hop.
+    pub fn for_job() -> Result<Self> {
+        Self::with(false, false)
+    }
+
+    fn with(insecure: bool, redirects: bool) -> Result<Self> {
+        let client = Self::builder(insecure, redirects).http1_only().build().context("building an HTTP client")?;
+        Ok(Self { client, insecure, redirects })
+    }
+
+    fn builder(insecure: bool, redirects: bool) -> reqwest::ClientBuilder {
+        builder(insecure).redirect(if redirects { Policy::default() } else { Policy::none() })
+    }
+
+    /// Sends the request `make` describes, and once more with a client for
+    /// HTTP/2 to the few servers that speak nothing else.
+    pub async fn send(&self, make: impl Fn(&Client) -> RequestBuilder) -> Result<Response> {
+        match header_timeout(make(&self.client)).await {
+            Err(e) if refused_http1(&e) => {
+                let b = Self::builder(self.insecure, self.redirects).http2_initial_stream_window_size(HTTP2_WINDOW);
+                let client = b.http2_initial_connection_window_size(HTTP2_WINDOW).build().context("building an HTTP client")?;
+                header_timeout(make(&client)).await
+            }
+            r => r,
+        }
+    }
+}
+
+/// Whether the server ended the TLS handshake for want of a protocol both
+/// sides speak.
+fn refused_http1(e: &anyhow::Error) -> bool {
+    e.chain().any(|mut e| {
+        // Not in the chain: what an io::Error is made from.
+        while let Some(inner) = e.downcast_ref::<std::io::Error>().and_then(|e| e.get_ref()) {
+            e = inner;
+        }
+        e.downcast_ref() == Some(&rustls::Error::AlertReceived(rustls::AlertDescription::NoApplicationProtocol))
+    })
 }
 
 /// For a short, bounded exchange.
@@ -97,7 +148,7 @@ pub fn client(timeout: Duration) -> Result<Client> {
 
 /// Sends a request, failing if the headers don't arrive in time. Errors
 /// omit the URL, which can hold a token.
-pub async fn header_timeout(req: reqwest::RequestBuilder) -> Result<Response> {
+async fn header_timeout(req: RequestBuilder) -> Result<Response> {
     match tokio::time::timeout(HEADER_TIMEOUT, req.send()).await {
         Ok(r) => Ok(r.map_err(reqwest::Error::without_url)?),
         Err(_) => bail!("timed out waiting for the server to answer"),
@@ -112,8 +163,8 @@ fn same_site(original: &Url, next: &Url) -> bool {
 }
 
 /// Requests `url` with a job's headers, following redirects. `client`
-/// must come from [`job_client`].
-pub async fn fetch(client: &Client, method: Method, url: &str, headers: Option<&HeaderSet>, range: Option<&str>) -> Result<Response> {
+/// must come from [`Transfer::for_job`].
+pub async fn fetch(client: &Transfer, method: Method, url: &str, headers: Option<&HeaderSet>, range: Option<&str>) -> Result<Response> {
     let original = Url::parse(url).context("invalid URL")?;
     let mut current = original.clone();
     let mut trusted = true;
@@ -125,7 +176,7 @@ pub async fn fetch(client: &Client, method: Method, url: &str, headers: Option<&
         if let Some(r) = range {
             map.insert(RANGE, HeaderValue::from_str(r)?);
         }
-        let resp = header_timeout(client.request(method.clone(), current.clone()).headers(map)).await?;
+        let resp = client.send(|c| c.request(method.clone(), current.clone()).headers(map.clone())).await?;
         let status = resp.status();
         let location = match status.as_u16() {
             301 | 302 | 303 | 307 | 308 => resp.headers().get(LOCATION),
@@ -272,6 +323,55 @@ mod tests {
         let names: Vec<_> = suites.iter().map(|c| format!("{:?}", c.suite())).collect();
         assert!(names.iter().any(|n| n == "TLS13_AES_128_GCM_SHA256"), "{names:?}");
         assert!(names.iter().any(|n| n == "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"), "{names:?}");
+    }
+
+    /// HTTP/1.1 wherever it's spoken, whatever the server would rather.
+    #[tokio::test]
+    async fn only_uses_http2_where_it_must() {
+        let serve = async |protocols: &[&str]| {
+            let mut tls = (*crate::webcert::throwaway("127.0.0.1").unwrap().tls).clone();
+            tls.alpn_protocols = protocols.iter().map(|p| p.as_bytes().into()).collect();
+            let tls = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("https://{}/", l.local_addr().unwrap());
+            tokio::spawn(async move {
+                while let Ok((sock, _)) = l.accept().await {
+                    let Ok(sock) = tls.accept(sock).await else { continue };
+                    let http2 = sock.get_ref().1.alpn_protocol() == Some(b"h2");
+                    let io = hyper_util::rt::TokioIo::new(sock);
+                    let answer = hyper::service::service_fn(async |r: hyper::Request<_>| {
+                        let _: &hyper::body::Incoming = r.body();
+                        anyhow::Ok(hyper::Response::new(format!("{:?}", r.headers().get("range")) + r.method().as_str()))
+                    });
+                    let _ = if http2 {
+                        hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new()).serve_connection(io, answer).await
+                    } else {
+                        hyper::server::conn::http1::Builder::new().serve_connection(io, answer).await
+                    };
+                }
+            });
+            url
+        };
+        let client = Transfer::new(true).unwrap();
+        for (protocols, want) in [
+            (&["h2", "http/1.1"][..], reqwest::Version::HTTP_11),
+            (&["http/1.1"], reqwest::Version::HTTP_11),
+            (&[], reqwest::Version::HTTP_11),
+            (&["h2"], reqwest::Version::HTTP_2),
+        ] {
+            let url = serve(protocols).await;
+            let r = fetch(&client, Method::GET, &url, None, Some("bytes=1-2")).await.unwrap();
+            assert_eq!(r.version(), want, "{protocols:?}");
+            assert_eq!(r.text().await.unwrap(), "Some(\"bytes=1-2\")GET");
+        }
+        // The second try is as strict about certificates as the first.
+        let (url, tries) = (serve(&["h2"]).await, std::cell::Cell::new(0));
+        let get = |c: &Client| {
+            tries.set(tries.get() + 1);
+            c.get(&url)
+        };
+        assert!(Transfer::new(false).unwrap().send(get).await.is_err());
+        assert_eq!(tries.get(), 2, "refused for its protocol, then for its certificate");
     }
 
     /// Packets close together come as one batch; a pause ends it, and

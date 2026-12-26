@@ -13,7 +13,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    httpx::{self, Body},
+    httpx::{self, Body, Transfer},
     paths,
     progress::{Emit, Reporter},
 };
@@ -94,8 +94,7 @@ pub async fn download_verified(url: &str, dest: &Path, tmp_suffix: &str, want: &
 
 /// Fetches `url` to `dest`, returning the content's SHA-256.
 pub async fn download(url: &str, dest: &Path, label: &str, emit: Emit<'_>) -> Result<String> {
-    let client = httpx::client(httpx::BINARY_FETCH_TIMEOUT)?;
-    let resp = httpx::header_timeout(client.get(url)).await?;
+    let resp = Transfer::new(false)?.send(|c| c.get(url).timeout(httpx::BINARY_FETCH_TIMEOUT)).await?;
     if resp.status() != 200 {
         bail!("unexpected status: {}", httpx::status_text(resp.status()));
     }

@@ -601,7 +601,7 @@ mod tests {
         let d = tree();
         let share = start(Config { self_signed: true, ..cfg(d.path()) }).await.unwrap();
         assert!(share.urls()[0].starts_with("https://"));
-        let c = crate::httpx::transfer_client(true).unwrap();
+        let c = reqwest::Client::builder().tls_danger_accept_invalid_certs(true).build().unwrap();
         assert_eq!(c.get(&share.urls()[0]).send().await.unwrap().status(), 200);
         assert!(http().get(&share.urls()[0]).send().await.is_err(), "nothing vouches for it");
 

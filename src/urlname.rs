@@ -39,7 +39,7 @@ fn extension(name: &str) -> &str {
 
 /// A name and extension from the server; `None` if it couldn't be asked.
 async fn probe(link: &str, headers: Option<&HeaderSet>) -> Option<(Option<String>, String)> {
-    let client = httpx::job_client().ok()?;
+    let client = httpx::Transfer::for_job().ok()?;
     let ok = |r: &Response| r.status().as_u16() < 400;
     let get = || async {
         let r = httpx::fetch(&client, Method::GET, link, headers, Some("bytes=0-511")).await.ok()?;

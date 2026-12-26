@@ -59,7 +59,7 @@ async fn the_web_interface_follows_the_settings() {
         (s.webui_username, s.webui_password) = ("alice".into(), "pw".into());
     };
     apply(&open).await.unwrap();
-    let c = crate::httpx::transfer_client(true).unwrap();
+    let c = reqwest::Client::builder().tls_danger_accept_invalid_certs(true).build().unwrap();
     let url = format!("https://127.0.0.1:{port}");
     assert_eq!(c.get(&url).send().await.unwrap().status(), 401);
     assert_eq!(c.get(&url).basic_auth("alice", Some("pw")).send().await.unwrap().status(), 200);

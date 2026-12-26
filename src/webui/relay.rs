@@ -27,7 +27,7 @@ use tokio::{net::TcpListener, sync::OnceCell};
 
 use crate::{
     httpserve::{self, random_token, text},
-    httpx,
+    httpx::{self, Transfer},
 };
 
 /// How long the site may say nothing while something is waiting for it.
@@ -45,7 +45,7 @@ struct Target {
     url: String,
     user_agent: String,
     chunk: u64,
-    client: reqwest::Client,
+    client: Transfer,
     created: Instant,
 }
 
@@ -60,13 +60,8 @@ impl Relay {
             anyhow::Ok((addr, httpserve::Server::start(listener, None, app)))
         };
         let (addr, _) = self.server.get_or_try_init(start).await?;
-        let target = Target {
-            url: url.into(),
-            user_agent: user_agent.into(),
-            chunk,
-            client: httpx::transfer_client(false)?,
-            created: Instant::now(),
-        };
+        let target =
+            Target { url: url.into(), user_agent: user_agent.into(), chunk, client: Transfer::new(false)?, created: Instant::now() };
         let token = random_token();
         let mut targets = self.targets.lock().unwrap();
         targets.retain(|_, t| t.created.elapsed() < ttl);
@@ -84,11 +79,12 @@ struct Piece {
 impl Target {
     async fn fetch(&self, pos: u64, last: Option<u64>) -> Result<Piece> {
         let end = pos + self.chunk - 1;
-        let mut req = self.client.get(&self.url).header(header::RANGE, format!("bytes={pos}-{}", last.map_or(end, |l| l.min(end))));
-        if !self.user_agent.is_empty() {
-            req = req.header(header::USER_AGENT, &self.user_agent);
-        }
-        let resp = httpx::header_timeout(req).await?;
+        let range = format!("bytes={pos}-{}", last.map_or(end, |l| l.min(end)));
+        let request = |c: &reqwest::Client| match c.get(&self.url).header(header::RANGE, &range) {
+            r if self.user_agent.is_empty() => r,
+            r => r.header(header::USER_AGENT, &self.user_agent),
+        };
+        let resp = self.client.send(request).await?;
         let total = match resp.status() {
             StatusCode::PARTIAL_CONTENT => httpx::header(&resp, "content-range").and_then(content_range_total),
             // Ranges mean nothing to this site: here's all of it.

@@ -22,7 +22,7 @@ use url::Url;
 use self::gate::{HostGate, jitter};
 use crate::{
     connections::Connection,
-    httpx::{self, Body},
+    httpx::{self, Body, Transfer},
     limiter::{self, Limiter},
 };
 
@@ -70,7 +70,7 @@ pub struct Client {
     base: Url,
     username: String,
     password: String,
-    http: reqwest::Client,
+    http: Transfer,
     gate: Arc<HostGate>,
     timing: Timing,
 }
@@ -88,7 +88,7 @@ impl Client {
             base,
             username: username.into(),
             password: password.into(),
-            http: httpx::transfer_client(insecure)?,
+            http: Transfer::new(insecure)?,
             timing: TIMING,
         })
     }
@@ -128,8 +128,8 @@ impl Client {
     }
 
     /// An authenticated request for a remote path.
-    pub fn request(&self, method: Method, remote: &str) -> RequestBuilder {
-        let r = self.http.request(method, self.url_for(remote));
+    fn request(&self, http: &reqwest::Client, method: Method, remote: &str) -> RequestBuilder {
+        let r = http.request(method, self.url_for(remote));
         match self.auth_header() {
             a if a.is_empty() => r,
             a => r.header("Authorization", a),
@@ -152,11 +152,11 @@ impl Client {
     /// Sends a request, waiting out 429s. The gate's slot covers only the
     /// request and its headers: new requests are what draw a 429, and a
     /// slot held through a long transfer would starve every listing.
-    async fn send(&self, req: impl Fn() -> RequestBuilder) -> Result<Response> {
+    async fn send(&self, req: impl Fn(&reqwest::Client) -> RequestBuilder) -> Result<Response> {
         for attempt in 0.. {
             let resp = {
                 let _slot = self.gate.acquire().await;
-                httpx::header_timeout(req()).await?
+                self.http.send(&req).await?
             };
             if resp.status() != StatusCode::TOO_MANY_REQUESTS || attempt + 1 == ATTEMPTS {
                 return Ok(resp);
@@ -175,8 +175,8 @@ impl Client {
         let method = Method::from_bytes(b"PROPFIND").expect("a valid method");
         let work = async {
             let resp = self
-                .send(|| {
-                    self.request(method.clone(), remote)
+                .send(|c| {
+                    self.request(c, method.clone(), remote)
                         .header("Depth", depth)
                         .header("Content-Type", "application/xml; charset=utf-8")
                         .body(PROPFIND_BODY)
@@ -251,8 +251,8 @@ impl Client {
         let mut written = file.metadata()?.len();
 
         let resp = self
-            .send(|| {
-                let r = self.request(Method::GET, remote);
+            .send(|c| {
+                let r = self.request(c, Method::GET, remote);
                 if written > 0 { r.header(RANGE, format!("bytes={written}-")) } else { r }
             })
             .await?;

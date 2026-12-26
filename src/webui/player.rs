@@ -37,7 +37,8 @@ use crate::{
     ffmpeg,
     ghrelease::exe_name,
     httpserve::{self, random_token, text},
-    httpx, jsruntime,
+    httpx::{self, Transfer},
+    jsruntime,
     store::nullable,
     ytdlp,
 };
@@ -106,7 +107,7 @@ struct Session {
     /// `src` with its URLs read through the relay.
     relayed: OnceCell<Source>,
     /// For handing on a source that lives elsewhere.
-    client: reqwest::Client,
+    client: Transfer,
 }
 
 impl Open {
@@ -280,7 +281,7 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
     .and_then(|r| r)
     .or_status(StatusCode::BAD_GATEWAY)?;
 
-    let client = httpx::transfer_client(src.insecure).or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let client = Transfer::new(src.insecure).or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
     let session = Session { src, info: info.clone(), relayed: OnceCell::new(), client };
     let id = p.open.lock().unwrap().add(session);
 
@@ -339,7 +340,7 @@ async fn subs(State(p): This, Path(id): Path<String>, Query(q): Params) -> Reply
         return p.pipe(KIND, media::subs_args(&s.src, n)).await;
     };
     let fetch = async {
-        let resp = httpx::header_timeout(s.client.get(url)).await?;
+        let resp = s.client.send(|c| c.get(url)).await?;
         if !resp.status().is_success() {
             bail!("the site answered {}", httpx::status_text(resp.status()));
         }
@@ -408,16 +409,19 @@ impl Session {
             Input::File(p) => return Ok(httpserve::file(&method, &headers, p).await),
             Input::Url(u) => u,
         };
-        let mut req = self.client.request(method, url);
-        if !self.src.auth.is_empty() {
-            req = req.header(header::AUTHORIZATION, &self.src.auth);
-        }
-        for h in [header::RANGE, header::IF_RANGE] {
-            if let Some(v) = headers.get(&h) {
-                req = req.header(h, v);
+        let request = |c: &reqwest::Client| {
+            let mut req = c.request(method.clone(), url);
+            if !self.src.auth.is_empty() {
+                req = req.header(header::AUTHORIZATION, &self.src.auth);
             }
-        }
-        let resp = httpx::header_timeout(req).await.or_status(StatusCode::BAD_GATEWAY)?;
+            for h in [header::RANGE, header::IF_RANGE] {
+                if let Some(v) = headers.get(&h) {
+                    req = req.header(h, v);
+                }
+            }
+            req
+        };
+        let resp = self.client.send(request).await.or_status(StatusCode::BAD_GATEWAY)?;
         let mut out = HeaderMap::new();
         for h in [
             header::CONTENT_TYPE,
@@ -591,7 +595,7 @@ mod tests {
         let mut o = Open::default();
         let add = |o: &mut Open| {
             let src = Source::file("a".into(), "/a".into());
-            o.add(Session { src, info: Info::default(), relayed: OnceCell::new(), client: httpx::transfer_client(false).unwrap() })
+            o.add(Session { src, info: Info::default(), relayed: OnceCell::new(), client: Transfer::new(false).unwrap() })
         };
         let first = add(&mut o);
         let second = add(&mut o);

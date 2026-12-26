@@ -13,7 +13,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use reqwest::{Client, Method, StatusCode};
+use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     canceled::Canceled,
     ghrelease,
-    httpx::{self, Body},
+    httpx::{self, Body, Transfer},
     limiter::{self, Limiter},
     paths,
     reqhdr::HeaderSet,
@@ -59,7 +59,7 @@ impl Options {
         limiter::wait_all(n, [self.limiter.as_deref(), self.global_limiter.as_deref()]).await;
     }
 
-    async fn get(&self, client: &Client, range: Option<&str>) -> Result<reqwest::Response> {
+    async fn get(&self, client: &Transfer, range: Option<&str>) -> Result<reqwest::Response> {
         httpx::fetch(client, Method::GET, &self.url, self.headers.as_deref(), range).await
     }
 }
@@ -94,7 +94,7 @@ struct RangeIgnored;
 
 pub async fn run(cancel: &CancellationToken, opt: &Options) -> Outcome {
     let started = async {
-        let client = httpx::job_client()?;
+        let client = Transfer::for_job()?;
         let (ranges, total) = probe(&client, opt).await?;
         Ok((client, ranges, total))
     };
@@ -144,7 +144,7 @@ fn verify_checksum(path: &Path, want: &str) -> Result<()> {
 
 /// Whether the server honors ranges, and the total size (-1 if unknown):
 /// HEAD first, then a one-byte GET for servers that mishandle HEAD.
-async fn probe(client: &Client, opt: &Options) -> Result<(bool, i64)> {
+async fn probe(client: &Transfer, opt: &Options) -> Result<(bool, i64)> {
     if let Ok(r) = httpx::fetch(client, Method::HEAD, &opt.url, opt.headers.as_deref(), None).await
         && r.status().is_success()
     {
@@ -166,7 +166,7 @@ fn open_output(path: &Path) -> Result<fs::File> {
 }
 
 /// Streams the whole file, or what's left of it, over one connection.
-async fn run_single(cancel: &CancellationToken, client: &Client, opt: &Options, ranges: bool, total: i64) -> Outcome {
+async fn run_single(cancel: &CancellationToken, client: &Transfer, opt: &Options, ranges: bool, total: i64) -> Outcome {
     let mut written = 0;
     if opt.start_offset > 0 && ranges && fs::metadata(&opt.output).is_ok_and(|m| m.len() as i64 >= opt.start_offset) {
         written = opt.start_offset;
@@ -261,7 +261,7 @@ fn write_sidecar(path: &Path, s: &Sidecar) {
 
 /// Splits the file into ranged requests written straight to their final
 /// offsets, checkpointing each chunk's progress to the sidecar.
-async fn run_chunked(cancel: &CancellationToken, client: &Client, opt: &Options, total: i64) -> Outcome {
+async fn run_chunked(cancel: &CancellationToken, client: &Transfer, opt: &Options, total: i64) -> Outcome {
     let sc_path = sidecar_path(&opt.output);
     let opened = load_or_init_sidecar(opt, total).and_then(|s| Ok((s, Arc::new(open_output(&opt.output)?))));
     let (sidecar, file) = match opened {
@@ -329,7 +329,7 @@ async fn run_chunked(cancel: &CancellationToken, client: &Client, opt: &Options,
 
 /// What the connections of one download share.
 struct Chunked {
-    client: Client,
+    client: Transfer,
     opt: Options,
     file: Arc<fs::File>,
     state: Mutex<Sidecar>,

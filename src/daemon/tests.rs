@@ -7,19 +7,21 @@ use std::{
 use bytes::Bytes;
 use tempfile::TempDir;
 
-use super::{jobs::retry_delay, parts::under, run::*, stream::random_token, *};
+use super::{jobs::retry_delay, parts::under, run::*, *};
 use crate::{
     connections::{Connection, Kind as ConnKind},
+    httpserve::random_token,
     store::{JobOptions, VIA_P2P, VIA_TORBOX},
-    testutil::{Reply, Server, serve},
+    testutil::{Reply, Server},
     torrent,
-    webdav::tests::dav,
 };
 
+pub(super) use crate::{testutil::serve, webdav::tests::dav};
+
 /// A daemon with its own state and an output folder.
-struct Rig {
+pub(super) struct Rig {
     d: Arc<Daemon>,
-    dir: TempDir,
+    pub(super) dir: TempDir,
 }
 
 impl std::ops::Deref for Rig {
@@ -29,7 +31,7 @@ impl std::ops::Deref for Rig {
     }
 }
 
-async fn rig() -> Rig {
+pub(super) async fn rig() -> Rig {
     rig_with_peers(vec![]).await
 }
 
@@ -45,11 +47,11 @@ async fn rig_with_peers(peers: Vec<std::net::SocketAddr>) -> Rig {
 }
 
 impl Rig {
-    fn out(&self, name: &str) -> PathBuf {
+    pub(super) fn out(&self, name: &str) -> PathBuf {
         self.dir.path().join("out").join(name)
     }
 
-    fn set(&self, f: impl FnOnce(&mut Settings)) {
+    pub(super) fn set(&self, f: impl FnOnce(&mut Settings)) {
         let mut s = self.settings();
         f(&mut s);
         self.adopt_settings(s);
@@ -85,18 +87,18 @@ impl Rig {
         self.until(id, "ended", stopped).await.job
     }
 
-    async fn completed(&self, id: &str) -> Job {
+    pub(super) async fn completed(&self, id: &str) -> Job {
         let j = self.ended(id).await;
         assert_eq!(j.status, JobStatus::Completed, "{}", j.error_msg);
         j
     }
 }
 
-fn body(n: usize) -> Bytes {
+pub(super) fn body(n: usize) -> Bytes {
     (0..n).map(|i| (i / 251 + i) as u8).collect::<Vec<_>>().into()
 }
 
-async fn file_server(data: Bytes) -> Server {
+pub(super) async fn file_server(data: Bytes) -> Server {
     serve(move |r| Reply::file(&r, &data)).await
 }
 
@@ -422,7 +424,7 @@ async fn fake_torbox(rig: &Rig, state: &'static str) -> FakeTorBox {
     FakeTorBox { srv, deleted, fetched }
 }
 
-const MAGNET: &str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+pub(super) const MAGNET: &str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn torbox_job_fetches_the_chosen_files_and_takes_a_new_choice() {

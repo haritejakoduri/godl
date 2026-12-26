@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
 
-use super::Daemon;
+use super::{Daemon, web};
 use crate::{
     limiter,
     store::{JobOptions, Settings, VIA_P2P, VIA_TORBOX},
@@ -40,8 +40,15 @@ impl Daemon {
         if s.auto_retry_max_attempts < 1 {
             bail!("auto-retry max attempts must be at least 1");
         }
+        web::validate(&s)?;
         self.check_torbox_key(&mut s).await?;
-        self.store.save_settings(&s)?;
+        // Before saving: "on" with a port that's taken isn't what was
+        // asked for either.
+        self.sync_web(&s).await?;
+        if let Err(e) = self.store.save_settings(&s) {
+            let _ = self.sync_web(&self.settings()).await;
+            return Err(e);
+        }
         self.adopt_settings(s.clone());
         self.start_queued();
         Ok(s)

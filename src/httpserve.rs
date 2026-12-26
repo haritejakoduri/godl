@@ -1,16 +1,130 @@
-//! Serving one file or stream over HTTP, a range of it if asked.
+//! What godl's HTTP servers have in common: listening, credentials, and
+//! sending one file or stream, a range of it if asked.
 
-use std::{io::SeekFrom, path::Path, time::SystemTime};
+use std::{
+    io::SeekFrom,
+    path::Path,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use axum::{
+    Router,
     body::Body,
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
-use tokio_util::io::ReaderStream;
+use base64::{Engine as _, prelude::BASE64_STANDARD};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWrite},
+    net::TcpListener,
+    task::JoinHandle,
+};
+use tokio_util::{io::ReaderStream, sync::CancellationToken};
 
 const COPY_SIZE: usize = 128 * 1024;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// For a client that connects and then sends its request byte by byte,
+/// or never.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A server on one listener. Dropping it cuts everyone off.
+pub struct Server {
+    stop: CancellationToken,
+    kill: CancellationToken,
+    accepting: JoinHandle<()>,
+}
+
+impl Server {
+    pub fn start(listener: TcpListener, tls: Option<Arc<rustls::ServerConfig>>, app: Router) -> Self {
+        let (stop, kill) = (CancellationToken::new(), CancellationToken::new());
+        let accepting = tokio::spawn(accept(listener, tls, app, stop.clone(), kill.clone()));
+        Self { stop, kill, accepting }
+    }
+
+    /// Frees the port before returning. Requests already under way get
+    /// `grace` to finish in the background.
+    pub async fn close(mut self, grace: Duration) {
+        self.stop.cancel();
+        let _ = (&mut self.accepting).await;
+        let kill = std::mem::take(&mut self.kill);
+        tokio::spawn(async move {
+            tokio::time::sleep(grace).await;
+            kill.cancel();
+        });
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.accepting.abort();
+        self.kill.cancel();
+    }
+}
+
+async fn accept(
+    listener: TcpListener,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    app: Router,
+    stop: CancellationToken,
+    kill: CancellationToken,
+) {
+    loop {
+        let sock = tokio::select! {
+            s = listener.accept() => s,
+            _ = stop.cancelled() => return,
+        };
+        let Ok((sock, _)) = sock else {
+            // Out of file descriptors, most likely.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let _ = sock.set_nodelay(true);
+        let (tls, app, stop, kill) = (tls.clone(), app.clone(), stop.clone(), kill.clone());
+        tokio::spawn(kill.run_until_cancelled_owned(async move {
+            let Some(tls) = tls else { return connection(sock, app, stop).await };
+            let hello = tokio_rustls::TlsAcceptor::from(tls).accept(sock);
+            if let Ok(Ok(sock)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, hello).await {
+                connection(sock, app, stop).await;
+            }
+        }));
+    }
+}
+
+async fn connection(sock: impl AsyncRead + AsyncWrite + Unpin, app: Router, stop: CancellationToken) {
+    let mut http = hyper::server::conn::http1::Builder::new();
+    http.timer(TokioTimer::new()).header_read_timeout(REQUEST_TIMEOUT);
+    let mut conn = std::pin::pin!(http.serve_connection(TokioIo::new(sock), TowerToHyperService::new(app)));
+    tokio::select! {
+        _ = conn.as_mut() => return,
+        _ = stop.cancelled() => {}
+    }
+    conn.as_mut().graceful_shutdown();
+    let _ = conn.await;
+}
+
+/// 128 random bits, as the credential in a URL.
+pub fn random_token() -> String {
+    hex::encode(rand::random::<[u8; 16]>())
+}
+
+pub fn same(a: &str, b: &str) -> bool {
+    subtle::ConstantTimeEq::ct_eq(a.as_bytes(), b.as_bytes()).into()
+}
+
+/// Whether a request carries these HTTP Basic credentials.
+pub fn basic_auth(headers: &HeaderMap, username: &str, password: &str) -> bool {
+    let given = || {
+        let (scheme, cred) = headers.get(header::AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
+        let cred = String::from_utf8(BASE64_STANDARD.decode(cred.trim()).ok()?).ok()?;
+        scheme.eq_ignore_ascii_case("basic").then_some(cred)
+    };
+    given().and_then(|c| c.split_once(':').map(|(u, p)| same(u, username) & same(p, password))).unwrap_or(false)
+}
 
 /// What a file of this name is served as.
 pub fn content_type(name: &str) -> String {

@@ -16,7 +16,10 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::net::TcpListener;
 
 use super::{Daemon, FileEntry, files};
-use crate::{httpserve, store::JobStatus};
+use crate::{
+    httpserve::{self, random_token, same},
+    store::JobStatus,
+};
 
 pub(super) struct StreamServer {
     addr: SocketAddr,
@@ -29,15 +32,6 @@ impl Drop for StreamServer {
     fn drop(&mut self) {
         self.server.abort();
     }
-}
-
-/// 128 random bits, as the credential in a URL.
-pub fn random_token() -> String {
-    hex::encode(rand::random::<[u8; 16]>())
-}
-
-pub fn same(a: &str, b: &str) -> bool {
-    subtle::ConstantTimeEq::ct_eq(a.as_bytes(), b.as_bytes()).into()
 }
 
 const MEDIA: &[&str] = &[

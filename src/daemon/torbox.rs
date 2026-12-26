@@ -39,7 +39,7 @@ impl Patience {
 }
 
 impl Daemon {
-    fn torbox(&self) -> Result<Client> {
+    pub(super) fn torbox(&self) -> Result<Client> {
         let s = self.settings();
         if !s.torbox_ready() {
             bail!("TorBox isn't set up — add your TorBox API key in Settings, or retry this torrent without TorBox");

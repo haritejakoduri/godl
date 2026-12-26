@@ -14,6 +14,10 @@ mod stream;
 mod torbox;
 #[cfg(test)]
 mod tests;
+mod web;
+mod webapi;
+#[cfg(test)]
+mod webtests;
 
 use std::{
     collections::HashMap,
@@ -87,6 +91,7 @@ pub struct Daemon {
 
     logs: broadcast::Sender<LogLine>,
     stream_server: OnceCell<StreamServer>,
+    web: web::Web,
     /// Ends [`Daemon::serve`]. Jobs cut off by it stay "active" in the
     /// store, which is how the next daemon knows to resume them.
     stop: CancellationToken,
@@ -129,6 +134,7 @@ impl Daemon {
             settings: RwLock::new(Settings::default()),
             logs: broadcast::channel(1024).0,
             stream_server: OnceCell::new(),
+            web: Default::default(),
             stop: CancellationToken::new(),
             #[cfg(test)]
             torbox_url: Default::default(),
@@ -147,6 +153,9 @@ impl Daemon {
         let _ = std::fs::remove_file(&sock); // left by a killed daemon
         let listener = ipc::Listener::bind(&sock).with_context(|| format!("listening on {}", sock.display()))?;
         self.resume_interrupted();
+        if let Err(e) = self.sync_web(&self.settings()).await {
+            crate::log!("{e:#}");
+        }
         loop {
             let conn = tokio::select! {
                 c = listener.accept() => c,
@@ -165,6 +174,7 @@ impl Daemon {
             }
         }
         let _ = std::fs::remove_file(&sock);
+        self.close_web().await;
         self.torrents.close().await;
         Ok(())
     }

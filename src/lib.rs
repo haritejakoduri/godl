@@ -30,6 +30,7 @@ pub mod limiter;
 pub mod mpv;
 pub mod notify;
 pub mod paths;
+pub mod process;
 pub mod progress;
 pub mod reqhdr;
 pub mod selfupdate;

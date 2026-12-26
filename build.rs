@@ -68,12 +68,7 @@ END
     );
     fs::write(&rc, source).map_err(|e| e.to_string())?;
     let mut words = compiler.split_whitespace();
-    let status = Command::new(words.next().unwrap_or("rc"))
-        .args(words)
-        .arg("/fo")
-        .args([&res, &rc])
-        .status()
-        .map_err(|e| e.to_string())?;
+    let status = Command::new(words.next().unwrap_or("rc")).args(words).arg("/fo").args([&res, &rc]).status().map_err(|e| e.to_string())?;
     if !status.success() {
         return Err(status.to_string());
     }

@@ -5,7 +5,11 @@ use std::{env, fs, io, process::exit};
 
 use anyhow::{Context, Result, ensure};
 use godl::version::VERSION;
-use winreg::{RegKey, RegValue, enums::{HKEY_CURRENT_USER, REG_EXPAND_SZ, REG_SZ, RegType}, types::ToRegValue};
+use winreg::{
+    RegKey, RegValue,
+    enums::{HKEY_CURRENT_USER, REG_EXPAND_SZ, REG_SZ, RegType},
+    types::ToRegValue,
+};
 
 use crate::{
     setup::{GODL_EXE, installed_version},

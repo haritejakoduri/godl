@@ -8,12 +8,12 @@
 
 use anyhow::Result;
 
-mod instance;
-mod session;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 mod actions;
+mod instance;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 mod menu;
+mod session;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 mod terminal;
 

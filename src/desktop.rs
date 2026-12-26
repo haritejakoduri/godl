@@ -63,7 +63,11 @@ pub(crate) fn exec_quote(path: &str) -> String {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use std::{env, fs, path::{Path, PathBuf}, process::Command};
+    use std::{
+        env, fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
 
     use anyhow::Result;
 
@@ -149,7 +153,12 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use std::{fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::Command};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        process::Command,
+    };
 
     use anyhow::Result;
 
@@ -240,7 +249,11 @@ fn launcher(exe: &str) -> String {
 
 #[cfg(windows)]
 mod imp {
-    use std::{env, fs, path::{Path, PathBuf}, process::Command};
+    use std::{
+        env, fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
 
     use anyhow::{Context, Result, bail};
 

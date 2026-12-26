@@ -6,134 +6,133 @@ on:
   pull_request:
     branches: [master]
 
+env:
+  # Pinned, so a new Rust with new lints is a commit here rather than a
+  # surprise. The release workflow has the same.
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: always
+
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+
+      - name: format
+        run: cargo fmt --check
+
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: test
+        run: cargo test --locked
+
+  # Every artifact Linux builds for a release, by the scripts that build
+  # them there. A release only happens when the version changes, so
+  # anything broken here would otherwise go unnoticed until one.
   build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        # darwin is here as a CGO_ENABLED=0 cross-compile on purpose: it
-        # proves a macOS build without cgo still compiles, which is the
-        # path tray/app_unsupported.go exists to keep working. The real
-        # macOS build is the separate job below.
-        goos: [linux, darwin, windows]
-        goarch: [amd64]
+        include:
+          - name: linux-amd64
+            run: scripts/build-deb.sh amd64 && scripts/build-rpm.sh x86_64
+          - name: linux-arm64
+            run: scripts/build-deb.sh arm64 && scripts/build-rpm.sh aarch64
+          - name: linux-armv7
+            run: scripts/build-deb.sh armhf
+          - name: windows-installer
+            run: scripts/build-windows-installer.sh
+          - name: windows-arm64
+            run: . scripts/lib.sh && cross aarch64-pc-windows-gnullvm --bin godl
+    name: build (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
         with:
-          go-version: "1.25"
+          key: ${{ matrix.name }}
 
-      - name: go vet
-        run: go vet ./...
-
-      - name: gofmt check
+      - name: install build tools
         run: |
-          fmt_out="$(gofmt -l .)"
-          if [ -n "$fmt_out" ]; then
-            echo "gofmt needs to be run on:"
-            echo "$fmt_out"
-            exit 1
-          fi
+          sudo apt-get update && sudo apt-get install -y fakeroot dpkg-dev rpm
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install -r scripts/requirements.txt
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
 
       - name: build
-        if: matrix.goos != 'windows'
-        env:
-          CGO_ENABLED: 0
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-        run: go build -o /dev/null .
+        run: ${{ matrix.run }}
 
-      - name: build windows installer (exercises the release script)
-        if: matrix.goos == 'windows'
-        run: ./scripts/build-windows-installer.sh
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'windows-installer'
+        with:
+          name: windows-installer
+          path: dist/godl-setup-*.exe
+          if-no-files-found: error
+          retention-days: 7
 
-      # .deb/.rpm are also only ever built for real by release.yml, and
-      # only on a version bump (it skips the build entirely when the
-      # current version's tag already exists) — so without this, a
-      # break in either packaging script would go unnoticed by every
-      # push/PR and only surface at the next actual release. Building
-      # them here, every run, catches that immediately instead, the
-      # same reason the Windows installer is built above rather than
-      # only at release time.
-      - name: install linux packaging tools
-        if: matrix.goos == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y fakeroot dpkg-dev rpm
+  # Not published, only kept compiling: see the script. The runners come
+  # with the NDK.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - name: build for Android
+        run: scripts/build-android.sh
 
-      # Both architectures of each, not just the host's: cross-building
-      # a package is where the arch-specific footguns live (rpmbuild
-      # refuses a spec that names a BuildArch other than the host's,
-      # which is only discoverable by actually running it).
-      - name: build .deb (exercises the release script)
-        if: matrix.goos == 'linux'
-        run: |
-          ./scripts/build-deb.sh amd64
-          ./scripts/build-deb.sh arm64
+  # The release is cross-compiled from Linux, so this is the one place
+  # the Windows code runs on Windows.
+  windows:
+    needs: build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Saves installing an assembler for the TLS library.
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
 
-      - name: build .rpm (exercises the release script)
-        if: matrix.goos == 'linux'
-        run: |
-          ./scripts/build-rpm.sh x86_64
-          ./scripts/build-rpm.sh aarch64
-
-      # Every architecture the release publishes a raw binary for, so a
-      # change that breaks one of them fails on the PR rather than at
-      # release time. One step rather than more matrix jobs: these are
-      # compile checks, and they take seconds each.
-      - name: cross-compile every published target
-        if: matrix.goos == 'linux'
-        env:
-          CGO_ENABLED: 0
-        run: |
-          for t in linux/amd64 linux/arm64 linux/arm darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
-            echo "-> $t"
-            GOOS="${t%/*}" GOARCH="${t#*/}" go build -o /dev/null .
-          done
-
-      # Android is not published, so it is not in the loop above — but
-      # it is checked, because it is the one target whose build breaks
-      # from a change made for Linux: Go satisfies the "linux" build
-      # constraint on Android too. Without this, that only surfaces
-      # whenever someone next tries to build the Android side.
-      - name: build for Android (exercises the release script)
-        if: matrix.goos == 'linux'
-        run: ./scripts/build-android.sh
+      - name: clippy
+        # Any file will do for the installer to carry here.
+        run: GODL_PAYLOAD="$(cygpath -m "$PWD")/LICENSE" cargo clippy --locked --all-targets --features installer -- -D warnings
 
       - name: test
-        if: matrix.goos == 'linux'
-        run: go test ./...
+        run: cargo test --locked
 
-      # godl is concurrent throughout — a daemon juggling per-job
-      # goroutines, chunked downloads, a shared rate limiter and a
-      # per-host request gate — so the race detector earns its runtime
-      # here. CGO_ENABLED is required for -race specifically; the build
-      # steps above stay at 0 so release binaries remain static.
-      - name: test (race detector)
-        if: matrix.goos == 'linux'
-        env:
-          CGO_ENABLED: 1
-        run: go test -race -count=1 ./...
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: dist
 
-  # The published macOS binary is built here rather than cross-compiled,
-  # because the tray needs Cocoa and so needs cgo and the macOS SDK (see
-  # scripts/build-darwin.sh). Running it in CI as well as at release
-  # time means a change that breaks the macOS build is caught on the PR
-  # instead of after the merge, when Release would be the first thing to
-  # try it.
+      - name: try the installer
+        run: |
+          dist/godl-setup-*.exe -selftest
+          echo | dist/godl-setup-*.exe
+          "$LOCALAPPDATA/Programs/godl/godl.exe" list
+          "$LOCALAPPDATA/Programs/godl/godl.exe" desktop status
+
+  # macOS links against Apple's SDK, so its release is built on a Mac too.
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25"
+      - name: build
+        run: scripts/build-darwin.sh
 
-      - name: build (cgo, with tray)
-        run: ./scripts/build-darwin.sh
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: test
-        run: go test ./...
-
-      - name: test (race detector)
-        run: go test -race -count=1 ./...
+        run: cargo test --locked

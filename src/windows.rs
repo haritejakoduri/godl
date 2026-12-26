@@ -1,6 +1,12 @@
 //! The bits of Windows nothing else wraps.
 
-use std::{ffi::OsString, fs::File, os::windows::{ffi::OsStringExt, io::AsRawHandle}, path::PathBuf, ptr};
+use std::{
+    ffi::OsString,
+    fs::File,
+    os::windows::{ffi::OsStringExt, io::AsRawHandle},
+    path::PathBuf,
+    ptr,
+};
 
 use windows_sys::Win32::{
     System::{Com::CoTaskMemFree, IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE},

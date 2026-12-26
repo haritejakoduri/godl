@@ -2,7 +2,10 @@
 
 use anyhow::{Error, Result};
 use ksni::{Icon, MenuItem, ToolTip, TrayMethods, menu::StandardItem};
-use tokio::{runtime::Runtime, sync::mpsc::{self, UnboundedSender}};
+use tokio::{
+    runtime::Runtime,
+    sync::mpsc::{self, UnboundedSender},
+};
 
 use super::{
     Unavailable,
@@ -64,7 +67,7 @@ fn icons() -> Vec<Icon> {
     .map(|png| {
         let (mut data, w, h) = super::rgba(png);
         // The protocol wants ARGB.
-        data.chunks_exact_mut(4).for_each(|px| px.rotate_right(1));
+        data.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px.rotate_right(1));
         Icon { width: w as i32, height: h as i32, data }
     })
     .into()

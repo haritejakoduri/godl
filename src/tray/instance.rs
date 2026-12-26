@@ -1,7 +1,10 @@
 //! One icon per user. The daemon starts one and "godl tray" another, so
 //! whichever comes second stands down.
 
-use std::{fs, io, path::{Path, PathBuf}};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};

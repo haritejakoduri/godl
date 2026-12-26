@@ -7,7 +7,7 @@
 # harmless but noisy "Macro expanded in comment" warning on every build.)
 #
 # %%{_version} is passed in via `rpmbuild --define "_version ..."` (see
-# scripts/build-rpm.sh), read from internal/version/version.go the same
+# scripts/build-rpm.sh), read from Cargo.toml the same
 # way scripts/build-deb.sh's control file is, so both packages always
 # agree on the version.
 Name: godl
@@ -24,7 +24,7 @@ URL: https://github.com/haritejakoduri/godl
 # outright with "No compatible architectures found for build" whenever
 # it isn't the host's own.
 
-# A static (CGO_ENABLED=0), stripped (-ldflags="-s -w") single binary:
+# A static, stripped single binary:
 # no shared-library dependencies to detect, and no debuginfo to extract
 # (find-debuginfo would otherwise fail loudly on a binary with no
 # build-id / no symbols to pull out).
@@ -36,7 +36,7 @@ AutoReqProv: no
 godl downloads direct HTTP(S) links, torrents, and yt-dlp-supported
 social/media links through a background daemon, with a live TUI
 dashboard (godl status) and scriptable pause/resume/retry/cancel/list
-commands. Single static binary, no cgo.
+commands. Single static binary.
 
 %install
 install -Dm755 %{_sourcedir}/godl %{buildroot}%{_bindir}/godl

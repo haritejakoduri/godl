@@ -69,7 +69,11 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use std::{fs, path::{Path, PathBuf}, process::Command};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
 
     use anyhow::Result;
 
@@ -136,7 +140,10 @@ mod imp {
     use std::io::ErrorKind;
 
     use anyhow::Result;
-    use winreg::{RegKey, enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE}};
+    use winreg::{
+        RegKey,
+        enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE},
+    };
 
     use crate::{paths, process};
 
@@ -151,9 +158,7 @@ mod imp {
     }
 
     pub fn remove() -> Result<()> {
-        let removed = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags(RUN, KEY_SET_VALUE)
-            .and_then(|k| k.delete_value(NAME));
+        let removed = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN, KEY_SET_VALUE).and_then(|k| k.delete_value(NAME));
         match removed {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
@@ -161,9 +166,8 @@ mod imp {
     }
 
     pub fn status() -> Result<(bool, String)> {
-        let found = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags(RUN, KEY_QUERY_VALUE)
-            .and_then(|k| k.get_raw_value(NAME).map(drop));
+        let found =
+            RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN, KEY_QUERY_VALUE).and_then(|k| k.get_raw_value(NAME).map(drop));
         match found {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             r => Ok((r.is_ok(), format!(r"HKCU\{RUN}\{NAME}"))),

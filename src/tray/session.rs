@@ -11,8 +11,9 @@ pub fn check() -> Result<()> {
     if let Some(name) = manager_name()
         && !is_aqua(&name)
     {
-        return Err(anyhow::Error::from(super::Unavailable::NoSession)
-            .context(format!("this is a {} session, which has no menu bar", name.trim())));
+        return Err(
+            anyhow::Error::from(super::Unavailable::NoSession).context(format!("this is a {} session, which has no menu bar", name.trim()))
+        );
     }
     Ok(())
 }
@@ -22,7 +23,10 @@ pub fn check() -> Result<()> {
 /// who has one is the worse mistake.
 #[cfg(target_os = "macos")]
 fn manager_name() -> Option<String> {
-    use std::{process::{Command, Stdio}, time::{Duration, Instant}};
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
 
     // By full path, as the daemon's PATH may not have /bin in it; and not
     // for long, as this runs at every start of the daemon.

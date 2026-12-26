@@ -117,6 +117,7 @@ struct PrivateDir(PathBuf);
 impl PrivateDir {
     fn new() -> Result<Self> {
         let dir = std::env::temp_dir().join(format!("godl-update-{:016x}", rand::random::<u64>()));
+        #[cfg_attr(windows, expect(unused_mut))]
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
@@ -144,6 +145,7 @@ async fn rpm_owned(exe: &Path) -> bool {
 async fn install_rpm(rpm: PathBuf) -> Result<()> {
     let have = |name: &str| paths::look_path(name).is_some();
     let rpm = paths::to_string(&rpm);
+    #[cfg_attr(windows, expect(unused_mut))]
     let mut argv = if have("dnf") { vec!["dnf", "install", "-y", &rpm] } else { vec!["rpm", "-U", &rpm] };
     #[cfg(unix)]
     // SAFETY: it takes nothing and can't fail.

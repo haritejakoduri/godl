@@ -36,9 +36,9 @@ on ARM machine. They also run on Android under
 **Android** has an app, `godl-<v>-android.apk`, for Android 8 and later
 on arm64: godl's own web interface around a godl running on the phone
 itself. Share a link to it from any other app, or open a magnet link;
-downloads go to `Download/godl` and carry on when you leave the app.
-Downloads from video sites aren't available in it, as there's no yt-dlp
-for Android.
+downloads go to `Download/godl`, carry on when you leave the app, and
+open in the phone's own apps. Downloads from video sites aren't
+available in it, as there's no yt-dlp for Android.
 
 You can also use the web interface of a godl running on a computer or
 NAS (see [`godl web`](#godl-web--the-web-interface)), which is the way
@@ -322,7 +322,7 @@ becomes occasional lines instead of carriage returns.
 
 ### `godl torrent` — BitTorrent downloads
 
-Takes a magnet link or `.torrent` file.
+Takes a magnet link, a `.torrent` file or a link to one.
 
 **Pick files.** `--list-files` shows what's inside, numbered, without
 downloading any content (for a magnet link godl first fetches the file
@@ -336,10 +336,10 @@ godl torrent <magnet> --files 2,5-7
 godl torrent <magnet> --files "*.mkv,Extras/*"
 ```
 
-Both the dashboard's `n` wizard and the web interface's Torrent tab do
-this for you: once a torrent is entered (or a `.torrent` uploaded), its
-whole file list appears with every file ticked, to untick, clear (`n` /
-None) or tick all again (`a` / All).
+Both the dashboard's `n` wizard and the web interface do this for you:
+once a torrent is entered (or a `.torrent` opened), its whole file list
+appears with every file ticked, to untick, clear (`n` / None) or tick
+all again (`a` / All).
 
 Progress, ETA and completion then count only the selected files. (Data
 at the very edge of a selected file can share a piece with its
@@ -368,7 +368,7 @@ godl torrent <magnet> --torbox
 godl torrent <magnet> --p2p       # past TorBox, when it's the default
 ```
 
-The dashboard's `n` wizard and the web interface's Torrent tab ask
+The dashboard's `n` wizard and the web interface ask
 "Download with: TorBox / This computer" as soon as a key is saved
 (the web page also says whether TorBox already has the torrent), and
 "Use TorBox for new torrents" makes TorBox the pre-picked choice.
@@ -647,9 +647,17 @@ unattended" that would make it safe to forget about.
 
 Everything the dashboard does, in a window of its own: the live
 download list with bulk pause/resume/retry/cancel/remove, new downloads
-(links, videos, torrents with a file picker, `.torrent` upload), the
-WebDAV browser, sharing a folder, and settings — plus a video player
-built into the page.
+(links, videos, torrents with a file picker), the WebDAV browser,
+sharing a folder, and settings — plus a video player built into the
+page.
+
+It's one page for every screen. On a phone its sections sit along the
+bottom, within reach of a thumb; on a tablet they move to the side; and
+on a desktop a download opens beside the list, which has columns to sort
+by. It follows the device's light or dark setting. Paste a link anywhere
+on the page, or drop a link or a `.torrent` file on it, to add a
+download; `/` searches, and the player takes the usual keys (space,
+arrows, `f`, `m`).
 
 ```sh
 godl web                                  # turn it on if needed, and open its window
@@ -732,13 +740,13 @@ files. Changing language or seeking restarts that stream at the current
 position. Sites that slow down long downloads (YouTube) are fetched in
 10 MB pieces, as yt-dlp does, so playback stays well ahead. If a site
 asks you to sign in (YouTube's "confirm you're not a bot"), enter the
-browser you're signed in with under Watch a link — its login is read on
-the godl machine by yt-dlp, the same as `--cookies-from-browser`. When the browser can't decode the picture (HEVC in some
-browsers, or iPhone/iPad Safari), the player says so and offers a
-**stream link** to paste into VLC or another app (the original file,
-with every language and subtitle in it; for a web link, a Matroska
-stream carrying every audio language) and a **download link**. Those
-links work for 12 hours.
+browser you're signed in with under *Just watch* — its login is read on
+the godl machine by yt-dlp, the same as `--cookies-from-browser`. When
+the browser can't decode the picture (HEVC in some browsers), the player
+says so and offers an **address** to paste into VLC or another app (the
+original file, with every language and subtitle in it; for a web link, a
+Matroska stream carrying every audio language) and a **download**
+button. Those links work for 12 hours.
 
 It's a control panel, not part of the download path: with nobody
 looking at the page it does no work at all, one shared feed serves
@@ -967,3 +975,9 @@ they're there. Without a key, the script signs with a throwaway one and
 names the result `-debug`.
 
 See `scripts/` for the individual build/install/uninstall scripts.
+
+## License
+
+[MIT](LICENSE). The web interface is set in Atkinson Hyperlegible Next
+by the Braille Institute, under the SIL Open Font License
+([`font-license.txt`](src/webui/static/font-license.txt)).

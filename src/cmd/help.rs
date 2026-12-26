@@ -57,7 +57,8 @@ for reuse) — no separate install step required, though a system install
 (pip install -U yt-dlp) is used instead if present. Same goes for
 ffmpeg, needed to merge separately-downloaded video+audio streams."#;
 
-pub const TORRENT: &str = r#"Download via BitTorrent, from a magnet link or a .torrent file.
+pub const TORRENT: &str = r#"Download via BitTorrent, from a magnet link, a .torrent file or a link
+to one.
 
 Pick only some of a torrent's files — list them first, then pass their
 numbers, ranges or glob patterns to --files:

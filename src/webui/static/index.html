@@ -2,160 +2,197 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>godl</title>
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="manifest" href="manifest.webmanifest">
-<!-- Safari does not read the manifest at all, so display:standalone in
-     it means nothing on an iPhone: without this meta, Add to Home
-     Screen gives a Safari view with browser chrome rather than an app.
-     Chrome does read the manifest; mobile-web-app-capable is for the
-     versions that predate it. -->
+<!-- Safari doesn't open the page as an app of its own on the manifest's
+     word: Add to Home Screen needs the first of these for that. With
+     "black-translucent" the header's blue runs on under the clock. -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="godl">
-<!-- "default" rather than "black-translucent": translucent runs the
-     page under the clock and battery, which would need safe-area
-     padding throughout to stop it colliding with the header. -->
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
-<!-- Two, so the window's own chrome follows the same light/dark choice
-     the page does rather than fighting it. -->
-<meta name="theme-color" content="#f5f7f9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0f151c" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#1b5cd0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#173f8f" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body data-view="downloads">
 
-<header class="top">
-  <a class="brand" href="#downloads">godl</a>
-  <nav class="tabs" aria-label="Sections">
-    <a href="#downloads" data-view="downloads">Downloads</a>
-    <a href="#new" data-view="new">New</a>
-    <a href="#remote" data-view="remote">Remote storage</a>
-    <a href="#share" data-view="share">Share a folder</a>
-    <a href="#settings" data-view="settings">Settings</a>
-  </nav>
-  <div class="summary" id="summary" aria-live="off"></div>
+<!-- Pictograms, drawn like the icon: solid, square-ended, on a 24 grid. -->
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-godl" viewBox="8 5 48 56"><path fill-rule="evenodd" d="M26 8h12v24h12L32 46 14 32h12zM14 51h36v7H14z"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M3 4h18v7H3zM6 6.5v2h2v-2zM11 6.5v2h7v-2zM3 13h18v7H3zM6 15.5v2h2v-2zM11 15.5v2h7v-2z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M10.25 4h3.5v6.25H20v3.5h-6.25V20h-3.5v-6.25H4v-3.5h6.25z"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 4h8l2.4 3H22v13H2zM12 9.4l-4.8 4.2h3.3v3.9h3v-3.9h3.3z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M3 5.5h9v2H3zM14 3.5h4v6h-4zM20 5.5h1v2h-1zM3 11h1v2H3zM6 9h4v6H6zM12 11h9v2h-9zM3 16.5h9v2H3zM14 14.5h4v6h-4zM20 16.5h1v2h-1z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M4 2h9v7h7v13H4zM15 2.2L19.8 7H15z"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M4 2h9v7h7v13H4zM15 2.2L19.8 7H15zM7 12v2h10v-2zM7 16v2h7v-2z"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 3h20v5.5H2zM3 10.5h18V21H3zM9 12.5v2.5h6v-2.5z"/></symbol>
+  <symbol id="i-disc" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 8.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zM12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2z"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 4h20v16H2zM4 6v2h2V6zM4 11v2h2v-2zM4 16v2h2v-2zM18 6v2h2V6zM18 11v2h2v-2zM18 16v2h2v-2zM9.5 7.8v8.4L16 12z"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 3h12v12.5a3.5 3.5 0 1 1-3-3.46V7.5h-6v10a3.5 3.5 0 1 1-3-3.46z"/></symbol>
+  <symbol id="i-picture" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 4h20v16H2zM7.5 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM4.5 18h15l-5-7.5-3.7 5-2-2.2z"/></symbol>
+  <symbol id="i-app" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 1.8L21.2 6.4 12 11 2.8 6.4zM2.5 8.6L11 12.85V22.2L2.5 17.95zM21.5 8.6L13 12.85V22.2l8.5-4.25z"/></symbol>
+  <symbol id="i-torrent" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M5.3 3h3.4v11H12l-5 6-5-6h3.3zM15.3 21h3.4V10H22l-5-6-5 6h3.3z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 4h8l2.4 3H22v13H2z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M5.5 4h4.5v16H5.5zM14 4h4.5v16H14z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M6 3.2L20.5 12 6 20.8z"/></symbol>
+  <symbol id="i-rewind" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12.5 4.5V11L21.5 4.5V19.5L12.5 13V19.5L2.5 12z"/></symbol>
+  <symbol id="i-forward" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M11.5 4.5V11L2.5 4.5V19.5L11.5 13V19.5L21.5 12z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M5 5h14v14H5z"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 3.5a8.5 8.5 0 0 1 6.7 3.27L21 4.5V11h-6.5l2.35-2.35A5.7 5.7 0 1 0 17.5 13.5h2.87A8.5 8.5 0 1 1 12 3.5z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M9 2h6v2h6v3H3V4h6zM4.5 9h15l-1 13h-13zM9 11.5V19h1.8v-7.5zM13.2 11.5V19H15v-7.5z"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M6.1 3.8L12 9.7l5.9-5.9 2.3 2.3L14.3 12l5.9 5.9-2.3 2.3L12 14.3l-5.9 5.9-2.3-2.3L9.7 12 3.8 6.1z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M20.3 5.2l2.2 2.2L9.6 20.3 2 12.7l2.2-2.2 5.4 5.4z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M10 2.5a7.5 7.5 0 0 1 6.02 11.97l5.23 5.23-2.05 2.05-5.23-5.23A7.5 7.5 0 1 1 10 2.5zM10 5.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M11.5 3.8v5.9H21v4.6h-9.5v5.9L2.5 12z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 4l9 8-9 8z"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M3 5h18v3H3zM3 10.5h12v3H3zM3 16h6v3H3z"/></symbol>
+  <symbol id="i-select" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M3 3h18v18H3zM5.5 5.5v13h13v-13zM16 7.9l1.7 1.7-7 7L6.7 12.7l1.7-1.7 2.3 2.3z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 2h13v15H8zM3 7h3v12h10v3H3z"/></symbol>
+  <symbol id="i-open" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M3 5h8v3H6v10h10v-5h3v8H3zM13 3h8v8l-2.8-2.8-6.2 6.2-2.3-2.3 6.2-6.2z"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 3l6.5 7H14v7h-4v-7H5.5zM5 19h14v2.6H5z"/></symbol>
+  <symbol id="i-watch" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 3h20v14H2zM9.5 6v8l6.5-4zM7 19h10v2.5H7z"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M3 8.5h4.5L13 4v16l-5.5-4.5H3zM15.5 7.3a5.3 5.3 0 0 1 0 9.4v-2.7a3 3 0 0 0 0-4z"/></symbol>
+  <symbol id="i-muted" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M3 8.5h4.5L13 4v16l-5.5-4.5H3zM16.3 8.2L18.5 10.4 20.7 8.2 22.3 9.8 20.1 12 22.3 14.2 20.7 15.8 18.5 13.6 16.3 15.8 14.7 14.2 16.9 12 14.7 9.8z"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M3 3h7v3H6v4H3zM14 3h7v7h-3V6h-4zM3 14h3v4h4v3H3zM18 14h3v7h-7v-3h4z"/></symbol>
+  <symbol id="i-subs" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 4h20v16H2zM5 11v2h4v-2zM11 11v2h8v-2zM5 15v2h8v-2zM15 15v2h4v-2z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 2.5L23 21.5H1zM10.75 9.5v6h2.5v-6zM10.75 17v2.3h2.5V17z"/></symbol>
+</svg>
+
+<nav class="nav" aria-label="Sections">
+  <a class="brand" href="#downloads"><svg class="i" aria-hidden="true"><use href="#i-godl"/></svg><b>godl</b></a>
+  <a class="add" href="#new" data-view="new"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span>Add<em> download</em></span></a>
+  <a class="n1" href="#downloads" data-view="downloads"><svg class="i" aria-hidden="true"><use href="#i-godl"/></svg><span>Downloads</span></a>
+  <a class="n2" href="#remote" data-view="remote"><svg class="i" aria-hidden="true"><use href="#i-server"/></svg><span>Servers</span></a>
+  <a class="n4" href="#share" data-view="share"><svg class="i" aria-hidden="true"><use href="#i-share"/></svg><span>Share</span></a>
+  <a class="n5" href="#settings" data-view="settings"><svg class="i" aria-hidden="true"><use href="#i-settings"/></svg><span>Settings</span></a>
+</nav>
+
+<header class="head" id="head">
+  <button type="button" class="ib" id="back" aria-label="Back" hidden><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+  <h1 id="title" tabindex="-1">Downloads</h1>
+  <div class="tools" id="job-tools" hidden>
+    <label class="find" id="job-find"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="job-filter" placeholder="Search" aria-label="Search downloads"></label>
+    <label class="pick"><svg class="i" aria-hidden="true"><use href="#i-sort"/></svg>
+      <select id="job-sort" aria-label="Sort downloads">
+        <option value="newest">Newest first</option>
+        <option value="name">By name</option>
+        <option value="status">By status</option>
+        <option value="progress">By progress</option>
+        <option value="size">Largest first</option>
+        <option value="speed">Fastest first</option>
+        <option value="eta">Least time left first</option>
+        <option value="reverse" id="job-sort-rev">Reverse the order</option>
+      </select>
+    </label>
+    <button type="button" class="ib" id="sel-start"><svg class="i" aria-hidden="true"><use href="#i-select"/></svg><span>Select</span></button>
+  </div>
+  <div class="tools" id="browse-tools" hidden>
+    <label class="find" id="browse-find"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="browse-filter" placeholder="Search" aria-label="Search this folder"></label>
+    <label class="pick"><svg class="i" aria-hidden="true"><use href="#i-sort"/></svg>
+      <select id="browse-sort" aria-label="Sort this folder">
+        <option value="name">By name</option>
+        <option value="size">Largest first</option>
+        <option value="modified">Newest first</option>
+        <option value="reverse" id="browse-sort-rev">Reverse the order</option>
+      </select>
+    </label>
+  </div>
 </header>
 
-<div class="banner" id="banner" hidden></div>
+<!-- What's arriving right now. On a desktop it's at the foot of the side. -->
+<section class="meter" id="meter" aria-label="Speed" hidden>
+  <div class="m-text">
+    <p class="m-fig"><strong id="m-value"></strong> <span id="m-unit"></span></p>
+    <p class="m-cap" id="m-cap"></p>
+  </div>
+  <svg class="m-graph" id="m-graph" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+    <path class="m-area" id="m-area"/><path class="m-line" id="m-line"/><path class="m-at" id="m-at"/>
+  </svg>
+</section>
+
+<p class="banner" id="banner" role="alert" hidden></p>
 
 <main>
 
 <!-- Downloads -->
 <section id="view-downloads" class="view">
-  <div class="toolbar">
-    <input type="search" id="job-filter" placeholder="Filter by name or link" aria-label="Filter downloads">
-    <select id="job-state" aria-label="Show">
-      <option value="">All</option>
-      <option value="active">Active</option>
-      <option value="queued">Queued</option>
-      <option value="paused">Paused</option>
-      <option value="seeding">Seeding</option>
-      <option value="completed">Completed</option>
-      <option value="failed">Failed</option>
-      <option value="canceled">Canceled</option>
-    </select>
-    <label class="sortby">Sort
-      <select id="job-sort" aria-label="Sort downloads by">
-        <option value="newest">Newest</option>
-        <option value="name">Name</option>
-        <option value="status">Status</option>
-        <option value="progress">Progress</option>
-        <option value="size">Size</option>
-        <option value="speed">Speed</option>
-        <option value="eta">Time left</option>
-      </select>
-    </label>
-    <button type="button" id="job-sort-dir" class="sortdir" aria-label="Reverse the order">↓</button>
-    <span class="grow"></span>
-    <button type="button" id="sel-start">Select all</button>
+  <div class="list" id="list">
+    <div class="chips" id="chips" role="group" aria-label="Show only"></div>
+    <div class="cols" id="cols">
+      <button type="button" class="c-name" data-sort="name">Name</button>
+      <button type="button" data-sort="status">Status</button>
+      <button type="button" class="num" data-sort="size">Size</button>
+      <button type="button" class="num" data-sort="speed">Speed</button>
+      <button type="button" class="num" data-sort="eta">Time left</button>
+    </div>
+    <ul class="rows" id="rows-now" aria-label="Not done yet"></ul>
+    <h2 class="group" id="g-done" hidden>Done</h2>
+    <ul class="rows" id="rows-done" aria-label="Done"></ul>
+    <div class="blank" id="jobs-empty" hidden>
+      <svg class="i" aria-hidden="true"><use href="#i-godl"/></svg>
+      <h2>Nothing here yet</h2>
+      <p>Give godl a link to a file<span class="not-app">, a video</span> or a torrent, and it fetches it in the background.</p>
+      <a class="btn primary" href="#new"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add download</a>
+      <p class="hint mouse">You can also press <span id="paste-key">Ctrl+V</span> anywhere on this page, or drop a link or a .torrent file on it.</p>
+    </div>
+    <div class="blank" id="jobs-nomatch" hidden>
+      <p id="nomatch-text"></p>
+      <button type="button" class="btn" id="show-all">Show all downloads</button>
+    </div>
   </div>
-  <p class="hint seltip">Tick downloads, or tap a row, to act on several at once.<span class="mouse"> Shift-click selects a range.</span></p>
-  <div class="tablewrap">
-    <table class="jobs">
-      <thead>
-        <tr>
-          <th class="c-check"><input type="checkbox" id="check-all" aria-label="Select all"></th>
-          <th><button type="button" class="th-sort" data-sort="name">Download</button></th>
-          <th><button type="button" class="th-sort" data-sort="status">Status</button></th>
-          <th><button type="button" class="th-sort" data-sort="progress">Progress</button></th>
-          <th class="num"><button type="button" class="th-sort" data-sort="speed">Speed</button></th>
-          <th class="num"><button type="button" class="th-sort" data-sort="eta">Time left</button></th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody id="job-rows"></tbody>
-    </table>
-  </div>
-  <p class="empty" id="jobs-empty" hidden>No downloads yet. Start one from <a href="#new">New</a>.</p>
-  <p class="empty" id="jobs-nomatch" hidden>Nothing matches that filter.</p>
 
-  <!-- Shown while anything is ticked; stays on screen however far the list scrolls. -->
-  <div class="selbar" id="selbar" hidden role="region" aria-label="Selected downloads">
-    <div class="confirm" id="confirm" hidden>
-      <span id="confirm-text"></span>
-      <button type="button" id="confirm-yes" class="danger">Yes</button>
-      <button type="button" id="confirm-no">No</button>
-    </div>
-    <div class="selrow">
-      <strong class="count" id="sel-count"></strong>
-      <button type="button" id="sel-all" class="linkish">Select all</button>
-      <button type="button" id="sel-clear" class="linkish">Clear</button>
-      <span class="grow"></span>
-      <div class="bulk" id="bulk">
-        <button type="button" data-action="pause">Pause</button>
-        <button type="button" data-action="resume">Resume</button>
-        <button type="button" data-action="retry">Retry</button>
-        <button type="button" data-action="cancel">Cancel</button>
-        <button type="button" data-action="remove">Remove</button>
-        <button type="button" data-action="purge" class="danger">Remove + delete file</button>
+  <aside class="detail" id="detail" aria-labelledby="d-name" hidden>
+    <div class="d-head">
+      <span class="tile" id="d-tile"></span>
+      <div>
+        <h2 id="d-name" tabindex="-1"></h2>
+        <p class="d-line" id="d-line"></p>
       </div>
+      <button type="button" class="ib" id="d-close" aria-label="Close details"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
-  </div>
+    <div class="bar" id="d-bar" aria-hidden="true"></div>
+    <p class="d-error" id="d-error" hidden></p>
+    <div class="acts" id="d-acts"></div>
+    <dl class="facts" id="d-facts"></dl>
+    <div class="d-files" id="d-files"></div>
+  </aside>
 </section>
 
-<!-- New download -->
-<section id="view-new" class="view" hidden>
-  <div class="segments" role="tablist" id="new-kind">
-    <button type="button" role="tab" data-kind="url" aria-selected="true">Link</button>
-    <button type="button" role="tab" data-kind="social">Video</button>
-    <button type="button" role="tab" data-kind="torrent">Torrent</button>
-    <button type="button" role="tab" data-kind="watch">Watch a link</button>
-  </div>
+<!-- Add a download -->
+<section id="view-new" class="view page" hidden>
+  <form id="new-form" autocomplete="off">
+    <div class="field">
+      <label for="new-links" id="links-label">Links, one per line</label>
+      <textarea id="new-links" rows="3" spellcheck="false" autocapitalize="off" placeholder="https://… or magnet:…"></textarea>
+      <ul class="given" id="new-given"></ul>
+      <div class="under">
+        <button type="button" class="btn" id="paste" hidden><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Paste</button>
+        <label class="btn filebtn"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>Open a .torrent file<input type="file" id="torrent-file" accept=".torrent,application/x-bittorrent"></label>
+      </div>
+    </div>
 
-  <form id="new-form" class="form" autocomplete="off">
+    <div class="kinds" id="new-kind" role="radiogroup" aria-label="What to get">
+      <button type="button" role="radio" data-kind="url"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>File</button>
+      <button type="button" role="radio" data-kind="social" class="not-app"><svg class="i" aria-hidden="true"><use href="#i-film"/></svg>Video</button>
+      <button type="button" role="radio" data-kind="torrent"><svg class="i" aria-hidden="true"><use href="#i-torrent"/></svg>Torrent</button>
+      <button type="button" role="radio" data-kind="watch" class="not-app"><svg class="i" aria-hidden="true"><use href="#i-watch"/></svg>Just watch</button>
+    </div>
     <p class="hint" id="new-hint"></p>
 
-    <label class="field" id="f-links">
-      <span id="links-label">Links, one per line</span>
-      <textarea id="new-links" rows="4" spellcheck="false"></textarea>
-    </label>
-
     <div id="torrent-extra" hidden>
-      <fieldset class="via" id="torrent-via" hidden>
+      <fieldset class="field" id="torrent-via" hidden>
         <legend>Download with</legend>
-        <label class="check"><input type="radio" name="via" value="torbox" id="via-torbox"> TorBox <span class="hint">— TorBox fetches it on its servers, then it comes here over a fast direct connection</span></label>
-        <label class="check"><input type="radio" name="via" value="p2p" id="via-p2p"> This computer <span class="hint">— straight from other peers</span></label>
-        <span class="hint" id="torbox-cached" role="status"></span>
+        <label class="choice"><input type="radio" name="via" value="torbox" id="via-torbox"><span>TorBox<small>Its servers fetch the torrent, then it comes here over a fast direct connection.</small></span></label>
+        <label class="choice"><input type="radio" name="via" value="p2p" id="via-p2p"><span>Directly<small>Straight from other people who have it.</small></span></label>
+        <p class="msg" id="torbox-cached" role="status"></p>
       </fieldset>
-      <div class="row">
-        <label class="filebtn">Upload a .torrent file
-          <input type="file" id="torrent-file" accept=".torrent,application/x-bittorrent">
-        </label>
-        <button type="button" id="torrent-list">Reload file list</button>
-        <span class="hint" id="torrent-status"></span>
-      </div>
-      <div class="filepick" id="torrent-pick" hidden>
-        <div class="row">
-          <strong id="torrent-name"></strong>
-          <span class="grow"></span>
-          <button type="button" id="torrent-all">All</button>
-          <button type="button" id="torrent-none">None</button>
-        </div>
-        <ul id="torrent-files"></ul>
-      </div>
+      <p class="msg" id="torrent-status" role="status"></p>
+      <div class="box" id="torrent-pick" hidden></div>
     </div>
 
     <label class="field" id="f-quality" hidden>
@@ -163,182 +200,233 @@
       <select id="new-preset"></select>
     </label>
 
-    <label class="field short" id="f-watch-cookies" hidden>
-      <span>Sign in with this browser's login (if the site asks you to sign in)</span>
-      <input type="text" id="watch-cookies" placeholder="firefox, chrome, … or leave empty" spellcheck="false">
+    <label class="field" id="f-watch-cookies" hidden>
+      <span>Use the login of this browser</span>
+      <input type="text" id="watch-cookies" placeholder="firefox, chrome, …" spellcheck="false" autocapitalize="off">
+      <small>Only if the site wants you to sign in.</small>
     </label>
 
     <div id="dl-fields">
-      <label class="field">
-        <span id="output-label">Save to</span>
-        <input type="text" id="new-output" spellcheck="false">
-      </label>
-      <label class="field short">
-        <span>Speed limit</span>
-        <input type="text" id="new-rate" placeholder="unlimited, or 2M / 500K">
-      </label>
+      <div class="pair">
+        <label class="field">
+          <span id="output-label">Save to</span>
+          <input type="text" id="new-output" spellcheck="false" autocapitalize="off">
+        </label>
+        <label class="field short">
+          <span>Speed limit</span>
+          <input type="text" id="new-rate" placeholder="none, or 2M" spellcheck="false" autocapitalize="off">
+        </label>
+      </div>
 
-      <details id="adv">
+      <details class="more" id="adv">
         <summary>More options</summary>
         <div class="kind-url">
-          <label class="field short"><span>Pieces at once</span><input type="number" id="new-conc" min="1" max="32" value="4"></label>
-          <label class="field"><span>SHA-256 checksum to verify (one link only)</span><input type="text" id="new-sha" spellcheck="false"></label>
+          <label class="field short"><span>Pieces at once</span><input type="number" id="new-conc" min="1" max="32" value="4" inputmode="numeric"></label>
+          <label class="field"><span>SHA-256 checksum to verify</span><input type="text" id="new-sha" spellcheck="false" autocapitalize="off"><small>For one link only.</small></label>
         </div>
         <div class="kind-social">
-          <label class="field"><span>yt-dlp format selector (instead of a quality)</span><input type="text" id="new-format" spellcheck="false"></label>
-          <label class="field short"><span>Use cookies from browser</span><input type="text" id="new-browser" placeholder="firefox, chrome, …"></label>
+          <label class="field"><span>yt-dlp format</span><input type="text" id="new-format" spellcheck="false" autocapitalize="off"><small>Used instead of a quality.</small></label>
+          <label class="field short"><span>Use cookies from browser</span><input type="text" id="new-browser" placeholder="firefox, chrome, …" spellcheck="false" autocapitalize="off"></label>
         </div>
         <div class="kind-url kind-social">
-          <label class="field"><span>Extra headers, one per line</span><textarea id="new-headers" rows="2" spellcheck="false" placeholder="Authorization: Bearer abc"></textarea></label>
-          <label class="field"><span>Cookie</span><input type="text" id="new-cookie" spellcheck="false" placeholder="session=abc; theme=dark"></label>
-          <label class="field"><span>cookies.txt file on the godl machine</span><input type="text" id="new-cookies-file" spellcheck="false"></label>
+          <label class="field"><span>Extra headers, one per line</span><textarea id="new-headers" rows="2" spellcheck="false" autocapitalize="off" placeholder="Authorization: Bearer abc"></textarea></label>
+          <label class="field"><span>Cookie</span><input type="text" id="new-cookie" spellcheck="false" autocapitalize="off" placeholder="session=abc; theme=dark"></label>
+          <label class="field"><span>cookies.txt file</span><input type="text" id="new-cookies-file" spellcheck="false" autocapitalize="off"><small>Its path on <span class="where"></span>.</small></label>
         </div>
         <div class="kind-torrent" id="seed-opts">
-          <label class="field short"><span>Keep seeding to ratio</span><input type="number" id="new-seed-ratio" min="0" step="0.1" placeholder="off"></label>
-          <label class="field short"><span>Keep seeding for</span><input type="text" id="new-seed-time" placeholder="off, or 30m / 2h"></label>
+          <label class="field short"><span>Keep seeding to ratio</span><input type="number" id="new-seed-ratio" min="0" step="0.1" placeholder="off" inputmode="decimal"></label>
+          <label class="field short"><span>Keep seeding for</span><input type="text" id="new-seed-time" placeholder="off, or 30m, 2h" spellcheck="false" autocapitalize="off"></label>
         </div>
       </details>
     </div>
 
-    <div class="row">
-      <button type="submit" class="primary" id="new-submit">Start download</button>
-      <span class="msg" id="new-msg" role="status"></span>
-    </div>
+    <p class="msg" id="new-msg" role="status"></p>
+    <button type="submit" class="btn primary big" id="new-submit">Start download</button>
   </form>
 </section>
 
-<!-- Remote storage -->
+<!-- Servers -->
 <section id="view-remote" class="view" hidden>
-  <div id="conn-list-wrap">
-    <h2>Saved servers</h2>
-    <ul class="conns" id="conn-list"></ul>
-    <p class="empty" id="conn-empty" hidden>No WebDAV servers saved yet.</p>
-    <details id="conn-add">
-      <summary>Add a server</summary>
-      <form id="conn-form" class="form" autocomplete="off">
-        <label class="field short"><span>Name (letters, digits, - and _)</span><input type="text" id="conn-name" required></label>
-        <label class="field"><span>WebDAV address</span><input type="url" id="conn-url" required placeholder="https://dav.example.com/files/alice/"></label>
-        <label class="field short"><span>Username</span><input type="text" id="conn-user"></label>
-        <label class="field short"><span>Password</span><input type="password" id="conn-pass" autocomplete="new-password"></label>
-        <label class="check"><input type="checkbox" id="conn-insecure"> Skip TLS certificate check (self-signed servers)</label>
-        <div class="row"><button type="submit" class="primary">Save server</button><span class="msg" id="conn-msg" role="status"></span></div>
-      </form>
-    </details>
+  <div class="page" id="conns">
+    <ul class="rows" id="conn-list"></ul>
+    <div class="blank" id="conn-empty" hidden>
+      <svg class="i" aria-hidden="true"><use href="#i-server"/></svg>
+      <h2>No servers yet</h2>
+      <p>Add a WebDAV server, such as Nextcloud or a NAS, to look through its folders and download from them.</p>
+    </div>
+    <button type="button" class="btn" id="conn-new"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add a server</button>
+    <form id="conn-form" autocomplete="off" hidden>
+      <h2>Add a server</h2>
+      <label class="field short"><span>Name</span><input type="text" id="conn-name" required spellcheck="false" autocapitalize="off"><small>Letters, digits, - and _</small></label>
+      <label class="field"><span>WebDAV address</span><input type="url" id="conn-url" required placeholder="https://dav.example.com/files/alice/"></label>
+      <div class="pair">
+        <label class="field"><span>Username</span><input type="text" id="conn-user" spellcheck="false" autocapitalize="off"></label>
+        <label class="field"><span>Password</span><input type="password" id="conn-pass" autocomplete="new-password"></label>
+      </div>
+      <label class="switch"><span>Skip the certificate check<small>For a server that signs its own certificate.</small></span><input type="checkbox" id="conn-insecure"></label>
+      <p class="msg" id="conn-msg" role="status"></p>
+      <div class="acts"><button type="submit" class="btn primary">Save server</button><button type="button" class="btn" id="conn-cancel">Cancel</button></div>
+    </form>
   </div>
 
   <div id="browser" hidden>
-    <div class="row">
-      <button type="button" id="browse-back">← Servers</button>
-      <nav class="crumbs" id="crumbs" aria-label="Folder"></nav>
-    </div>
-    <div class="toolbar">
-      <input type="search" id="browse-filter" placeholder="Search this folder" aria-label="Search this folder">
-      <label class="sortby">Sort
-        <select id="browse-sort" aria-label="Sort this folder by">
-          <option value="name">Name</option>
-          <option value="size">Size</option>
-          <option value="modified">Date modified</option>
-        </select>
-      </label>
-      <button type="button" id="browse-sort-dir" class="sortdir" aria-label="Reverse the order">↓</button>
-      <span class="grow"></span>
-      <button type="button" id="browse-dl-sel" class="primary">Download selected</button>
-      <button type="button" id="browse-dl-all">Download this folder</button>
-    </div>
-    <label class="field"><span>Save to</span><input type="text" id="browse-output" spellcheck="false"></label>
+    <nav class="crumbs" id="crumbs" aria-label="Folder"></nav>
     <p class="msg" id="browse-msg" role="status"></p>
-    <div class="entries-head">
-      <label class="check"><input type="checkbox" id="browse-all"> Select all</label>
-      <span class="count" id="browse-count"></span>
-      <button type="button" id="browse-clear" class="linkish" hidden>Clear</button>
+    <ul class="rows" id="entries"></ul>
+    <p class="blank" id="entries-empty" hidden></p>
+    <div class="dock" id="browse-dock">
+      <div class="dock-row">
+        <label class="tickall"><input type="checkbox" id="browse-all"><span id="browse-count">Select all</span></label>
+        <label class="field"><span>Save to</span><input type="text" id="browse-output" spellcheck="false" autocapitalize="off"></label>
+        <button type="button" class="btn primary" id="browse-dl"></button>
+      </div>
     </div>
-    <ul class="entries" id="entries"></ul>
   </div>
 </section>
 
 <!-- Share a folder -->
-<section id="view-share" class="view" hidden>
+<section id="view-share" class="view page" hidden>
   <div id="share-running" hidden>
-    <h2>Sharing <code id="share-root"></code></h2>
-    <p>Other devices can open any of these addresses in a browser, or add <code>dav/</code> to mount it as a network drive:</p>
-    <ul class="urls" id="share-urls"></ul>
-    <p class="hint" id="share-note"></p>
-    <button type="button" id="share-stop" class="danger">Stop sharing</button>
+    <div class="sign">
+      <h2>Sharing <span id="share-root"></span></h2>
+      <ul id="share-urls"></ul>
+      <p id="share-note"></p>
+    </div>
+    <p class="hint">Open an address in the browser of another device, or add <code>dav/</code> to it to connect it as a network drive.</p>
+    <button type="button" class="btn danger" id="share-stop"><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg>Stop sharing</button>
   </div>
-  <form id="share-form" class="form" autocomplete="off">
-    <p class="hint">Turns a folder on the godl machine into a small server, so a phone or another computer on your network can fetch files from it.</p>
-    <label class="field"><span>Folder to share</span><input type="text" id="share-dir" spellcheck="false"></label>
-    <label class="field short"><span>Port</span><input type="number" id="share-port" min="0" max="65535" value="8080"></label>
-    <label class="field short"><span>Username</span><input type="text" id="share-user"></label>
-    <label class="field short"><span>Password</span><input type="password" id="share-pass" autocomplete="new-password"></label>
-    <label class="check"><input type="checkbox" id="share-local"> This machine only (no password needed)</label>
-    <label class="check"><input type="checkbox" id="share-write"> Allow uploads and deletes</label>
-    <label class="check"><input type="checkbox" id="share-tls"> Use https with a self-signed certificate</label>
-    <label class="check"><input type="checkbox" id="share-noauth"> Allow sharing on the network without a password</label>
-    <div class="row"><button type="submit" class="primary">Start sharing</button><span class="msg" id="share-msg" role="status"></span></div>
+  <form id="share-form" autocomplete="off">
+    <p class="lead">Let a phone or another computer on your network fetch files from a folder on <span class="where"></span>.</p>
+    <label class="field"><span>Folder</span><input type="text" id="share-dir" spellcheck="false" autocapitalize="off"></label>
+    <fieldset class="field">
+      <legend>Who can open it</legend>
+      <label class="choice"><input type="radio" name="share-who" value="password" id="share-password" checked><span>Anyone on my network with the password</span></label>
+      <label class="choice"><input type="radio" name="share-who" value="anyone" id="share-noauth"><span>Anyone on my network<small>No password. Only for a network where you trust everyone.</small></span></label>
+      <label class="choice"><input type="radio" name="share-who" value="local" id="share-local"><span>Only programs on <span class="where"></span></span></label>
+    </fieldset>
+    <div class="pair" id="share-login">
+      <label class="field"><span>Username</span><input type="text" id="share-user" spellcheck="false" autocapitalize="off"></label>
+      <label class="field"><span>Password</span><input type="password" id="share-pass" autocomplete="new-password"></label>
+    </div>
+    <label class="switch"><span>Allow uploads and deletes<small>Otherwise the folder can only be read.</small></span><input type="checkbox" id="share-write"></label>
+    <label class="switch"><span>Use https<small>With a certificate godl makes itself, which browsers warn about.</small></span><input type="checkbox" id="share-tls"></label>
+    <label class="field short"><span>Port</span><input type="number" id="share-port" min="0" max="65535" value="8080" inputmode="numeric"></label>
+    <p class="msg" id="share-msg" role="status"></p>
+    <button type="submit" class="btn primary big">Start sharing</button>
   </form>
 </section>
 
 <!-- Settings -->
-<section id="view-settings" class="view" hidden>
-  <form id="settings-form" class="form" autocomplete="off">
-    <h2>Downloads</h2>
-    <label class="field short"><span>Downloads at once (0 = no limit)</span><input type="number" id="s-max" min="0"></label>
-    <label class="field short"><span>Speed limit for each new download</span><input type="text" id="s-default-rate" placeholder="unlimited, or 2M"></label>
-    <label class="field short"><span>Speed limit for everything together</span><input type="text" id="s-global-rate" placeholder="unlimited, or 5M"></label>
-    <label class="check"><input type="checkbox" id="s-retry"> Retry failed downloads automatically</label>
-    <label class="field short"><span>Retry attempts</span><input type="number" id="s-retry-max" min="1"></label>
-    <label class="check"><input type="checkbox" id="s-notify"> Desktop notification when a download finishes</label>
-    <label class="check"><input type="checkbox" id="s-tray"> Show a tray icon while godl is running</label>
+<section id="view-settings" class="view page" hidden>
+  <form id="settings-form" autocomplete="off">
+    <fieldset class="set">
+      <legend>Downloads</legend>
+      <label class="line"><span>Downloads at once<small>0 for no limit</small></span><input type="number" id="s-max" min="0" inputmode="numeric"></label>
+      <label class="line"><span>Speed limit for everything together<small>Such as 5M. Empty for none.</small></span><input type="text" id="s-global-rate" placeholder="none" spellcheck="false" autocapitalize="off"></label>
+      <label class="line"><span>Speed limit for each new download</span><input type="text" id="s-default-rate" placeholder="none" spellcheck="false" autocapitalize="off"></label>
+      <label class="switch"><span>Retry failed downloads</span><input type="checkbox" id="s-retry"></label>
+      <label class="line" id="l-retry-max"><span>How many times</span><input type="number" id="s-retry-max" min="1" inputmode="numeric"></label>
+      <label class="switch not-app"><span>Notify me when a download finishes</span><input type="checkbox" id="s-notify"></label>
+      <label class="switch not-app"><span>Show an icon in the tray while godl runs</span><input type="checkbox" id="s-tray"></label>
+    </fieldset>
 
-    <h2>Web interface</h2>
-    <label class="check"><input type="checkbox" id="s-web"> On <span class="hint">(turning it off closes this page; <code>godl web</code> turns it back on)</span></label>
-    <label class="field short"><span>Port</span><input type="number" id="s-web-port" min="1" max="65535"></label>
-    <label class="check"><input type="checkbox" id="s-web-net"> Let other devices on my network use it</label>
-    <label class="field short"><span>Username</span><input type="text" id="s-web-user"></label>
-    <label class="field short"><span>Password <span id="s-web-pass-state" class="hint"></span></span><input type="password" id="s-web-pass" autocomplete="new-password" placeholder="leave blank to keep"></label>
-    <p class="hint">Network access needs a username and password. It is plain http, so use it on a home network you trust, not across the internet.</p>
+    <fieldset class="set">
+      <legend>This page</legend>
+      <label class="switch not-app"><span>Web interface<small>Turning it off closes this page. <code>godl web</code> turns it on again.</small></span><input type="checkbox" id="s-web"></label>
+      <label class="line not-app"><span>Port</span><input type="number" id="s-web-port" min="1" max="65535" inputmode="numeric"></label>
+      <label class="switch"><span>Let other devices on my network open it<small>It's plain http, so only do this on a home network you trust.</small></span><input type="checkbox" id="s-web-net"></label>
+      <label class="line"><span>Username<small>Needed for other devices</small></span><input type="text" id="s-web-user" spellcheck="false" autocapitalize="off"></label>
+      <label class="line"><span>Password<small id="s-web-pass-state"></small></span><input type="password" id="s-web-pass" autocomplete="new-password"></label>
+    </fieldset>
 
-    <h2>TorBox</h2>
-    <p class="hint">With a <a href="https://torbox.app" target="_blank" rel="noopener">TorBox</a> account, torrents can be downloaded by TorBox first and then come here over a fast direct connection — quicker when a torrent has few peers, and ready at once when TorBox already has it.</p>
-    <label class="field"><span>API key <span id="s-tb-key-state" class="hint"></span></span><input type="password" id="s-tb-key" autocomplete="off" placeholder="from torbox.app → Settings → API key" spellcheck="false"></label>
-    <label class="check" id="s-tb-clear-wrap" hidden><input type="checkbox" id="s-tb-clear"> Remove the saved key</label>
-    <label class="check"><input type="checkbox" id="s-tb-default"> Use TorBox for new torrents unless I choose otherwise</label>
-    <label class="check"><input type="checkbox" id="s-tb-keep"> Keep torrents in my TorBox account after downloading them</label>
+    <fieldset class="set">
+      <legend>TorBox</legend>
+      <p class="hint">With a <a href="https://torbox.app" target="_blank" rel="noopener">TorBox</a> account, its servers can fetch a torrent first and send it here over a fast direct connection. That's quicker when few people have the torrent, and immediate when TorBox already has it.</p>
+      <label class="line"><span>API key<small id="s-tb-key-state"></small></span><input type="password" id="s-tb-key" autocomplete="off" spellcheck="false"></label>
+      <label class="switch" id="s-tb-clear-wrap" hidden><span>Remove the saved key</span><input type="checkbox" id="s-tb-clear"></label>
+      <label class="switch"><span>Use TorBox for new torrents<small>You can still choose for each one.</small></span><input type="checkbox" id="s-tb-default"></label>
+      <label class="switch"><span>Keep torrents in my TorBox account<small>Otherwise they're removed there once they're here.</small></span><input type="checkbox" id="s-tb-keep"></label>
+    </fieldset>
+    <p class="hint foot">godl <span id="version"></span> · <a href="guide" target="_blank" rel="noopener">User guide</a> · <a href="font-license.txt" target="_blank" rel="noopener">Font license</a></p>
 
-    <div class="row"><button type="submit" class="primary">Save settings</button><span class="msg" id="settings-msg" role="status"></span></div>
+    <div class="dock" id="settings-dock" hidden>
+      <div class="dock-row">
+        <span class="msg" id="settings-msg" role="status">Not saved yet</span>
+        <button type="button" class="btn" id="settings-undo">Undo</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </div>
   </form>
-  <p class="foot">godl <span id="version"></span> · <a href="guide" target="_blank" rel="noopener">User guide</a></p>
 </section>
 
 </main>
 
-<!-- Player -->
-<div class="player" id="player" hidden role="dialog" aria-modal="true" aria-labelledby="p-title">
-  <div class="p-head">
-    <strong id="p-title"></strong>
-    <select id="p-file" hidden aria-label="File"></select>
-    <span class="grow"></span>
-    <button type="button" id="p-close">Close</button>
+<!-- Takes the place of the sections while downloads are being selected. -->
+<div class="selbar" id="selbar" role="region" aria-label="Selected downloads" hidden>
+  <div class="sel-head">
+    <button type="button" class="ib" id="sel-clear" aria-label="Stop selecting"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button>
+    <strong id="sel-count" aria-live="polite"></strong>
+    <button type="button" class="btn quiet" id="sel-all">Select all</button>
   </div>
+  <div class="sel-acts" id="bulk">
+    <button type="button" data-action="pause"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg>Pause</button>
+    <button type="button" data-action="resume"><svg class="i" aria-hidden="true"><use href="#i-godl"/></svg>Resume</button>
+    <button type="button" data-action="retry"><svg class="i" aria-hidden="true"><use href="#i-retry"/></svg>Retry</button>
+    <button type="button" data-action="cancel"><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg>Cancel</button>
+    <button type="button" data-action="remove" class="danger"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Remove</button>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" role="status"></div>
+<div class="dropzone" id="dropzone" hidden><p><svg class="i" aria-hidden="true"><use href="#i-godl"/></svg>Drop a link or a .torrent file</p></div>
+
+<dialog class="ask" id="ask" aria-labelledby="ask-title">
+  <h2 id="ask-title"></h2>
+  <p id="ask-text"></p>
+  <div class="ask-acts" id="ask-acts"></div>
+</dialog>
+
+<!-- Player -->
+<div class="player" id="player" role="dialog" aria-modal="true" aria-labelledby="p-title" tabindex="-1" hidden>
   <div class="p-stage" id="p-stage">
     <video id="p-video" playsinline></video>
-    <div class="p-wait" id="p-wait" hidden></div>
-    <div class="p-fallback" id="p-fallback" hidden>
-      <p id="p-reason"></p>
+    <svg class="i p-note" aria-hidden="true"><use href="#i-note"/></svg>
+    <div class="p-cues" id="p-cues"></div>
+    <p class="p-wait" id="p-wait" role="status" hidden></p>
+  </div>
+  <div class="p-sheet" id="p-fallback" hidden>
+    <div>
+      <h2 id="p-reason"></h2>
+      <p id="p-why"></p>
       <div id="p-links"></div>
     </div>
   </div>
-  <div class="p-controls" id="p-controls">
-    <button type="button" id="p-play" aria-label="Play">Play</button>
-    <span class="p-time" id="p-cur">0:00</span>
-    <input type="range" id="p-seek" min="0" max="1000" value="0" step="1" aria-label="Position">
-    <span class="p-time" id="p-dur">0:00</span>
-    <label class="p-opt">Audio <select id="p-audio"></select></label>
-    <label class="p-opt">Subtitles <select id="p-subs"></select></label>
-    <label class="p-opt p-vol">Volume <input type="range" id="p-volume" min="0" max="1" step="0.05" value="1"></label>
-    <button type="button" id="p-ext">Other apps…</button>
-    <button type="button" id="p-full">Fullscreen</button>
+  <div class="p-head">
+    <button type="button" class="ib" id="p-close" aria-label="Back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+    <strong id="p-title"></strong>
+    <select id="p-file" aria-label="File" hidden></select>
+    <button type="button" class="ib" id="p-ext" aria-label="Other apps" title="Play it in another app" hidden><svg class="i" aria-hidden="true"><use href="#i-open"/></svg><span>Other apps</span></button>
+  </div>
+  <div class="p-controls">
+    <div class="p-keys">
+      <button type="button" class="ib" id="p-rew" aria-label="Back 10 seconds" title="Back 10 seconds"><svg class="i" aria-hidden="true"><use href="#i-rewind"/></svg></button>
+      <button type="button" class="ib" id="p-play" aria-label="Play"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
+      <button type="button" class="ib" id="p-fwd" aria-label="Forward 10 seconds" title="Forward 10 seconds"><svg class="i" aria-hidden="true"><use href="#i-forward"/></svg></button>
+    </div>
+    <div class="p-line">
+      <span id="p-cur">0:00</span>
+      <input type="range" id="p-seek" min="0" max="1000" value="0" step="1" aria-label="Position">
+      <span id="p-dur">0:00</span>
+    </div>
+    <div class="p-opts">
+      <label class="p-opt" id="p-audio-wrap" title="Audio" hidden><svg class="i" aria-hidden="true"><use href="#i-note"/></svg><select id="p-audio" aria-label="Audio"></select></label>
+      <label class="p-opt" id="p-subs-wrap" title="Subtitles" hidden><svg class="i" aria-hidden="true"><use href="#i-subs"/></svg><select id="p-subs" aria-label="Subtitles"></select></label>
+      <div class="p-vol">
+        <button type="button" class="ib" id="p-mute" aria-label="Mute" title="Mute"><svg class="i" aria-hidden="true"><use href="#i-volume"/></svg></button>
+        <input type="range" id="p-volume" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+      </div>
+    </div>
+    <button type="button" class="ib" id="p-full" aria-label="Full screen" title="Full screen"><svg class="i" aria-hidden="true"><use href="#i-full"/></svg></button>
   </div>
 </div>
 

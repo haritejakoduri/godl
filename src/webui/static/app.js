@@ -1,4 +1,4 @@
-// godl web interface. Plain script, no framework and no build step:
+// godl's web interface. Plain script, no framework and no build step:
 // everything it does goes through the daemon's /api routes, and live
 // updates arrive over one Server-Sent Events feed.
 'use strict';
@@ -16,44 +16,62 @@ const el = (tag, props = {}, ...kids) => {
   return e;
 };
 
-// ---------- multi-select ----------
-//
-// Every list with checkboxes works the same way: tick a box or tap
-// the row, and shift-click to tick (or untick) everything between the
-// last row touched and this one. The pointer's shift state is noted on
-// pointerdown, because a click forwarded from a <label> to its checkbox
-// doesn't reliably carry modifier keys.
+// A pictogram from the sheet at the top of the page.
+function icon(name, cls) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', cls ? 'i ' + cls : 'i');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.append(document.createElementNS(ns, 'use'));
+  setIcon(svg, name);
+  return svg;
+}
+const setIcon = (svg, name) => svg.querySelector('use').setAttribute('href', '#i-' + name);
+const button = (label, name, onclick, cls = '') => el('button', { type: 'button', class: 'btn ' + cls, onclick }, name ? icon(name) : null, label);
 
-let shiftHeld = false;
-document.addEventListener('pointerdown', (e) => { shiftHeld = e.shiftKey; }, true);
-document.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') shiftHeld = e.shiftKey; }, true);
-
-// selectRange applies on to every key between anchor and key in order.
-// It returns false when there's no usable anchor, so the caller treats
-// the click as a single toggle.
-function selectRange(order, anchor, key, on, set) {
-  const a = order.indexOf(anchor), b = order.indexOf(key);
-  if (a < 0 || b < 0) return false;
-  for (let i = Math.min(a, b); i <= Math.max(a, b); i++) set(order[i], on);
-  return true;
+// Fills a bar this far, from 0 to 1, or shows it as busy where `part` is
+// null. The fill is a new one when that changes, or it would slide over
+// from where the other left it.
+function setBar(bar, part) {
+  const busy = part === null;
+  if (!bar.firstChild || bar.classList.contains('busy') !== busy) {
+    bar.classList.toggle('busy', busy);
+    bar.replaceChildren(el('i'));
+  }
+  bar.firstChild.style.transform = busy ? '' : 'scaleX(' + part + ')';
 }
 
-// rowTap turns a tap anywhere on a row into a tick, except on the row's
-// own controls (buttons, links, inputs, the details panel).
-function rowTap(e) {
-  return !e.target.closest('button, a, input, select, label, .details');
+// Phones that no longer get updates have a web view from 2020.
+if (!Element.prototype.replaceChildren) {
+  Element.prototype.replaceChildren = DocumentFragment.prototype.replaceChildren = function (...nodes) {
+    this.textContent = '';
+    this.append(...nodes);
+  };
 }
 
-// ---------- formatting ----------
+// ---------- text ----------
 
-function bytes(n) {
-  if (!(n > 0)) return '0 B';
+function sized(n) {
+  if (!(n > 0)) return ['0', 'B'];
   const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   let i = 0;
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return (i === 0 ? n : n.toFixed(n < 10 ? 1 : 0)) + ' ' + u[i];
+  return [i === 0 ? String(n) : n.toFixed(n < 10 ? 1 : 0), u[i]];
 }
-const speed = (n) => (n > 0 ? bytes(n) + '/s' : '');
+const bytes = (n) => sized(n).join('\u00a0');   // never apart at the end of a line
+const rate = (n) => bytes(n) + '/s';
+const count = (n, one, many) => n + ' ' + (n === 1 ? one : many || one + 's');
+const joined = (parts) => parts.filter(Boolean).join(' · ');
+
+// Nobody needs to know to the second when it's hours away.
+function span(s) {
+  if (s < 60) return Math.max(1, Math.round(s)) + ' s';
+  const m = Math.round(s / 60);
+  if (m < 60) return m + ' min';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+  return count(Math.round(h / 24), 'day');
+}
 function clock(s) {
   if (!(s >= 0) || !isFinite(s)) return '0:00';
   s = Math.floor(s);
@@ -61,14 +79,32 @@ function clock(s) {
   const mm = h ? String(m).padStart(2, '0') : String(m);
   return (h ? h + ':' : '') + mm + ':' + String(sec).padStart(2, '0');
 }
-const eta = (s) => (s >= 0 ? clock(s) : '');
+const percent = (done, total) => Math.floor((done / total) * 100) + '%';
+
+// Whether keys pressed there are for what's written or set in it.
+const inField = (node) => /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName) && !/^(checkbox|radio)$/.test(node.type);
+
 const base = (p) => (p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+const lines = (text) => text.split('\n').map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const langName = (code) => {
   if (!code || code === 'und') return '';
   try { return new Intl.DisplayNames([navigator.language || 'en'], { type: 'language' }).of(code) || code; } catch { return code; }
 };
 
-// ---------- API ----------
+const TYPES = Object.entries({
+  film: 'mkv mp4 m4v webm avi mov ts m2ts mpg mpeg wmv flv 3gp ogv vob',
+  note: 'mp3 flac m4a m4b ogg opus oga wav aac wma aiff ape',
+  picture: 'jpg jpeg png gif webp avif heic bmp tif tiff svg raw dng cr2 nef psd',
+  archive: 'zip tar gz tgz bz2 xz txz zst 7z rar lz lz4 cab',
+  disc: 'iso img dmg vhd vhdx vmdk qcow2 wim',
+  app: 'exe msi deb rpm apk appimage flatpak snap pkg jar msix xapk',
+  doc: 'pdf epub mobi azw3 txt md doc docx odt rtf xls xlsx ods csv ppt pptx odp html json xml srt vtt',
+}).reduce((map, [type, exts]) => { exts.split(' ').forEach((x) => map.set(x, type)); return map; }, new Map());
+const typeOf = (name) => { const m = /\.([a-z0-9]{1,8})$/i.exec(name); return (m && TYPES.get(m[1].toLowerCase())) || ''; };
+const isMedia = (type) => type === 'film' || type === 'note';
+
+// ---------- talking to godl ----------
 
 async function api(method, path, body, raw) {
   const opts = { method, headers: {} };
@@ -79,10 +115,10 @@ async function api(method, path, body, raw) {
   try {
     resp = await fetch(path, opts);
   } catch {
-    throw new Error("Can't reach godl. Is its background daemon still running?");
+    throw new Error("Can't reach godl. Is it still running?");
   }
   if (resp.status === 401) {
-    banner('This page needs signing in again. Run "godl web" in a terminal to open a fresh link.', true);
+    banner('This page has to sign in again. Run "godl web" in a terminal to open it afresh.');
     throw new Error('Not signed in.');
   }
   const data = await resp.json().catch(() => ({}));
@@ -90,58 +126,177 @@ async function api(method, path, body, raw) {
   return data;
 }
 
-function banner(text, isErr) {
-  const b = $('banner');
-  b.textContent = text || '';
-  b.classList.toggle('err', !!isErr);
-  b.hidden = !text;
+// What's wrong with the page as a whole; stays until it's put right.
+function banner(text) {
+  $('banner').textContent = text;
+  $('banner').hidden = !text;
 }
 
-function say(id, text, kind) {
-  const m = $(id);
-  m.textContent = text || '';
-  m.classList.toggle('err', kind === 'err');
-  m.classList.toggle('ok', kind === 'ok');
+// What became of something just done. Goes by itself.
+function toast(text, bad) {
+  const t = el('div', { class: bad ? 'toast err' : 'toast' }, icon(bad ? 'alert' : 'check'), el('span', { text }));
+  t.addEventListener('click', () => t.remove());
+  $('toasts').append(t);
+  while ($('toasts').children.length > 3) $('toasts').firstChild.remove();
+  setTimeout(() => t.remove(), bad ? 9000 : 4000);
 }
 
-// ---------- state ----------
+function say(node, text, kind) {
+  node.textContent = text || '';
+  node.classList.toggle('err', kind === 'err');
+  node.classList.toggle('ok', kind === 'ok');
+}
+
+// Asks before what can't be undone. Answers with the value of the button
+// chosen, or with nothing.
+function ask(title, text, choices) {
+  const d = $('ask');
+  $('ask-title').textContent = title;
+  $('ask-text').textContent = text;
+  return new Promise((done) => {
+    const close = (v) => { done(v); if (d.close) d.close(); else d.removeAttribute('open'); };
+    const buttons = choices.map(([label, value, cls]) => button(label, '', () => close(value), cls));
+    $('ask-acts').replaceChildren(...buttons, button('Cancel', '', () => close()));
+    d.onclose = () => done();
+    d.onclick = (e) => { if (e.target === d) close(); };
+    if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+  });
+}
 
 const state = {
-  info: null,        // /api/state
-  jobs: new Map(),   // id -> job, in feed order
-  order: [],
+  info: null,         // /api/state
+  loaded: false,      // whether the feed has said anything yet
+  jobs: new Map(),    // id -> job
+  order: [],          // ids, oldest first
+  shown: [],          // jobs on show, in their order there
+  rows: new Map(),    // id -> what its row is made of
   selected: new Set(),
-  rows: new Map(),   // id -> row elements
+  selecting: false,
+  left: false,        // whether godl stopped serving this page
 };
 
-// ---------- older browsers ----------
+// ---------- going back ----------
+//
+// Sections, opened downloads and folders are addresses, so Back works on
+// them by itself. What only covers the page takes a step in its history
+// too: on a phone, Back is how such things are closed.
 
-// Phones that no longer get updates have a web view from before 2020.
-if (!Element.prototype.replaceChildren) {
-  Element.prototype.replaceChildren = DocumentFragment.prototype.replaceChildren = function (...nodes) {
-    this.textContent = '';
-    this.append(...nodes);
-  };
+const layers = [];
+let leaving = false;
+function openLayer(close) {
+  layers.push(close);
+  history.pushState({ layer: layers.length }, '');
+}
+function closeLayer() {
+  if (!layers.length || leaving) return;
+  leaving = true;
+  history.back();
+}
+window.addEventListener('popstate', (e) => {
+  leaving = false;
+  const left = (e.state && e.state.layer) || 0;
+  while (layers.length > left) layers.pop()();
+});
+
+// ---------- where the page is ----------
+
+const VIEWS = { downloads: 'Downloads', new: 'Add download', remote: 'Servers', share: 'Share a folder', settings: 'Settings' };
+// Wide enough to open a download beside the list, as in app.css.
+const beside = window.matchMedia('(min-width: 1280px)');
+
+let here = { view: '', at: [], hash: '' };
+const trail = [];            // the addresses back to the first
+const scrolls = new Map();   // how far down each was left
+let replacing = false;
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+
+const address = (...parts) => '#' + parts.map(encodeURIComponent).join('/');
+function route() {
+  const [view, ...at] = location.hash.slice(1).split('/').filter(Boolean).map((s) => {
+    try { return decodeURIComponent(s); } catch { return s; }
+  });
+  return Object.keys(VIEWS).includes(view) ? { view, at, hash: location.hash } : { view: 'downloads', at: [], hash: '#downloads' };
+}
+function go(hash, replace) {
+  if (hash === here.hash) return;
+  replacing = !!replace;
+  if (replace) location.replace(hash); else location.hash = hash;
+}
+// Up from a folder or an opened download, by way of Back if that leads there.
+function goUp() {
+  const up = address(here.view, ...here.at.slice(0, -1));
+  if (trail[trail.length - 2] === up) history.back(); else go(up, true);
 }
 
-// ---------- views ----------
+function show() {
+  const from = here;
+  here = route();
+  if ($('ask').open) $('ask').close();
+  if (replacing) trail.pop();
+  replacing = false;
+  if (trail[trail.length - 2] === here.hash) trail.pop();
+  else if (trail[trail.length - 1] !== here.hash) trail.push(here.hash);
 
-const views = ['downloads', 'new', 'remote', 'share', 'settings'];
-function showView() {
-  let v = location.hash.replace('#', '');
-  if (!views.includes(v)) v = 'downloads';
-  for (const name of views) $('view-' + name).hidden = name !== v;
-  document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.view === v));
-  if (v === 'settings') fillSettings();
-  if (v === 'remote') renderConnections();
+  const { view, at } = here;
+  document.body.dataset.view = view;
+  for (const v of Object.keys(VIEWS)) $('view-' + v).hidden = v !== view;
+  document.querySelectorAll('.nav a[data-view]').forEach((a) => {
+    if (a.dataset.view === view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  // Opening a download beside the list leaves the list where it is.
+  const still = beside.matches && view === 'downloads' && from.view === 'downloads';
+  if (!still) scrolls.set(from.hash, from.view === 'downloads' && from.at.length ? 0 : window.scrollY);
+
+  openDetail(view === 'downloads' ? at[0] || null : null);
+  openFolder(view === 'remote' ? at : []);
+  if (view === 'settings' && from.view !== view) fillSettings();
+  if (view === 'new' && from.view !== view && window.matchMedia('(hover: hover)').matches) $('new-links').focus();
+  renderHead();
+  if (!still) window.scrollTo(0, scrolls.get(here.hash) || 0);
 }
-window.addEventListener('hashchange', showView);
+window.addEventListener('hashchange', show);
+beside.addListener(() => renderHead());
+
+function renderHead() {
+  const { view, at } = here;
+  const alone = view === 'downloads' && at.length > 0 && !beside.matches;
+  const folder = view === 'remote' && at.length > 0;
+  $('title').textContent = alone ? 'Download' : folder ? at[at.length - 1] : VIEWS[view];
+  $('back').hidden = !(alone || folder);
+  $('job-tools').hidden = view !== 'downloads' || alone || state.jobs.size === 0;
+  $('browse-tools').hidden = !folder;
+  document.title = view === 'downloads' ? 'godl' : $('title').textContent + ' – godl';
+}
+$('back').addEventListener('click', goUp);
+
+// The section already on show goes back to its top.
+document.querySelectorAll('.nav a').forEach((a) => a.addEventListener('click', () => {
+  if (a.getAttribute('href') === here.hash) window.scrollTo(0, 0);
+}));
+
+// How much fits depends on what else is open, not only on the screen.
+if (window.ResizeObserver) {
+  const watch = (node, apply) => new ResizeObserver(([e]) => apply(e.contentRect.width)).observe(node);
+  watch($('head'), (w) => $('head').classList.toggle('tight', w < 620));
+  watch($('list'), (w) => $('list').classList.toggle('wide', w >= 900));
+}
+
+// Where there's no room for a search box it opens over the header.
+for (const id of ['job-find', 'browse-find']) {
+  const box = $(id), input = box.querySelector('input');
+  input.addEventListener('focus', () => box.classList.add('open'));
+  input.addEventListener('blur', () => box.classList.toggle('open', !!input.value));
+}
 
 // ---------- live feed ----------
 
 let feed = null;
+function leaveFeed() {
+  if (feed) feed.close();
+  feed = null;
+}
 function connectFeed() {
-  if (feed) return;
+  if (feed || state.left) return;
   feed = new EventSource('api/events');
   feed.onmessage = (e) => {
     banner('');
@@ -149,378 +304,725 @@ function connectFeed() {
     applyJobs(data.jobs || []);
     applyShare(data.share);
   };
-  feed.onerror = () => banner('Lost the connection to godl — reconnecting…', true);
+  feed.onerror = () => banner('Lost the connection to godl. Trying again…');
 }
-function disconnectFeed() {
-  if (feed) { feed.close(); feed = null; }
+// A hidden page needs no updates, and with nobody watching the daemon
+// stops making them.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { connectFeed(); return; }
+  leaveFeed();
+  trace.length = 0;
+});
+
+// ---------- selecting from a list ----------
+//
+// Tick a box, and shift-click another to tick (or untick) everything in
+// between. Whether shift is held is noted on pointerdown: the click that a
+// <label> passes on to its box doesn't reliably say.
+
+let shiftHeld = false;
+document.addEventListener('pointerdown', (e) => { shiftHeld = e.shiftKey; }, true);
+document.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') shiftHeld = e.shiftKey; }, true);
+
+// Sets everything from the last one touched to this one, or this one
+// alone if shift isn't held.
+function setRange(order, last, key, on, set) {
+  const a = order.indexOf(last), b = order.indexOf(key);
+  if (!shiftHeld || a < 0 || b < 0) { set(key, on); return; }
+  for (let i = Math.min(a, b); i <= Math.max(a, b); i++) set(order[i], on);
 }
-// A hidden tab doesn't need updates; closing the feed means the daemon
-// stops producing them (it only works while someone is watching).
-document.addEventListener('visibilitychange', () => (document.hidden ? disconnectFeed() : connectFeed()));
+
+// Changes only what differs, so that a feed twice a second over a long
+// list touches almost nothing in the page.
+function set(row, key, value, apply) {
+  if (row.last[key] === value) return;
+  row.last[key] = value;
+  apply(value);
+}
 
 // ---------- downloads ----------
 
-const ACTIVE = new Set(['active', 'queued', 'seeding']);
+const WORDS = { active: 'Downloading', queued: 'Waiting', paused: 'Paused', seeding: 'Seeding', failed: 'Failed', completed: 'Finished', canceled: 'Canceled' };
+const over = (j) => j.status === 'completed' || j.status === 'canceled';
 
 function jobName(j) {
+  if (j.name) return j.name;
   if (j.type === 'webdav') return base(j.source.split(':').slice(1).join(':')) || j.source;
-  const out = base(j.output);
-  if (j.type === 'url' && out) return out;
+  if (j.type === 'url' && base(j.output)) return base(j.output);
   if (j.type === 'torrent') {
     const m = /[?&]dn=([^&]+)/.exec(j.source);
     if (m) { try { return decodeURIComponent(m[1].replace(/\+/g, ' ')); } catch { /* fall through */ } }
-    if (!j.source.startsWith('magnet:')) return base(j.source).replace(/\.torrent$/, '');
+    // One that was sent or fetched is kept under a name of godl's making.
+    if (!j.source.startsWith('magnet:')) return base(j.source).replace(/\.torrent$/i, '').replace(/^[0-9a-f]{8}-/, '');
   }
-  return j.source;
+  return j.source.replace(/^https?:\/\/(www\.)?/, '');
 }
 
-function playable(j) {
-  // A running torrent streams while it downloads — but not one coming
-  // through TorBox, which only has its files once they've arrived.
+function jobFrom(j) {
+  if (j.type === 'torrent') return j.via === 'torbox' ? 'Torrent, by way of TorBox' : 'Torrent';
+  if (j.type === 'webdav') return j.source.split(':')[0];
+  const m = /^[a-z]+:\/\/(?:[^@/]*@)?(?:www\.)?([^/:?#]+)/i.exec(j.source);
+  return m ? m[1] : j.source;
+}
+
+function jobIcon(j) {
+  const type = typeOf(jobName(j));
+  if (j.type === 'social') return type || 'film';
+  return type || (j.type === 'torrent' ? 'torrent' : j.type === 'webdav' && j.source.endsWith('/') ? 'folder' : 'file');
+}
+
+// Whether there's something to play, going by its files if they're known.
+// A torrent plays while it's still arriving, but not by way of TorBox,
+// whose files come one after another.
+function playable(j, files) {
+  const type = jobIcon(j);
+  if (files && files.length ? !files.some((f) => isMedia(typeOf(f.path))) : !isMedia(type) && type !== 'torrent') return false;
   return j.status === 'completed' || j.status === 'seeding' || (j.type === 'torrent' && j.status === 'active' && j.total > 0 && j.via !== 'torbox');
+}
+const play = (j) => openPlayer({ kind: 'job', job: j.id }, jobName(j), j.id);
+
+// In the Android app a finished file is opened by whichever app the phone
+// has for it. This is where the one file of a download is, or "".
+function phoneFile(j) {
+  if (!state.info.android || j.status !== 'completed') return '';
+  return j.type === 'url' ? j.output : typeOf(jobName(j)) ? j.output + '/' + jobName(j) : '';
+}
+const openFile = (path) => (location.href = 'godl-open:' + encodeURIComponent(path));
+
+// What a running job is busy with, if it isn't downloading yet.
+function busy(j) {
+  if (j.status !== 'active' || !j.phase || j.phase === 'from TorBox') return '';
+  return j.phase[0].toUpperCase() + j.phase.slice(1);
+}
+// How much of it is there, or null if there's no telling.
+const partOf = (j) => (j.total > 0 ? Math.min(1, j.done / j.total).toFixed(4) : j.status === 'active' ? null : '0');
+const sofar = (j) => (j.total > 0 ? percent(j.done, j.total) + ' of ' + bytes(j.total) : j.done > 0 ? bytes(j.done) + ' so far' : '');
+
+function jobLine(j) {
+  const word = WORDS[j.status];
+  switch (j.status) {
+    case 'active':
+      return busy(j) || (j.done || j.speed ? joined([sofar(j), j.speed > 0 && rate(j.speed), j.eta >= 0 && span(j.eta) + ' left']) : 'Starting…');
+    case 'seeding': return joined([word, 'ratio ' + (j.ratio || 0).toFixed(2), j.upload > 0 && rate(j.upload) + ' up']);
+    case 'completed': return joined([word, j.total > 0 && bytes(j.total)]);
+    case 'failed': return j.error ? word + ': ' + j.error : word;
+    default: return joined([word, j.done > 0 && sofar(j)]);
+  }
+}
+
+// One that failed part of the way goes on from there; trying again starts
+// it over.
+const resumable = (j) => j.status === 'paused' || (j.status === 'failed' && j.done > 0 && !(j.total > 0 && j.done >= j.total));
+
+// The thing most likely wanted of a download: [action, label, pictogram].
+function nextStep(j) {
+  if (j.status === 'active' || j.status === 'queued') return ['pause', 'Pause', 'pause'];
+  if (j.status === 'seeding') return ['cancel', 'Stop seeding', 'stop'];
+  if (resumable(j)) return ['resume', 'Resume', 'godl'];
+  return over(j) && j.status !== 'canceled' ? null : ['retry', 'Try again', 'retry'];
+}
+
+function makeRow(j) {
+  const name = el('a', { class: 'name', href: address('downloads', j.id) });
+  const check = el('input', { type: 'checkbox' });
+  const pic = icon('file', 'pic');
+  const line = el('span', { class: 'r-line' }), sub = el('span', { class: 'r-sub' });
+  const cell = (cls) => el('span', { class: 'r-cell ' + cls });
+  const status = cell('r-status'), size = cell('r-size num'), speed = cell('r-speed num'), left = cell('r-left num');
+  const acts = el('div', { class: 'r-acts' });
+  const bar = el('div', { class: 'bar', 'aria-hidden': 'true' });
+  const li = el('li', { class: 'row' },
+    el('label', { class: 'tile' }, check, pic, icon('check', 'tick')),
+    name, line, sub, status, size, speed, left, acts, bar);
+  check.addEventListener('click', () => selectJob(j.id, check.checked));
+  name.addEventListener('click', (e) => {
+    if (e.ctrlKey || e.metaKey) return;
+    if (state.selecting || e.shiftKey) { e.preventDefault(); selectJob(j.id, !state.selected.has(j.id)); return; }
+    // Looking from one to the next isn't worth a step back each.
+    if (here.at.length && beside.matches) { e.preventDefault(); go(address('downloads', j.id), true); }
+  });
+  return { li, name, check, pic, line, sub, status, size, speed, left, acts, bar, last: {} };
+}
+
+function updateRow(row, j) {
+  const known = j.total > 0;
+  set(row, 'name', jobName(j), (v) => { row.name.textContent = v; row.name.title = v; row.check.setAttribute('aria-label', 'Select ' + v); });
+  set(row, 'icon', jobIcon(j), (v) => setIcon(row.pic, v));
+  set(row, 'line', jobLine(j), (v) => (row.line.textContent = v));
+  set(row, 'sub', (j.status === 'failed' && j.error) || busy(j) || jobFrom(j), (v) => { row.sub.textContent = v; row.sub.title = v; });
+  set(row, 'word', j.status === 'active' && known ? percent(j.done, j.total) : WORDS[j.status], (v) => (row.status.textContent = v));
+  set(row, 'size', known ? bytes(j.total) : j.done > 0 ? bytes(j.done) : '', (v) => (row.size.textContent = v));
+  set(row, 'speed', j.status === 'seeding' ? (j.upload > 0 ? rate(j.upload) + ' up' : '') : j.speed > 0 ? rate(j.speed) : '', (v) => (row.speed.textContent = v));
+  set(row, 'left', j.status === 'active' && j.eta >= 0 ? span(j.eta) : '', (v) => (row.left.textContent = v));
+  const was = row.last.status;
+  set(row, 'status', j.status, (v) => {
+    row.li.dataset.s = v;
+    if (was === 'active' && v === 'completed') {
+      row.li.classList.add('landed');
+      setTimeout(() => row.li.classList.remove('landed'), 2500);
+    }
+  });
+  set(row, 'part', partOf(j), (v) => setBar(row.bar, v));
+  const step = nextStep(j), opens = !!phoneFile(j), plays = !opens && playable(j);
+  set(row, 'acts', [step && step[0], opens, plays].join(), () => {
+    const id = j.id, now = () => state.jobs.get(id);
+    const act = (label, name, onclick, cls) => el('button', { type: 'button', class: 'ib ' + cls, 'aria-label': label, title: label, onclick }, icon(name));
+    row.acts.replaceChildren();
+    if (opens) row.acts.append(act('Open', 'open', () => openFile(phoneFile(now())), ''));
+    if (plays) row.acts.append(act('Play', 'play', () => play(now()), 'play'));
+    if (step) row.acts.append(act(step[1], step[2], () => jobAction([id], step[0]), ''));
+  });
+  showSelected(row, j.id);
 }
 
 function applyJobs(list) {
-  const seen = new Set();
   state.order = list.map((j) => j.id);
-  for (const j of list) { state.jobs.set(j.id, j); seen.add(j.id); }
-  for (const id of [...state.jobs.keys()]) {
-    if (!seen.has(id)) { state.jobs.delete(id); state.selected.delete(id); }
-  }
+  state.jobs = new Map(list.map((j) => [j.id, j]));
+  const first = !state.loaded;
+  state.loaded = true;
+  let gone = false;
+  for (const id of state.selected) if (!state.jobs.has(id)) { state.selected.delete(id); gone = true; }
+  if (gone && !state.selected.size) closeLayer();
   renderJobs();
-  renderSummary();
-}
-
-function renderSummary() {
-  let active = 0, down = 0, up = 0;
-  for (const j of state.jobs.values()) {
-    if (ACTIVE.has(j.status)) active++;
-    down += j.speed || 0;
-    up += j.upload || 0;
+  renderMeter();
+  if (first) renderHead();
+  if (here.view === 'downloads' && here.at.length) {
+    if (state.jobs.has(here.at[0])) renderDetail(); else goUp();
   }
-  const parts = [state.jobs.size + ' download' + (state.jobs.size === 1 ? '' : 's')];
-  if (active) parts.push(active + ' running');
-  if (down) parts.push('↓ ' + speed(down));
-  if (up) parts.push('↑ ' + speed(up));
-  $('summary').textContent = parts.join(' · ');
 }
 
-// ---------- sorting ----------
+// ---------- sorting and filtering ----------
 //
-// Remembered per browser (a convenience, so it's fine if storage is
-// unavailable). Each order starts in the direction usually wanted —
-// biggest, fastest, furthest along first; the arrow button flips it.
+// Remembered by the browser, or not if it doesn't want to. Every order
+// starts the way that's usually wanted: biggest, fastest, furthest along.
 
 const prefs = (() => { try { return JSON.parse(localStorage.getItem('godl-sort') || '{}'); } catch { return {}; } })();
 function savePrefs() { try { localStorage.setItem('godl-sort', JSON.stringify(prefs)); } catch { /* not kept */ } }
-const sortState = { jobs: prefs.jobs || 'newest', jobsRev: !!prefs.jobsRev, entries: prefs.entries || 'name', entriesRev: !!prefs.entriesRev };
 
 const STATUS_RANK = { active: 0, queued: 1, seeding: 2, paused: 3, failed: 4, canceled: 5, completed: 6 };
-const fraction = (j) => (j.total > 0 ? j.done / j.total : (j.status === 'completed' ? 1 : 0));
-const byText = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+const fraction = (j) => (j.total > 0 ? j.done / j.total : j.status === 'completed' ? 1 : 0);
 const JOB_ORDER = {
-  newest: (a, b) => b.created - a.created,
-  name: (a, b) => byText(jobName(a), jobName(b)),
+  newest: () => 0,
+  name: (a, b) => collator.compare(jobName(a), jobName(b)),
   status: (a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status],
   progress: (a, b) => fraction(b) - fraction(a),
   size: (a, b) => b.total - a.total,
   speed: (a, b) => (b.speed || 0) - (a.speed || 0),
-  // No estimate sorts after every known one.
-  eta: (a, b) => ((a.eta < 0) - (b.eta < 0)) || (a.eta - b.eta),
+  // Those without an estimate come after all that have one.
+  eta: (a, b) => (a.eta < 0) - (b.eta < 0) || a.eta - b.eta,
 };
 
 function sortJobs(list) {
-  const cmp = JOB_ORDER[sortState.jobs] || JOB_ORDER.newest;
+  const by = JOB_ORDER[prefs.jobs] || JOB_ORDER.newest, way = prefs.jobsRev ? -1 : 1;
   const pos = new Map(state.order.map((id, i) => [id, i]));
-  // Ties keep newest first, so equal rows don't swap places on every update.
-  return list.slice().sort((a, b) => (sortState.jobsRev ? cmp(b, a) : cmp(a, b)) || (pos.get(b.id) - pos.get(a.id)));
+  const newest = (a, b) => pos.get(b.id) - pos.get(a.id);
+  // Newest first where it's a tie, or equal rows would swap on every update.
+  return list.sort((a, b) => way * by(a, b) || (by === JOB_ORDER.newest ? way : 1) * newest(a, b));
 }
 
-function showSort() {
-  $('job-sort').value = sortState.jobs;
-  $('job-sort-dir').textContent = sortState.jobsRev ? '↑' : '↓';
-  $('job-sort-dir').title = sortState.jobsRev ? 'Reversed — click for the usual order' : 'Click to reverse';
-  document.querySelectorAll('.th-sort').forEach((b) => {
-    const on = b.dataset.sort === sortState.jobs;
-    b.classList.toggle('on', on);
-    b.dataset.dir = on ? (sortState.jobsRev ? '↑' : '↓') : '';
-  });
-  $('browse-sort').value = sortState.entries;
-  $('browse-sort-dir').textContent = sortState.entriesRev ? '↑' : '↓';
-}
-
-function setJobSort(by, rev) {
-  sortState.jobs = by;
-  sortState.jobsRev = rev;
-  Object.assign(prefs, { jobs: by, jobsRev: rev });
+function setSort(what, by) {
+  const now = prefs[what] || $(what === 'jobs' ? 'job-sort' : 'browse-sort').options[0].value;
+  // The same again, or "reverse", turns it round.
+  const turn = by === 'reverse' || by === now;
+  Object.assign(prefs, { [what]: turn ? now : by, [what + 'Rev']: turn ? !prefs[what + 'Rev'] : false });
   savePrefs();
   showSort();
-  renderJobs();
 }
+function showSort() {
+  $('job-sort').value = prefs.jobs || 'newest';
+  $('job-sort-rev').textContent = prefs.jobsRev ? 'Back to the usual order' : 'Reverse the order';
+  document.querySelectorAll('.cols button').forEach((b) => {
+    if (b.dataset.sort === prefs.jobs) b.setAttribute('aria-sort', prefs.jobsRev ? 'reversed' : 'usual'); else b.removeAttribute('aria-sort');
+  });
+  $('browse-sort').value = prefs.entries || 'name';
+  $('browse-sort-rev').textContent = prefs.entriesRev ? 'Back to the usual order' : 'Reverse the order';
+}
+$('job-sort').addEventListener('change', (e) => { setSort('jobs', e.target.value); renderJobs(); });
+document.querySelectorAll('.cols button').forEach((b) => b.addEventListener('click', () => { setSort('jobs', b.dataset.sort); renderJobs(); }));
 
-$('job-sort').addEventListener('change', (e) => setJobSort(e.target.value, false));
-$('job-sort-dir').addEventListener('click', () => setJobSort(sortState.jobs, !sortState.jobsRev));
-document.querySelectorAll('.th-sort').forEach((b) => b.addEventListener('click', () => {
-  // A second click on the same column reverses it.
-  setJobSort(b.dataset.sort, b.dataset.sort === sortState.jobs ? !sortState.jobsRev : false);
+let only = '';   // the status chosen above the list
+const chips = new Map(['', ...Object.keys(WORDS)].map((s) => {
+  const n = el('b');
+  const chip = el('button', { type: 'button', onclick: () => { only = s; renderJobs(); } }, WORDS[s] || 'All', n);
+  $('chips').append(chip);
+  return [s, { chip, n, last: {} }];
 }));
 
-function filtered() {
+function renderChips() {
+  const counts = {};
+  for (const j of state.jobs.values()) counts[j.status] = (counts[j.status] || 0) + 1;
+  // With one kind of download there's nothing to choose between.
+  $('chips').hidden = !only && Object.keys(counts).length < 2;
+  for (const [s, c] of chips) {
+    const n = s ? counts[s] || 0 : state.jobs.size;
+    set(c, 'n', n, () => (c.n.textContent = ' ' + n));
+    set(c, 'hidden', !n && s !== only, (v) => (c.chip.hidden = v));
+    set(c, 'on', s === only, (v) => c.chip.setAttribute('aria-pressed', String(v)));
+  }
+}
+
+function pickJobs() {
   const q = $('job-filter').value.trim().toLowerCase();
-  const st = $('job-state').value;
-  return sortJobs(state.order.map((id) => state.jobs.get(id)).filter((j) => {
-    if (st && j.status !== st) return false;
-    if (!q) return true;
-    return (jobName(j) + ' ' + j.source + ' ' + j.output).toLowerCase().includes(q);
-  }));
+  return sortJobs([...state.jobs.values()].filter((j) => (!only || j.status === only)
+    && (!q || (jobName(j) + ' ' + j.source + ' ' + j.output).toLowerCase().includes(q))));
 }
 
-function makeRow(j) {
-  const check = el('input', { type: 'checkbox', 'aria-label': 'Select' });
-  check.addEventListener('click', () => selectJob(j.id, check.checked));
-  const name = el('b'), src = el('small'), err = el('small', { class: 'j-err' });
-  const chip = el('span', { class: 'chip' });
-  const fill = el('i'), bar = el('div', { class: 'bar' }, fill), pct = el('small');
-  const spd = el('td', { class: 'num' }), left = el('td', { class: 'num' });
-  const more = el('button', { type: 'button', class: 'linkish', text: 'Details', 'aria-expanded': 'false' });
-  const play = el('button', { type: 'button', text: 'Play' });
-  play.addEventListener('click', () => openPlayer({ kind: 'job', job: j.id }, jobName(state.jobs.get(j.id)), j.id));
-  const toggle = el('button', { type: 'button' });
-  toggle.addEventListener('click', () => {
-    const cur = state.jobs.get(j.id);
-    const act = ACTIVE.has(cur.status) ? (cur.status === 'seeding' ? 'cancel' : 'pause') : (cur.status === 'completed' ? null : (cur.status === 'paused' ? 'resume' : 'retry'));
-    if (act) jobAction([j.id], act);
-  });
-  const tr = el('tr', {},
-    el('td', { class: 'c-check' }, check),
-    el('td', { class: 'j-name' }, name, src, err, more),
-    el('td', {}, chip),
-    el('td', { class: 'prog' }, bar, pct),
-    spd, left,
-    el('td', { class: 'j-acts' }, play, ' ', toggle));
-  const detailBody = el('div', { class: 'details' });
-  const detail = el('tr', { class: 'detail' }, el('td', { colspan: '7' }, detailBody));
-  tr.addEventListener('click', (e) => { if (rowTap(e)) selectJob(j.id, !state.selected.has(j.id)); });
-  const row = { tr, check, name, src, err, chip, bar, fill, pct, spd, left, play, toggle, more, detail, detailBody, open: false, last: {} };
-  more.addEventListener('click', () => {
-    row.open = !row.open;
-    more.setAttribute('aria-expanded', String(row.open));
-    more.textContent = row.open ? 'Hide details' : 'Details';
-    if (row.open) { renderDetails(row, j.id); loadDetails(row, j.id); }
-    renderJobs();
-  });
-  return row;
+// Puts the rows of `jobs` into a list, moving as few as it can.
+function place(ul, jobs) {
+  const keep = new Set(jobs.map((j) => state.rows.get(j.id)).filter(Boolean).map((row) => row.li));
+  for (const li of [...ul.children]) if (!keep.has(li)) li.remove();
+  let next = ul.firstChild;
+  for (const j of jobs) {
+    let row = state.rows.get(j.id);
+    if (!row) { row = makeRow(j); state.rows.set(j.id, row); }
+    updateRow(row, j);
+    if (row.li === next) next = next.nextSibling; else ul.insertBefore(row.li, next);
+  }
 }
 
-// ---------- job details ----------
-//
-// A download's full source and destination, and for one made of many
-// files (a torrent, a WebDAV folder) every file with its own progress.
-// Fetched only while a row is open, refreshed every couple of seconds.
+function renderJobs() {
+  if (!state.loaded) return;
+  const focused = document.activeElement;
+  const list = state.shown = pickJobs();
+  for (const [id, row] of state.rows) if (!state.jobs.has(id)) { row.li.remove(); state.rows.delete(id); }
+  // Newest first, what's still going comes before what's over.
+  const parted = !prefs.jobs || prefs.jobs === 'newest';
+  const done = parted ? list.filter(over) : [];
+  const now = parted ? list.filter((j) => !over(j)) : list;
+  place($('rows-now'), now);
+  place($('rows-done'), done);
+  if (focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
+  $('g-done').hidden = !(now.length && done.length);
+  $('cols').hidden = !list.length;
+  renderChips();
+  $('jobs-empty').hidden = state.jobs.size > 0;
+  $('jobs-nomatch').hidden = state.jobs.size === 0 || list.length > 0;
+  $('nomatch-text').textContent = $('job-filter').value.trim() ? 'No download matches “' + $('job-filter').value.trim() + '”.' : 'Nothing here is ' + (WORDS[only] || '').toLowerCase() + ' any more.';
+  $('job-tools').hidden = !$('back').hidden || here.view !== 'downloads' || state.jobs.size === 0;
+  renderSelection();
+}
+$('job-filter').addEventListener('input', renderJobs);
+$('show-all').addEventListener('click', () => { only = ''; $('job-filter').value = ''; $('job-find').classList.remove('open'); renderJobs(); });
 
-async function loadDetails(row, id) {
+// ---------- selecting downloads ----------
+
+let jobAnchor = null;
+let selectingAsked = false;   // by the button, so it stays with none selected
+
+function startSelecting() {
+  if (state.selecting) return;
+  state.selecting = true;
+  openLayer(() => {
+    state.selecting = selectingAsked = false;
+    state.selected.clear();
+    renderSelection();
+  });
+}
+function selectJob(id, on) {
+  startSelecting();
+  setRange(state.shown.map((j) => j.id), jobAnchor, id, on, (k, v) => (v ? state.selected.add(k) : state.selected.delete(k)));
+  jobAnchor = id;
+  shiftHeld = false;
+  if (!state.selected.size && !selectingAsked) closeLayer();
+  renderSelection();
+}
+
+function showSelected(row, id) {
+  set(row, 'selected', state.selected.has(id), (v) => { row.check.checked = v; row.li.classList.toggle('sel', v); });
+  set(row, 'open', here.view === 'downloads' && here.at[0] === id, (v) => row.li.classList.toggle('open', v));
+}
+
+// Which of the selected an action would do something sensible to. Trying a
+// finished one again deletes its file and fetches it anew, so that's only
+// offered when nothing else is selected.
+const FITS = {
+  pause: (j) => j.status === 'active' || j.status === 'queued',
+  resume: (j) => j.status === 'paused' || j.status === 'failed',
+  retry: (j) => j.status === 'failed' || j.status === 'canceled',
+  cancel: (j) => !over(j),
+  remove: () => true,
+};
+function fitting(action) {
+  const jobs = [...state.selected].map((id) => state.jobs.get(id)).filter(Boolean);
+  const some = jobs.filter(FITS[action]);
+  return some.length || action !== 'retry' || !jobs.every((j) => j.status === 'completed') ? some : jobs;
+}
+
+function renderSelection() {
+  const n = state.selected.size;
+  document.body.classList.toggle('selecting', state.selecting);
+  $('selbar').hidden = !state.selecting;
+  for (const [id, row] of state.rows) showSelected(row, id);
+  if (!state.selecting) return;
+  const all = state.shown.length > 0 && state.shown.every((j) => state.selected.has(j.id));
+  $('sel-count').textContent = n ? n + ' selected' : 'Tap what you want to select';
+  $('sel-all').textContent = all ? 'Select none' : 'Select all';
+  $('sel-all').dataset.all = all ? '' : '1';
+  $('bulk').querySelectorAll('button').forEach((b) => (b.disabled = !fitting(b.dataset.action).length));
+}
+$('sel-start').addEventListener('click', () => { selectingAsked = true; startSelecting(); renderSelection(); });
+$('sel-clear').addEventListener('click', closeLayer);
+$('sel-all').addEventListener('click', () => {
+  const on = !!$('sel-all').dataset.all;
+  for (const j of state.shown) if (on) state.selected.add(j.id); else state.selected.delete(j.id);
+  selectingAsked = true;
+  renderSelection();
+});
+$('bulk').addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const jobs = fitting(b.dataset.action);
+  if (await jobAction(jobs.map((j) => j.id), b.dataset.action)) closeLayer();
+});
+
+// ---------- acting on downloads ----------
+
+// Says whether it was done, rather than thought better of.
+async function jobAction(ids, action) {
+  const jobs = ids.map((id) => state.jobs.get(id)).filter(Boolean);
+  const them = jobs.length === 1 ? '“' + jobName(jobs[0]) + '”' : count(jobs.length, 'download');
+  let purge = false;
+  if (action === 'remove') {
+    const how = await ask('Remove ' + them + '?', 'Taking ' + (jobs.length === 1 ? 'it' : 'them') + ' off the list leaves the files where they are. Deleted files can’t be brought back.', [
+      ['Remove from the list', 'list', 'primary'], ['Remove and delete the files', 'files', 'danger'],
+    ]);
+    if (!how) return false;
+    purge = how === 'files';
+  } else if (action === 'retry' && jobs.some((j) => j.status === 'completed')) {
+    const yes = await ask('Download ' + them + ' again?', 'The finished ' + (jobs.length === 1 ? 'file is' : 'files are') + ' replaced.', [['Download again', true, 'primary']]);
+    if (!yes) return false;
+  }
   try {
-    row.files = await api('GET', 'api/jobs/' + encodeURIComponent(id) + '/details');
-  } catch (err) {
-    row.files = { files: [], note: err.message };
-  }
-  if (row.open) renderDetails(row, id);
+    const r = await api('POST', 'api/jobs/action', { ids, action, purge });
+    if (r.failed.length) toast((r.failed.length > 1 ? r.failed.length + ' couldn’t be changed: ' : '') + r.failed[0].error, true);
+    else if (action === 'remove') toast(jobs.length === 1 ? 'Removed' : count(jobs.length, 'download') + ' removed');
+    return true;
+  } catch (err) { toast(err.message, true); return false; }
 }
 
-function renderDetails(row, id) {
-  const j = state.jobs.get(id);
+// ---------- speed ----------
+//
+// The last minute and a half of everything together, or as much of it as
+// the page has been open for. There's no scale beside it: pointing at a
+// moment reads its speed out in place of the current one.
+
+const SPAN = 90000;
+const trace = [];   // [when, bytes per second]
+let pointed = null; // where in it, from 0 to 1
+
+function renderMeter() {
+  let down = 0, up = 0, running = 0, waiting = 0, seeding = 0, left = 0;
+  for (const j of state.jobs.values()) {
+    down += j.speed || 0;
+    up += j.upload || 0;
+    if (j.status === 'active') { running++; left = j.eta < 0 || left < 0 ? -1 : Math.max(left, j.eta); }
+    if (j.status === 'queued') waiting++;
+    if (j.status === 'seeding') seeding++;
+  }
+  const on = running > 0 || (seeding > 0 && up > 0);
+  $('meter').hidden = !on;
+  document.body.classList.toggle('has-meter', on);
+  if (!on) { trace.length = 0; return; }
+  const what = running ? 'down' : 'up', now = Date.now();
+  if (trace.what !== what) { trace.length = 0; trace.what = what; }
+  trace.push([now, running ? down : up]);
+  while (trace[0][0] < now - SPAN) trace.shift();
+  trace.caption = running
+    ? joined([running + ' running', waiting > 0 ? waiting + ' waiting' : left > 0 && span(left) + ' left']) + (up > 0 ? '\nSending ' + rate(up) : '')
+    : 'Sending · ' + seeding + ' seeding';
+  drawMeter();
+}
+
+function drawMeter() {
+  if (!trace.length) return;
+  const [end, last] = trace[trace.length - 1], width = Math.max(end - trace[0][0], 5000);
+  const top = Math.max(1, ...trace.map(([, v]) => v)) * 1.12;
+  const x = (t) => 100 - ((end - t) / width) * 100, y = (v) => 100 - (v / top) * 100;
+  const path = trace.map(([t, v], i) => (i ? 'L' : 'M') + x(t).toFixed(2) + ' ' + y(v).toFixed(2)).join('');
+  $('m-line').setAttribute('d', path);
+  $('m-area').setAttribute('d', path + 'V100H' + x(trace[0][0]).toFixed(2) + 'Z');
+  let value = last, caption = trace.caption, mark = '';
+  if (pointed !== null) {
+    const t = end - (1 - pointed) * width;
+    const near = trace.reduce((a, b) => (Math.abs(b[0] - t) < Math.abs(a[0] - t) ? b : a));
+    value = near[1];
+    caption = Math.round((end - near[0]) / 1000) + ' s ago';
+    mark = 'M' + x(near[0]).toFixed(2) + ' 0V100';
+  }
+  $('m-at').setAttribute('d', mark);
+  // Twice a second is too fast to read.
+  if (pointed === null && drawMeter.at > end - 900) return;
+  drawMeter.at = pointed === null ? end : 0;
+  const [n, unit] = sized(value);
+  $('m-value').textContent = n;
+  $('m-unit').textContent = unit + '/s';
+  $('m-cap').textContent = caption;
+}
+const point = (e) => {
+  const r = $('m-graph').getBoundingClientRect();
+  pointed = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  drawMeter();
+};
+const unpoint = () => { pointed = null; drawMeter.at = 0; drawMeter(); };
+$('m-graph').addEventListener('pointermove', point);
+$('m-graph').addEventListener('pointerdown', point);
+for (const e of ['pointerleave', 'pointerup', 'pointercancel']) $('m-graph').addEventListener(e, unpoint);
+
+// ---------- a download, opened ----------
+//
+// Everything there is to know and do about one, its files with it. Those
+// are asked for every couple of seconds while it runs.
+
+const D = {
+  id: null,
+  data: null,        // its files, from .../details
+  final: '',         // the status those were last asked for in
+  picks: new Map(),  // files ticked otherwise than they're being downloaded
+  choice: null,      // a torrent's whole list, when it isn't running
+};
+
+function openDetail(id) {
+  const was = D.id;
+  document.body.classList.toggle('detail-open', !!id);
+  $('detail').hidden = !id;
+  if (id === was) return;
+  Object.assign(D, { id, data: null, final: '', choice: null });
+  D.picks.clear();
+  for (const [key, row] of state.rows) showSelected(row, key);
+  if (!id) {
+    const row = state.rows.get(was);
+    if (row) row.name.focus({ preventScroll: true });
+    return;
+  }
+  $('detail').scrollTop = 0;
+  $('d-bar').replaceChildren();
+  detailLast.last = {};
+  $('d-files').replaceChildren();
+  renderDetail();
+  loadDetail();
+  $('d-name').focus({ preventScroll: true });
+}
+$('d-close').addEventListener('click', goUp);
+
+const detailLast = { last: {} };
+function renderDetail() {
+  const j = state.jobs.get(D.id);
   if (!j) return;
-  if (row.choosing) { renderChooser(row, id); return; }
-  const info = el('dl', { class: 'kv' },
-    el('dt', { text: 'Source' }), el('dd', { text: j.source }),
-    el('dt', { text: 'Saved to' }), el('dd', { text: j.output || '—' }),
-    el('dt', { text: 'Started' }), el('dd', { text: new Date(j.created * 1000).toLocaleString() }));
-  const kids = [info];
-  const data = row.files;
-  if (!data) {
-    kids.push(el('p', { class: 'hint', text: 'Loading the file list…' }));
-  } else {
-    const files = data.files || [];
-    const done = files.filter((f) => f.length > 0 && f.done >= f.length).length;
-    const skipped = files.filter((f) => f.skipped).length;
-    const total = files.reduce((n, f) => n + (f.skipped ? 0 : Math.max(0, f.length)), 0);
-    const parts = [files.length + ' file' + (files.length === 1 ? '' : 's')];
-    if (total) parts.push(bytes(total) + (skipped ? ' selected' : ''));
-    if (files.length > 1) parts.push(done + ' finished');
-    if (skipped) parts.push(skipped + ' skipped');
-    const summary = el('p', { class: 'fsum' }, parts.join(' · '));
-    // A running torrent's list is its whole list: files are ticked on and
-    // off right in it, as it downloads. Otherwise the choice is made from
-    // the torrent's metadata in a separate list.
-    const live = j.type === 'torrent' && data.live && files.length > 0;
-    if (!live) row.pick = null;
-    const pick = live ? (row.pick = row.pick || new Map()) : null;
-    const wants = (f) => (pick.has(f.index) ? pick.get(f.index) : !f.skipped);
-    const setWant = (f, v) => { if (v === !f.skipped) pick.delete(f.index); else pick.set(f.index, v); };
-    if (live) files.forEach((f) => { if (pick.has(f.index)) setWant(f, pick.get(f.index)); }); // drop changes that already took
-    if (live) {
-      summary.append(' ',
-        el('button', { type: 'button', class: 'linkish', text: 'Tick all', onclick: () => { files.forEach((f) => setWant(f, true)); renderDetails(row, id); } }), ' ',
-        el('button', { type: 'button', class: 'linkish', text: 'Untick all', onclick: () => { files.forEach((f) => setWant(f, false)); renderDetails(row, id); } }));
-    } else if (j.type === 'torrent') {
-      summary.append(' ', el('button', { type: 'button', class: 'linkish', text: 'Choose files…', onclick: () => startChoosing(row, id) }));
-    }
-    kids.push(summary);
-    if (data.note) kids.push(el('p', { class: 'hint', text: data.note }));
-    if (live && pick.size) kids.push(pickBar(row, id, files, wants));
-    if (files.length) {
-      kids.push(el('div', { class: 'ftable' }, el('table', {},
-        el('thead', {}, el('tr', {}, live ? el('th', { class: 'c-check' }) : null, el('th', { text: 'File' }), el('th', { text: 'Progress' }), el('th', { class: 'num', text: 'Size' }))),
-        el('tbody', {}, ...files.map((f, i) => {
-          let tick = null;
-          if (live) {
-            tick = el('input', { type: 'checkbox', checked: wants(f), 'aria-label': 'Download ' + f.path });
-            tick.addEventListener('click', () => {
-              if (shiftHeld && row.pickAnchor != null) selectRange(files.map((_, k) => k), row.pickAnchor, i, tick.checked, (k, v) => setWant(files[k], v));
-              setWant(f, tick.checked);
-              row.pickAnchor = i;
-              shiftHeld = false;
-              renderDetails(row, id);
-            });
-          }
-          f.done = f.done || 0; // left out of the JSON when nothing has arrived yet
-          const known = f.length > 0;
-          const p = known ? Math.min(100, (f.done / f.length) * 100) : 0;
-          const fill = el('i');
-          fill.style.width = p.toFixed(1) + '%';
-          const fs = f.skipped ? 'skipped' : (known && f.done >= f.length ? 'done' : (f.done > 0 ? 'part' : 'none'));
-          return el('tr', { class: 'f-' + fs + (live && pick.has(f.index) ? ' f-changed' : '') },
-            live ? el('td', { class: 'c-check' }, tick) : null,
-            el('td', { class: 'fname', text: f.path }),
-            el('td', { class: 'fprog' }, f.skipped ? el('span', { class: 'hint', text: 'skipped' })
-              : !known ? el('span', { class: 'hint', text: 'so far' })
-              : el('div', { class: 'fbar' }, el('div', { class: 'bar st-' + (fs === 'done' ? 'completed' : 'active') }, fill), el('small', { text: known ? p.toFixed(p < 10 && p > 0 ? 1 : 0) + '%' : '' }))),
-            el('td', { class: 'num', text: known ? (fs === 'done' || f.skipped ? bytes(f.length) : bytes(f.done) + ' / ' + bytes(f.length)) : bytes(f.done) }));
-        })))));
-    }
-  }
-  // Keep the file list where it was scrolled to across the refreshes.
-  const old = row.detailBody.querySelector('.ftable');
-  const top = old ? old.scrollTop : 0;
-  row.detailBody.replaceChildren(...kids);
-  const now = row.detailBody.querySelector('.ftable');
-  if (now && top) now.scrollTop = top;
-}
+  const id = j.id, row = detailLast;
+  $('detail').dataset.s = j.status;
+  set(row, 'icon', jobIcon(j), (v) => $('d-tile').replaceChildren(icon(v)));
+  set(row, 'name', jobName(j), (v) => ($('d-name').textContent = v));
+  set(row, 'line', j.status === 'failed' ? WORDS.failed : jobLine(j), (v) => ($('d-line').textContent = v));
+  set(row, 'error', j.status === 'failed' ? j.error || '' : '', (v) => { $('d-error').textContent = v; $('d-error').hidden = !v; });
+  set(row, 'part', partOf(j), (v) => setBar($('d-bar'), v));
 
-// pickBar holds the changes ticked in a running torrent's file list
-// until they're applied, so a run of clicks becomes one switch.
-function pickBar(row, id, files, wants) {
-  const on = files.filter(wants);
-  const size = on.reduce((n, f) => n + Math.max(0, f.length), 0);
-  const msg = el('span', { class: 'msg' });
-  const apply = el('button', { type: 'button', class: 'primary', text: 'Apply', disabled: on.length === 0 });
-  apply.addEventListener('click', async () => {
-    apply.disabled = true;
-    say2(msg, 'Applying…');
-    const want = [];
-    for (const f of files) want[f.index] = wants(f);
-    try {
-      await api('POST', 'api/jobs/' + encodeURIComponent(id) + '/select', { torrent_files: selectionSpec(Array.from(want, Boolean)) });
-      row.pick = null;
-      loadDetails(row, id);
-    } catch (err) { say2(msg, err.message, 'err'); apply.disabled = false; }
+  const step = nextStep(j), opens = phoneFile(j), plays = !opens && playable(j, D.data && D.data.files);
+  set(row, 'acts', [j.status, step && step[0], opens, plays].join(), () => {
+    const acts = [];
+    const add = (label, name, action, cls) => acts.push(button(label, name, () => jobAction([id], action), cls));
+    if (opens) acts.push(button('Open', 'open', () => openFile(opens), 'primary'));
+    if (plays) acts.push(button('Play', 'play', () => play(state.jobs.get(id)), over(j) ? 'primary' : ''));
+    if (step) add(step[1], step[2], step[0], step[0] === 'resume' || step[0] === 'retry' ? 'primary' : '');
+    if (j.status === 'completed') add('Download again', 'retry', 'retry');
+    else if (step && step[0] === 'resume') add('Start over', 'retry', 'retry');
+    if (!over(j) && j.status !== 'seeding') add('Cancel', 'stop', 'cancel');
+    add('Remove', 'trash', 'remove', 'danger');
+    $('d-acts').replaceChildren(...acts);
   });
-  const n = row.pick.size;
-  return el('div', { class: 'pickbar' },
-    el('span', { text: n + ' change' + (n === 1 ? '' : 's') + ' · will download ' + on.length + ' of ' + files.length + ' files (' + bytes(size) + ')' }),
-    on.length === 0 ? el('span', { class: 'msg err', text: 'Tick at least one file.' }) : null,
-    el('span', { class: 'grow' }),
-    apply,
-    el('button', { type: 'button', text: 'Undo', onclick: () => { row.pick = null; renderDetails(row, id); } }),
-    msg);
+  set(row, 'facts', [j.source, j.output, j.via].join('\n'), () => {
+    const fact = (name, ...value) => [el('dt', { text: name }), el('dd', {}, ...value)];
+    // Where godl keeps a .torrent it was handed is of no interest.
+    const given = j.type === 'torrent' && /[\\/]uploads[\\/][0-9a-f]{8}-([^\\/]+)$/.exec(j.source);
+    const copy = el('button', { type: 'button', text: 'Copy', onclick: async () => {
+      if (await copyText(j.source)) { copy.textContent = 'Copied'; setTimeout(() => (copy.textContent = 'Copy'), 1800); }
+    } });
+    $('d-facts').replaceChildren(
+      ...fact(j.type === 'webdav' ? 'On the server' : j.via === 'torbox' ? 'From, by way of TorBox' : 'From', given ? given[1] : j.source, ' ', /^(https?|magnet):/i.test(j.source) ? copy : ''),
+      ...fact('Saved to', j.output || '—'),
+      ...fact('Added', new Date(j.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })));
+  });
+  if (D.data) renderFiles();
 }
 
-// ---------- choosing a torrent's files after it was added ----------
+async function loadDetail() {
+  const id = D.id, j = state.jobs.get(id);
+  if (!id || D.choice) return;
+  // A finished one's files don't change; no need to keep asking.
+  if (j && j.status === D.final && (over(j) || j.status === 'failed')) return;
+  let data;
+  try {
+    data = await api('GET', 'api/jobs/' + encodeURIComponent(id) + '/details');
+  } catch (err) {
+    data = { files: [], note: err.message };
+  }
+  if (D.id !== id) return;
+  D.data = data;
+  D.final = j ? j.status : '';
+  renderDetail();
+}
+setInterval(() => { if (!document.hidden) loadDetail(); }, 2000);
 
-async function startChoosing(row, id) {
-  row.choosing = { loading: true, files: [], err: '' };
-  renderDetails(row, id);
+// ---------- lists of files ----------
+
+function commonFolder(paths) {
+  let dir = paths[0].slice(0, paths[0].lastIndexOf('/') + 1);
+  for (const p of paths) while (!p.startsWith(dir)) dir = dir.slice(0, dir.lastIndexOf('/', dir.length - 2) + 1);
+  return dir;
+}
+
+function fileText(f) {
+  if (!(f.length > 0)) return f.done > 0 ? bytes(f.done) + ' so far' : '';
+  return f.done > 0 && f.done < f.length && !f.skipped ? percent(f.done, f.length) + ' of ' + bytes(f.length) : bytes(f.length);
+}
+
+// Files with how far each has got, and with boxes to tick if `choose` is
+// given, which hears of every one that's changed, or opened by `open`.
+// Torrents hold them in any order; by name they can be found. Updated in
+// place: there can be thousands, asked for every two seconds.
+function fileList(choose, open) {
+  const where = el('p', { class: 'f-in' }), ul = el('ul', { class: 'files' });
+  let rows = [], files = [], order = [], paths = [], anchor = null;
+  const make = (f, i, dir) => {
+    const rest = f.path.slice(dir.length), cut = rest.lastIndexOf('/') + 1;
+    const name = el('span', {}, cut ? el('em', { text: rest.slice(0, cut) }) : null, rest.slice(cut));
+    const text = el('small'), bar = el('div', { class: 'bar', 'aria-hidden': 'true' });
+    const box = choose ? el('input', { type: 'checkbox' }) : null;
+    if (box) {
+      box.addEventListener('click', () => {
+        setRange(files.map((_, k) => k), anchor, i, box.checked, (k, v) => choose(files[k], v));
+        anchor = i;
+        shiftHeld = false;
+        choose(null);
+      });
+    }
+    const inner = open ? el('button', { type: 'button', onclick: () => open(files[i]) }, name, text, icon('open')) : el(box ? 'label' : 'div', {}, box, name, text);
+    return { li: el('li', { class: 'file' }, inner, bar), box, text, bar, last: {} };
+  };
+  return {
+    nodes: [where, ul],
+    show(list, on, changed) {
+      const same = paths.length === list.length && paths.every((p, i) => p === list[i].path);
+      if (!same) {
+        paths = list.map((f) => f.path);
+        order = paths.map((_, i) => i).sort((a, b) => collator.compare(paths[a], paths[b]));
+      }
+      files = order.map((i) => list[i]);
+      if (!same) {
+        const dir = list.length > 1 ? commonFolder(paths) : (/^.*\//.exec(paths[0]) || [''])[0];
+        where.textContent = dir ? 'In ' + dir : '';
+        where.hidden = !dir;
+        anchor = null;
+        rows = files.map((f, i) => make(f, i, dir));
+        ul.classList.toggle('long', list.length > 100);
+        ul.replaceChildren(...rows.map((r) => r.li));
+      }
+      files.forEach((f, i) => {
+        const row = rows[i], wanted = !on || on(f), part = f.length > 0 ? (f.done || 0) / f.length : 0;
+        set(row, 'text', fileText(f), (v) => (row.text.textContent = v));
+        set(row, 'part', part > 0 && part < 1 ? part.toFixed(4) : '0', (v) => setBar(row.bar, v));
+        set(row, 'off', !wanted || (!on && !!f.skipped), (v) => row.li.classList.toggle('off', v));
+        set(row, 'changed', !!changed && changed(f), (v) => row.li.classList.toggle('changed', v));
+        if (row.box) set(row, 'on', wanted, (v) => (row.box.checked = v));
+        if (row.box && row.box.checked !== wanted) row.box.checked = wanted;
+      });
+    },
+  };
+}
+
+const sizeOf = (files) => files.reduce((n, f) => n + Math.max(0, f.length), 0);
+
+function renderFiles() {
+  const j = state.jobs.get(D.id), box = $('d-files');
+  if (!j) return;
+  // A running torrent's list is all of it, so files are ticked on and off
+  // right there. Otherwise its list is fetched to choose from.
+  const files = (D.choice || D.data).files || [], whole = !D.choice && j.type === 'torrent' && D.data.live;
+  const live = whole && files.length > 1, choosing = !!D.choice || live;
+  const others = j.type === 'torrent' && !choosing && !(whole && files.length);
+  if (!choosing) D.picks.clear();
+  // One file with the download's own name says nothing new.
+  box.hidden = !choosing && !others && files.length === 1 && base(files[0].path) === jobName(j);
+  const wants = (f) => (D.picks.has(f.index) ? D.picks.get(f.index) : !f.skipped);
+  const want = (f, v) => { if (v === !f.skipped) D.picks.delete(f.index); else D.picks.set(f.index, v); };
+  // Changes that have taken effect since aren't changes any more.
+  if (live) files.forEach((f) => { if (D.picks.has(f.index)) want(f, D.picks.get(f.index)); });
+
+  // Built once for each of these, then only filled in.
+  const opens = !choosing && state.info.android && j.status === 'completed';
+  const kind = [D.id, choosing, !!D.choice, others, opens].join();
+  if (box.dataset.kind !== kind || !box.children.length) {
+    box.dataset.kind = kind;
+    const list = fileList(choosing ? (f, v) => (f ? want(f, v) : renderFiles()) : null, opens ? (f) => openFile(j.output + '/' + f.path) : null);
+    const all = (v) => () => { D.view.files.forEach((f) => D.view.want(f, v)); renderFiles(); };
+    const sum = el('strong');
+    const head = el('div', { class: 'f-head' }, sum,
+      choosing ? button('All', '', all(true), 'quiet') : null,
+      choosing ? button('None', '', all(false), 'quiet') : null,
+      others ? button('Choose files…', '', startChoosing, 'quiet') : null);
+    const note = el('p', { class: 'hint' }), text = el('p'), msg = el('p', { class: 'msg', role: 'status' });
+    const apply = button('', '', applyChoice, 'primary');
+    const bar = el('div', { class: 'apply' }, text, el('div', { class: 'acts' }, apply, button(D.choice ? 'Cancel' : 'Undo', '', stopChoosing)), msg);
+    D.view = { list, sum, note, text, msg, apply, bar };
+    box.replaceChildren(head, note, bar, ...list.nodes);
+  }
+  const v = D.view;
+  v.files = files;
+  v.want = want;
+  v.wants = wants;
+  const chosen = files.filter(wants), done = files.filter((f) => f.length > 0 && f.done >= f.length).length;
+  v.sum.textContent = D.choice || !files.length ? 'Files' : joined([count(files.length, 'file'), sizeOf(chosen) > 0 && bytes(sizeOf(chosen)), files.length > 1 && done > 0 && done < files.length && done + ' finished']);
+  v.note.textContent = (D.choice ? D.choice.note : D.data.note) || '';
+  v.note.hidden = !v.note.textContent;
+  v.bar.hidden = !(D.choice ? files.length : D.picks.size);
+  v.text.textContent = chosen.length ? count(chosen.length, 'file') + ' of ' + files.length + ' will be downloaded, ' + bytes(sizeOf(chosen)) + '.' : 'Tick at least one file.';
+  v.apply.textContent = D.choice ? 'Download ' + count(chosen.length, 'file') : 'Apply';
+  v.apply.disabled = !chosen.length || D.applying;
+  v.list.nodes.forEach((n) => (n.hidden = !files.length));
+  if (files.length) v.list.show(files, choosing ? wants : null, (f) => D.picks.has(f.index));
+}
+
+async function startChoosing() {
+  const id = D.id, j = state.jobs.get(id);
+  D.picks.clear();
+  D.choice = { files: [], note: j.status !== 'active' && j.source.startsWith('magnet:') ? 'Asking other people for the list of files. That can take a minute…' : 'Getting the list of files…' };
+  renderFiles();
+  let choice;
   try {
     const r = await api('GET', 'api/jobs/' + encodeURIComponent(id) + '/torrent-choice');
-    if (!row.choosing) return;
-    row.choosing = { loading: false, files: r.files.map((f) => ({ ...f, on: !f.skipped })), err: '' };
+    choice = { files: r.files, note: j.status === 'completed' || j.status === 'seeding'
+      ? 'This torrent has finished. It starts again to fetch what you add; files already here aren’t downloaded twice.'
+      : 'What’s already here of the files you leave out is kept.' };
+  } catch (err) { choice = null; toast('Couldn’t list the files: ' + err.message, true); }
+  if (D.id !== id || !D.choice) return;
+  D.choice = choice;
+  renderFiles();
+}
+function stopChoosing() {
+  D.choice = null;
+  D.picks.clear();
+  D.final = '';
+  renderFiles();
+  loadDetail();
+}
+async function applyChoice() {
+  const { files, wants, msg } = D.view, on = [];
+  for (const f of files) on[f.index] = wants(f);
+  D.applying = true;
+  say(msg, 'Applying…');
+  try {
+    await api('POST', 'api/jobs/' + encodeURIComponent(D.id) + '/select', { torrent_files: selectionSpec(Array.from(on, Boolean)) });
+    D.applying = false;
+    say(msg, '');
+    stopChoosing();
   } catch (err) {
-    if (!row.choosing) return;
-    row.choosing = { loading: false, files: [], err: err.message };
+    D.applying = false;
+    renderFiles();
+    say(msg, err.message, 'err');
   }
-  renderDetails(row, id);
 }
 
-function renderChooser(row, id) {
-  const c = row.choosing;
-  const close = () => { row.choosing = null; renderDetails(row, id); loadDetails(row, id); };
-  if (c.loading) {
-    const j = state.jobs.get(id);
-    const slow = j && j.status !== 'active' && j.source.startsWith('magnet:');
-    row.detailBody.replaceChildren(el('p', { class: 'hint', text: slow ? 'Getting the file list from peers (can take up to a minute)…' : 'Loading the file list…' }),
-      el('button', { type: 'button', text: 'Cancel', onclick: close }));
-    return;
-  }
-  if (c.err) {
-    row.detailBody.replaceChildren(el('p', { class: 'msg err', text: 'Couldn\u2019t list the files: ' + c.err }),
-      el('button', { type: 'button', text: 'Back', onclick: close }));
-    return;
-  }
-  const count = el('strong');
-  const apply = el('button', { type: 'button', class: 'primary' });
-  const msg = el('span', { class: 'msg' });
-  const refresh = () => {
-    const on = c.files.filter((f) => f.on);
-    const size = on.reduce((n, f) => n + f.length, 0);
-    count.textContent = on.length + ' of ' + c.files.length + ' files selected · ' + bytes(size);
-    apply.textContent = 'Download ' + on.length + ' file' + (on.length === 1 ? '' : 's');
-    apply.disabled = on.length === 0;
-  };
-  let anchor = null;
-  const boxes = c.files.map((f, i) => {
-    const box = el('input', { type: 'checkbox', checked: f.on });
-    box.addEventListener('click', () => {
-      if (shiftHeld && anchor !== null) selectRange(c.files.map((_, k) => k), anchor, i, box.checked, (k, v) => { c.files[k].on = v; boxes[k].checked = v; });
-      f.on = box.checked;
-      anchor = i;
-      shiftHeld = false;
-      refresh();
-    });
-    return box;
-  });
-  const setAll = (v) => { c.files.forEach((f, k) => { f.on = v; boxes[k].checked = v; }); refresh(); };
-  apply.addEventListener('click', async () => {
-    apply.disabled = true;
-    say2(msg, 'Applying…');
-    try {
-      await api('POST', 'api/jobs/' + encodeURIComponent(id) + '/select', { torrent_files: selectionSpec(c.files.map((f) => f.on)) });
-      close();
-    } catch (err) { say2(msg, err.message, 'err'); apply.disabled = false; }
-  });
-  const list = el('ul', {}, ...c.files.map((f, i) => el('li', {}, el('label', {}, boxes[i],
-    el('span', { text: f.path }),
-    el('em', { text: f.done > 0 && f.done < f.length ? bytes(f.done) + ' / ' + bytes(f.length) : bytes(f.length) })))));
-  const j = state.jobs.get(id);
-  const note = j && (j.status === 'completed' || j.status === 'seeding')
-    ? 'This torrent has finished: applying starts it again to fetch any files you add. Files already on disk aren\u2019t downloaded twice.'
-    : 'Unticked files stop downloading; what\u2019s already on disk of them is kept.';
-  row.detailBody.replaceChildren(el('div', { class: 'filepick' },
-    el('div', { class: 'row' }, count, el('span', { class: 'grow' }),
-      el('button', { type: 'button', text: 'All', onclick: () => setAll(true) }),
-      el('button', { type: 'button', text: 'None', onclick: () => setAll(false) })),
-    list,
-    el('p', { class: 'hint', text: note }),
-    el('div', { class: 'row' }, apply, el('button', { type: 'button', text: 'Cancel', onclick: close }), msg)));
-  refresh();
-}
-
-function say2(node, text, kind) {
-  node.textContent = text || '';
-  node.classList.toggle('err', kind === 'err');
-}
-
-// selectionSpec writes a choice as --files: runs of files as ranges
-// ("1-40,43"), or "" for every file.
+// A choice as --files takes it: runs of files as ranges ("1-40,43"), or
+// "" for every file.
 function selectionSpec(on) {
   if (on.every(Boolean)) return '';
   const parts = [];
@@ -534,472 +1036,354 @@ function selectionSpec(on) {
   return parts.join(',');
 }
 
-setInterval(() => {
-  if (document.hidden) return;
-  for (const [id, row] of state.rows) {
-    if (!row.open || row.choosing) continue;
-    const j = state.jobs.get(id);
-    // A finished job's files don't change; no need to keep asking.
-    if (j && row.files && (j.status === 'completed' || j.status === 'failed' || j.status === 'canceled') && row.filesFinal === j.status) continue;
-    if (j) row.filesFinal = j.status;
-    loadDetails(row, id);
-  }
-}, 2000);
+// ---------- adding a download ----------
 
-// set changes a text or class only when it differs, so a 500 ms feed
-// over a long list touches almost nothing in the page.
-function set(row, key, value, apply) {
-  if (row.last[key] === value) return;
-  row.last[key] = value;
-  apply(value);
-}
-
-function updateRow(row, j) {
-  set(row, 'name', jobName(j), (v) => (row.name.textContent = v));
-  set(row, 'src', j.type + (j.via === 'torbox' ? ' via TorBox' : '') + ' · ' + j.source, (v) => { row.src.textContent = v; row.src.title = j.source; });
-  set(row, 'err', j.status === 'failed' ? j.error || '' : '', (v) => { row.err.textContent = v; row.err.hidden = !v; });
-  set(row, 'status', j.status, (v) => {
-    row.chip.textContent = v;
-    row.chip.className = 'chip st-' + v;
-    row.bar.className = 'bar st-' + v;
-  });
-  const known = j.total > 0;
-  const p = known ? Math.min(100, (j.done / j.total) * 100) : 0;
-  set(row, 'unknown', !known && j.status === 'active', (v) => row.bar.classList.toggle('unknown', v));
-  set(row, 'pct', known ? p.toFixed(1) : '', (v) => (row.fill.style.width = (v || 0) + '%'));
-  let detail = known ? bytes(j.done) + ' of ' + bytes(j.total) + ' · ' + p.toFixed(1) + '%' : (j.done ? bytes(j.done) : '');
-  if (j.status === 'seeding') detail = 'ratio ' + (j.ratio || 0).toFixed(2);
-  // While TorBox is still fetching it, nothing has come here yet: say
-  // what TorBox is doing instead of "0 B of …".
-  if (j.phase && j.phase.startsWith('TorBox') && j.status === 'active') detail = j.phase;
-  set(row, 'detail', detail, (v) => (row.pct.textContent = v));
-  set(row, 'speed', j.status === 'seeding' ? '↑ ' + speed(j.upload) : speed(j.speed), (v) => (row.spd.textContent = v));
-  set(row, 'eta', j.status === 'active' ? eta(j.eta) : '', (v) => (row.left.textContent = v));
-  set(row, 'play', playable(j), (v) => (row.play.hidden = !v));
-  const label = { active: 'Pause', queued: 'Pause', seeding: 'Stop seeding', paused: 'Resume', failed: 'Retry', canceled: 'Retry' }[j.status] || '';
-  set(row, 'toggle', label, (v) => { row.toggle.textContent = v; row.toggle.hidden = !v; });
-  const sel = state.selected.has(j.id);
-  set(row, 'sel', sel, (v) => { row.check.checked = v; row.tr.classList.toggle('sel', v); });
-}
-
-function renderJobs() {
-  const body = $('job-rows');
-  const list = filtered();
-  const keep = new Set(list.map((j) => j.id));
-  for (const [id, row] of state.rows) {
-    if (!state.jobs.has(id)) { row.tr.remove(); row.detail.remove(); state.rows.delete(id); }
-    else if (!keep.has(id)) { row.tr.remove(); row.detail.remove(); }
-  }
-  let prev = null;
-  for (const j of list) {
-    let row = state.rows.get(j.id);
-    if (!row) { row = makeRow(j); state.rows.set(j.id, row); }
-    updateRow(row, j);
-    const want = prev ? prev.nextSibling : body.firstChild;
-    if (want !== row.tr) body.insertBefore(row.tr, want);
-    prev = row.tr;
-    if (row.open) {
-      if (row.tr.nextSibling !== row.detail) body.insertBefore(row.detail, row.tr.nextSibling);
-      prev = row.detail;
-    } else if (row.detail.parentNode) {
-      row.detail.remove();
-    }
-  }
-  $('jobs-empty').hidden = state.jobs.size > 0;
-  $('jobs-nomatch').hidden = state.jobs.size === 0 || list.length > 0;
-  renderSelection();
-}
-
-let jobAnchor = null;
-
-function selectJob(id, on) {
-  const set = (k, v) => (v ? state.selected.add(k) : state.selected.delete(k));
-  if (!(shiftHeld && selectRange(filtered().map((j) => j.id), jobAnchor, id, on, set))) set(id, on);
-  jobAnchor = id;
-  shiftHeld = false;
-  renderSelection();
-}
-
-function setAllJobs(on) {
-  for (const j of filtered()) on ? state.selected.add(j.id) : state.selected.delete(j.id);
-  if (!on) state.selected.clear();
-  renderSelection();
-}
-
-function renderSelection() {
-  const n = state.selected.size;
-  const visible = filtered();
-  const allOn = visible.length > 0 && visible.every((j) => state.selected.has(j.id));
-  $('sel-count').textContent = n + ' selected';
-  $('selbar').hidden = n === 0;
-  if (n === 0) $('confirm').hidden = true;
-  document.body.classList.toggle('has-selbar', n > 0);
-  $('sel-all').hidden = allOn;
-  $('sel-all').textContent = 'Select all ' + visible.length;
-  $('sel-start').hidden = n > 0 || visible.length < 2;
-  $('check-all').checked = allOn;
-  $('check-all').indeterminate = n > 0 && !allOn;
-  for (const [id, row] of state.rows) {
-    const s = state.selected.has(id);
-    set(row, 'sel', s, (v) => { row.check.checked = v; row.tr.classList.toggle('sel', v); });
-  }
-}
-
-$('job-filter').addEventListener('input', renderJobs);
-$('job-state').addEventListener('change', renderJobs);
-$('check-all').addEventListener('change', (e) => setAllJobs(e.target.checked));
-$('sel-start').addEventListener('click', () => setAllJobs(true));
-$('sel-all').addEventListener('click', () => setAllJobs(true));
-$('sel-clear').addEventListener('click', () => setAllJobs(false));
-
-let pendingConfirm = null;
-function confirmThen(text, fn) {
-  $('confirm-text').textContent = text;
-  $('confirm').hidden = false;
-  pendingConfirm = fn;
-  $('confirm-no').focus();
-}
-$('confirm-yes').addEventListener('click', () => { $('confirm').hidden = true; const f = pendingConfirm; pendingConfirm = null; if (f) f(); });
-$('confirm-no').addEventListener('click', () => { $('confirm').hidden = true; pendingConfirm = null; });
-
-async function jobAction(ids, action, purge) {
-  try {
-    const r = await api('POST', 'api/jobs/action', { ids, action, purge: !!purge });
-    if (r.failed && r.failed.length) banner(r.failed.length + ' could not be changed: ' + r.failed[0].error, true);
-    // Done with that selection, as the dashboard is after a bulk action.
-    if (ids.length > 1 || action === 'remove') ids.forEach((id) => state.selected.delete(id));
-    renderSelection();
-  } catch (e) { banner(e.message, true); }
-}
-
-$('bulk').addEventListener('click', (e) => {
-  const act = e.target.dataset && e.target.dataset.action;
-  if (!act) return;
-  const ids = [...state.selected];
-  const n = ids.length + ' download' + (ids.length === 1 ? '' : 's');
-  if (act === 'remove') confirmThen('Remove ' + n + ' from the list? The files stay on disk.', () => jobAction(ids, 'remove'));
-  else if (act === 'purge') confirmThen('Remove ' + n + ' and delete the downloaded files?', () => jobAction(ids, 'remove', true));
-  else jobAction(ids, act);
-});
-
-// ---------- new download ----------
+const KINDS = {
+  url: { hint: 'Any file on the web, saved as it is.', links: 'Links, one per line', output: 'Save to', submit: 'Start download' },
+  social: { hint: 'Video or sound from YouTube and the many other sites that yt-dlp knows.', links: 'Links, one per line', output: 'Save to folder', submit: 'Start download' },
+  torrent: { hint: 'A magnet link, or a .torrent file or a link to one.', links: 'Links, one per line', output: 'Save to folder', submit: 'Start download' },
+  watch: { hint: 'Plays here in the page, without saving it.', links: 'Link', submit: 'Watch' },
+};
+const VIDEO_SITES = /^https?:\/\/([\w-]+\.)*(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|twitch\.tv|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|twitter\.com|x\.com|reddit\.com|soundcloud\.com|bandcamp\.com|mixcloud\.com|bilibili\.com|rumble\.com|odysee\.com|streamable\.com|ted\.com)(\/|$)/i;
+const isTorrent = (s) => /^magnet:|\.torrent([?#]|$)/i.test(s);
+const kindOf = (link) => (isTorrent(link) ? 'torrent' : VIDEO_SITES.test(link) && !state.info.android ? 'social' : 'url');
 
 let kind = 'url';
-const kindText = {
-  url: { hint: 'Any direct http(s) address. Several links, one per line, each become their own download.', links: 'Links, one per line', output: 'Save to (a file for one link, a folder for several)', submit: 'Start download' },
-  social: { hint: 'YouTube and the many other sites yt-dlp supports.', links: 'Links, one per line', output: 'Save to folder', submit: 'Start download' },
-  torrent: { hint: 'A magnet link or the path of a .torrent file on the godl machine — or upload one.', links: 'Magnet links or .torrent paths, one per line', output: 'Save to folder', submit: 'Start download' },
-  watch: { hint: 'Plays the video here in the page without saving it.', links: 'Link to watch', output: '', submit: 'Watch' },
-};
+let kindChosen = false;   // by hand; until then the links decide
 
-// How a torrent is downloaded: offered only once a TorBox key is saved.
-// The default setting picks the first choice; what the user ticks then
-// sticks for the rest of the visit.
-let viaTouched = false;
-function renderVia() {
-  const s = (state.info && state.info.settings) || {};
-  $('torrent-via').hidden = !s.torbox_key_set;
-  if (!s.torbox_key_set) { $('via-p2p').checked = true; }
-  else if (!viaTouched) { $(s.torbox_default ? 'via-torbox' : 'via-p2p').checked = true; }
-  const tb = viaChoice() === 'torbox';
-  $('seed-opts').classList.toggle('off', tb);
-  // Seeding is all "More options" holds for a torrent, and TorBox
-  // torrents aren't seeded from here.
-  $('adv').hidden = kind === 'torrent' && tb;
-  if (!tb) say('torbox-cached', '');
+// .torrent files handed over here. godl has them by now, under names of
+// its own making; what's shown is what they were called.
+let given = [];   // {name, path}
+const newLinks = () => [...given.map((g) => g.path), ...lines($('new-links').value)];
+function renderGiven() {
+  $('new-given').replaceChildren(...given.map((g) => el('li', {}, icon('torrent'), el('span', { text: g.name }),
+    el('button', { type: 'button', class: 'ib', 'aria-label': 'Leave out ' + g.name, title: 'Leave out', onclick: () => {
+      given = given.filter((x) => x !== g);
+      renderGiven();
+      linksChanged();
+    } }, icon('close')))));
 }
-const viaChoice = () => ($('torrent-via').hidden ? '' : ($('via-torbox').checked ? 'torbox' : 'p2p'));
+
+// How a torrent is downloaded is only a question once there's a TorBox
+// key. The settings answer it until it's answered here.
+let viaTouched = false;
+const viaChoice = () => ($('torrent-via').hidden ? '' : $('via-torbox').checked ? 'torbox' : 'p2p');
+function renderVia() {
+  const s = state.info.settings;
+  $('torrent-via').hidden = !s.torbox_key_set;
+  if (!s.torbox_key_set) $('via-p2p').checked = true;
+  else if (!viaTouched) $(s.torbox_default ? 'via-torbox' : 'via-p2p').checked = true;
+  // Seeding is all there is under More options for a torrent, and TorBox
+  // torrents aren't seeded from here.
+  $('adv').hidden = kind === 'torrent' && viaChoice() === 'torbox';
+  if (viaChoice() !== 'torbox') say($('torbox-cached'), '');
+}
 document.querySelectorAll('#torrent-via input').forEach((r) => r.addEventListener('change', () => { viaTouched = true; renderVia(); checkCached(); }));
 
-// checkCached tells the user when TorBox already has the torrent, so
-// it'll be ready straight away.
+// Says when TorBox already has the torrent, as it's then ready at once.
 let cachedSeq = 0;
 async function checkCached() {
-  const srcs = lines($('new-links').value);
-  if (viaChoice() !== 'torbox' || srcs.length !== 1 || !isTorrentSource(srcs[0])) { say('torbox-cached', ''); return; }
-  const seq = ++cachedSeq;
-  say('torbox-cached', 'Checking TorBox…');
+  const [source, more] = newLinks(), note = $('torbox-cached'), seq = ++cachedSeq;
+  if (kind !== 'torrent' || viaChoice() !== 'torbox' || !source || more || !isTorrent(source)) { say(note, ''); return; }
+  say(note, 'Asking TorBox…');
   try {
-    const r = await api('POST', 'api/torbox/cached', { source: srcs[0] });
+    const r = await api('POST', 'api/torbox/cached', { source });
     if (seq !== cachedSeq) return;
-    say('torbox-cached', r.cached ? 'TorBox already has this torrent: it will be ready straight away.' : 'TorBox doesn’t have this one yet: it downloads it first, then it comes here.', r.cached ? 'ok' : '');
-  } catch (err) { if (seq === cachedSeq) say('torbox-cached', ''); }
+    if (r.cached) say(note, 'TorBox already has this one: it’s ready straight away.', 'ok');
+    else say(note, 'TorBox doesn’t have this one yet: it fetches it first.');
+  } catch { if (seq === cachedSeq) say(note, ''); }
 }
 
 function setKind(k) {
   kind = k;
-  document.querySelectorAll('#new-kind button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.kind === k)));
-  const t = kindText[k];
-  $('new-hint').textContent = t.hint;
+  const t = KINDS[k], links = newLinks();
+  document.querySelectorAll('#new-kind button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.kind === k)));
+  const mixed = !kindChosen && new Set(links.map(kindOf)).size > 1;
+  const page = state.info.android && k === 'url' && links.some((l) => VIDEO_SITES.test(l));
+  $('new-hint').textContent = mixed ? 'Files, videos and torrents together: each is fetched its own way.'
+    : page ? 'The Android app can’t get videos out of sites like this one yet. It would save the web page itself.' : t.hint;
   $('links-label').textContent = t.links;
-  $('output-label').textContent = t.output;
-  $('new-submit').textContent = t.submit;
-  $('new-submit').disabled = false;
-  if (k === 'torrent') { loadTorrentFiles(false); checkCached(); }
-  $('new-links').rows = k === 'watch' ? 1 : 4;
+  $('output-label').textContent = t.output || '';
   $('f-quality').hidden = !(k === 'social' || k === 'watch');
   $('f-watch-cookies').hidden = k !== 'watch';
   $('torrent-extra').hidden = k !== 'torrent';
   $('dl-fields').hidden = k === 'watch';
-  $('adv').hidden = false;
-  document.querySelectorAll('#adv > div').forEach((d) => {
-    d.hidden = !d.className.split(' ').includes('kind-' + k);
-  });
-  if (k === 'torrent') renderVia();
-  say('new-msg', '');
+  document.querySelectorAll('#adv > div').forEach((d) => (d.hidden = !d.className.split(' ').includes('kind-' + k)));
+  renderVia();
+  renderPick();
 }
-document.querySelectorAll('#new-kind button').forEach((b) => b.addEventListener('click', () => setKind(b.dataset.kind)));
+document.querySelectorAll('#new-kind button').forEach((b) => b.addEventListener('click', () => { kindChosen = true; setKind(b.dataset.kind); linksChanged(); }));
 
-// The Android app calls this with a link that another app shared.
-window.godlShare = (link) => {
-  location.hash = 'new';
-  setKind(/^magnet:|\.torrent([?#]|$)/i.test(link) ? 'torrent' : 'url');
-  $('new-links').value = link;
-  $('new-links').dispatchEvent(new Event('input', { bubbles: true }));
-};
+// The files of the one torrent entered, fetched as soon as it is, all of
+// them ticked.
+let picked = null;   // {source, path, name, files, off}
+let pickSeq = 0;     // the latest request; answers to earlier ones are dropped
+let pickView = null;
 
-const lines = (text) => text.split('\n').map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
-
-// The torrent file picker. As soon as one torrent is entered (pasted,
-// typed, or uploaded) its file list is fetched and shown, every file
-// ticked; the user can untick some, clear them all, or tick them all
-// back. `picked` is the list on show and the source it belongs to.
-let picked = null;
-let pickSeq = 0; // the latest request; older answers are ignored
-
-const isTorrentSource = (s) => s.startsWith('magnet:') || /\.torrent$/i.test(s);
-
-async function loadTorrentFiles(force) {
-  const srcs = lines($('new-links').value);
-  if (srcs.length !== 1 || !isTorrentSource(srcs[0])) {
+async function loadPick() {
+  const srcs = kind === 'torrent' ? newLinks() : [], source = srcs[0], note = $('torrent-status');
+  if (srcs.length !== 1 || !isTorrent(source)) {
+    pickSeq++;
     picked = null;
-    $('torrent-pick').hidden = true;
-    say('torrent-status', srcs.length > 1 ? 'Several torrents: each downloads every file. Add them one at a time to choose files.' : '');
+    say(note, srcs.length > 1 ? 'Each of these downloads all its files. Add them one at a time to choose.' : '');
+    renderPick();
     return;
   }
-  const source = srcs[0];
-  if (!force && picked && picked.source === source) return;
+  if (picked && picked.source === source) return;
   const seq = ++pickSeq;
   picked = null;
-  $('torrent-pick').hidden = true;
-  say('torrent-status', source.startsWith('magnet:') ? 'Getting the file list from peers (can take up to a minute)…' : 'Reading the torrent…');
+  renderPick();
+  say(note, source.startsWith('magnet:') ? 'Asking other people for the list of files. That can take a minute; you can also start without it.' : 'Reading the torrent…');
   try {
     const r = await api('POST', 'api/torrent/files', { source });
-    if (seq !== pickSeq || lines($('new-links').value)[0] !== source) return;
-    picked = { source, files: r.files, name: r.name };
-    $('torrent-files').replaceChildren(...r.files.map((f) => el('li', {}, el('label', {},
-      el('input', { type: 'checkbox', checked: true, value: String(f.index + 1), 'data-size': String(f.length) }),
-      el('span', { text: f.path }), el('em', { text: bytes(f.length) })))));
-    $('torrent-pick').hidden = r.files.length < 2;
-    say('torrent-status', r.files.length < 2 ? r.name + ' is a single file.' : '');
-    updatePickSummary();
+    if (seq !== pickSeq) return;
+    picked = { source, path: r.source, name: r.name, files: r.files, off: new Set() };
+    say(note, r.files.length === 1 ? r.name + ', ' + bytes(r.files[0].length) : '');
   } catch (err) {
-    if (seq === pickSeq) say('torrent-status', 'Couldn\u2019t list the files (' + err.message + '). Starting downloads every file.', 'err');
+    if (seq === pickSeq) say(note, 'Couldn’t list its files: ' + err.message, 'err');
   }
+  renderPick();
 }
 
-function updatePickSummary() {
-  if (!picked) return;
-  const boxes = [...$('torrent-files').querySelectorAll('input')];
-  const on = boxes.filter((c) => c.checked);
-  const size = on.reduce((n, c) => n + +c.dataset.size, 0);
-  $('torrent-name').textContent = picked.name + ' — ' + on.length + ' of ' + boxes.length + ' files selected · ' + bytes(size);
-  $('new-submit').textContent = on.length === boxes.length ? 'Start download' : 'Start download (' + on.length + ' file' + (on.length === 1 ? '' : 's') + ')';
-  $('new-submit').disabled = on.length === 0;
+function renderPick() {
+  const box = $('torrent-pick'), some = picked && picked.files.length > 1 && kind === 'torrent';
+  box.hidden = !some;
+  if (some && (!pickView || pickView.of !== picked)) {
+    const p = picked, all = (v) => () => { p.files.forEach((f) => (v ? p.off.delete(f.index) : p.off.add(f.index))); renderPick(); };
+    const list = fileList((f, v) => { if (!f) renderPick(); else if (v) p.off.delete(f.index); else p.off.add(f.index); });
+    pickView = { of: p, list, sum: el('strong') };
+    box.replaceChildren(el('div', { class: 'f-head' }, pickView.sum, button('All', '', all(true), 'quiet'), button('None', '', all(false), 'quiet')), ...list.nodes);
+  }
+  const on = some ? picked.files.filter((f) => !picked.off.has(f.index)) : null;
+  if (some) {
+    pickView.sum.textContent = on.length + ' of ' + count(picked.files.length, 'file') + ' · ' + bytes(sizeOf(on));
+    pickView.list.show(picked.files, (f) => !picked.off.has(f.index));
+  }
+  $('new-submit').textContent = KINDS[kind].submit + (some && picked.off.size && on.length ? ' of ' + count(on.length, 'file') : '');
+  $('new-submit').disabled = !!some && !on.length;
 }
 
-$('torrent-file').addEventListener('change', async (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
-  say('torrent-status', 'Uploading…');
+let linksTimer = null;
+function linksChanged() {
+  const links = newLinks();
+  if (!links.length && kind !== 'watch') kindChosen = false;
+  if (!kindChosen && links.length) {
+    const kinds = new Set(links.map(kindOf));
+    setKind(kinds.size === 1 ? kindOf(links[0]) : 'url');
+  }
+  say($('new-msg'), '');
+  // Typing and pasting settle first.
+  clearTimeout(linksTimer);
+  linksTimer = setTimeout(() => { loadPick(); checkCached(); }, 500);
+}
+$('new-links').addEventListener('input', linksChanged);
+
+// Puts links into the form, leaving what's there. The Android app calls
+// this with what another app shared.
+function takeLinks(text) {
+  const box = $('new-links'), have = lines(box.value);
+  if (!newLinks().length) kindChosen = false;
+  box.value = [...have, ...lines(text).filter((l) => !have.includes(l))].join('\n');
+  go('#new');
+  linksChanged();
+}
+window.godlShare = takeLinks;
+
+async function takeTorrent(file) {
+  go('#new');
+  say($('new-msg'), 'Reading ' + file.name + '…');
   try {
-    const r = await api('POST', 'api/torrent/upload?name=' + encodeURIComponent(f.name), f, true);
-    const cur = lines($('new-links').value);
-    cur.push(r.path);
-    $('new-links').value = cur.join('\n');
-    say('torrent-status', 'Added ' + f.name + '.', 'ok');
-    loadTorrentFiles(false);
-    checkCached();
-  } catch (err) { say('torrent-status', err.message, 'err'); }
+    const r = await api('POST', 'api/torrent/upload?name=' + encodeURIComponent(file.name), file, true);
+    if (!newLinks().length) kindChosen = false;
+    if (!given.some((g) => g.path === r.path)) given.push({ name: file.name, path: r.path });
+    renderGiven();
+    linksChanged();
+  } catch (err) { say($('new-msg'), file.name + ': ' + err.message, 'err'); }
+}
+$('torrent-file').addEventListener('change', async (e) => {
+  for (const f of [...e.target.files]) await takeTorrent(f);
   e.target.value = '';
 });
 
-$('torrent-list').addEventListener('click', () => loadTorrentFiles(true));
-let fileAnchor = null;
-$('torrent-files').addEventListener('click', (e) => {
-  const box = e.target.closest('input[type=checkbox]');
-  if (!box) return;
-  const boxes = [...$('torrent-files').querySelectorAll('input')];
-  if (shiftHeld && fileAnchor) selectRange(boxes, fileAnchor, box, box.checked, (b, v) => (b.checked = v));
-  fileAnchor = box;
-  shiftHeld = false;
-  updatePickSummary();
-});
-$('torrent-all').addEventListener('click', () => { $('torrent-files').querySelectorAll('input').forEach((c) => (c.checked = true)); updatePickSummary(); });
-$('torrent-none').addEventListener('click', () => { $('torrent-files').querySelectorAll('input').forEach((c) => (c.checked = false)); updatePickSummary(); });
-
-let pickTimer = null;
-$('new-links').addEventListener('input', () => {
-  if (kind !== 'torrent') return;
-  // Wait for typing or pasting to settle before asking.
-  clearTimeout(pickTimer);
-  pickTimer = setTimeout(() => { loadTorrentFiles(false); checkCached(); }, 600);
+$('paste').addEventListener('click', async () => {
+  try {
+    const text = await navigator.clipboard.readText();
+    if (text.trim()) takeLinks(text); else toast('There’s nothing to paste', true);
+  } catch {
+    $('new-links').focus();
+    toast('The browser didn’t allow that. Paste into the box instead.', true);
+  }
 });
 
-// torrentSelection is the --files value for the choice on show: runs of
-// files as ranges ("1-40,43"), or "" for every file.
-function torrentSelection() {
-  if (!picked || $('torrent-pick').hidden) return '';
-  const boxes = [...$('torrent-files').querySelectorAll('input')];
-  const on = boxes.map((c) => c.checked);
-  if (on.every(Boolean)) return '';
-  if (!on.some(Boolean)) throw new Error('Pick at least one file (All ticks them all).');
-  return selectionSpec(on);
+// Links and .torrent files can be pasted or dropped anywhere on the page.
+const typing = (e) => inField(e.target) || !$('player').hidden || $('ask').open;
+const linksIn = (data) => {
+  const text = data.getData('text/uri-list') || data.getData('text/plain') || '';
+  return lines(text).filter((l) => /^(https?:\/\/|magnet:)/i.test(l)).join('\n');
+};
+function takeData(data) {
+  const torrents = [...data.files].filter((f) => /\.torrent$/i.test(f.name)), links = linksIn(data);
+  torrents.forEach(takeTorrent);
+  if (!torrents.length && links) takeLinks(links);
+  return torrents.length > 0 || !!links;
+}
+document.addEventListener('paste', (e) => { if (!typing(e) && takeData(e.clipboardData)) e.preventDefault(); });
+let dragging = null;
+document.addEventListener('dragover', (e) => {
+  const kinds = [...e.dataTransfer.types];
+  if (!kinds.includes('Files') && !kinds.includes('text/uri-list')) return;
+  e.preventDefault();
+  $('dropzone').hidden = false;
+  clearTimeout(dragging);
+  dragging = setTimeout(() => ($('dropzone').hidden = true), 300);   // left the window
+});
+document.addEventListener('drop', (e) => {
+  $('dropzone').hidden = true;
+  if (e.target.tagName === 'TEXTAREA' && !e.dataTransfer.files.length) return;
+  e.preventDefault();
+  if (!takeData(e.dataTransfer)) toast('That isn’t a link or a .torrent file', true);
+});
+
+function newJobs(type, links) {
+  const body = { type, links, output: $('new-output').value.trim(), rate: $('new-rate').value.trim() };
+  // Options are for the kind of download they're shown with.
+  if (type === 'social') body.preset = $('new-preset').value;
+  if (type === 'torrent') body.via = viaChoice();
+  if (type !== kind) return body;
+  if (type === 'url') Object.assign(body, { concurrency: +$('new-conc').value || 4, sha256: $('new-sha').value.trim() });
+  if (type === 'social') Object.assign(body, { format: $('new-format').value.trim(), cookies_from_browser: $('new-browser').value.trim() });
+  if (type !== 'torrent') Object.assign(body, { headers: lines($('new-headers').value), cookie: $('new-cookie').value.trim(), cookies_file: $('new-cookies-file').value.trim() });
+  if (type === 'torrent') {
+    if (picked) {
+      body.links = [picked.path];
+      body.torrent_files = selectionSpec(picked.files.map((f) => !picked.off.has(f.index)));
+    }
+    if (body.via !== 'torbox') Object.assign(body, { seed_ratio: +$('new-seed-ratio').value || 0, seed_time: $('new-seed-time').value.trim() });
+  }
+  return body;
 }
 
 $('new-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const links = lines($('new-links').value);
-  if (!links.length) { say('new-msg', 'Paste a link first.', 'err'); return; }
+  const links = kind === 'watch' ? lines($('new-links').value) : newLinks(), msg = $('new-msg');
+  if (!links.length) { say(msg, 'Paste a link first.', 'err'); $('new-links').focus(); return; }
   if (kind === 'watch') {
     const quality = { '1080p': 1080, '720p': 720, '480p': 480, worst: 360 }[$('new-preset').value] || 0;
-    const cookies = $('watch-cookies').value.trim();
-    Object.assign(prefs, { watchCookies: cookies });
+    prefs.watchCookies = $('watch-cookies').value.trim();
     savePrefs();
-    openPlayer({ kind: 'link', link: links[0], quality, cookies }, links[0]);
+    openPlayer({ kind: 'link', link: links[0], quality, cookies: prefs.watchCookies }, links[0]);
     return;
   }
-  let body;
-  try {
-    body = {
-      type: kind, links,
-      output: $('new-output').value.trim(), rate: $('new-rate').value.trim(),
-    };
-    if (kind === 'url') Object.assign(body, { concurrency: +$('new-conc').value || 4, sha256: $('new-sha').value.trim() });
-    if (kind === 'social') Object.assign(body, { preset: $('new-preset').value, format: $('new-format').value.trim(), cookies_from_browser: $('new-browser').value.trim() });
-    if (kind === 'url' || kind === 'social') Object.assign(body, { headers: lines($('new-headers').value), cookie: $('new-cookie').value.trim(), cookies_file: $('new-cookies-file').value.trim() });
-    if (kind === 'torrent') {
-      const via = viaChoice();
-      Object.assign(body, { torrent_files: torrentSelection(), via });
-      if (via !== 'torbox') Object.assign(body, { seed_ratio: +$('new-seed-ratio').value || 0, seed_time: $('new-seed-time').value.trim() });
-    }
-  } catch (err) { say('new-msg', err.message, 'err'); return; }
-
+  const sorted = new Map();
+  for (const l of links) { const k = kindChosen ? kind : kindOf(l); sorted.set(k, [...(sorted.get(k) || []), l]); }
   $('new-submit').disabled = true;
-  say('new-msg', 'Starting…');
-  try {
-    const r = await api('POST', 'api/jobs', body);
-    const ok = r.started.length, bad = r.failed.length;
-    if (bad) say('new-msg', (ok ? ok + ' started; ' : '') + bad + ' failed: ' + r.failed[0].error, 'err');
-    else {
-      say('new-msg', ok === 1 ? 'Started.' : ok + ' downloads started.', 'ok');
-      $('new-links').value = '';
-      picked = null;
-      $('torrent-pick').hidden = true;
-      say('torrent-status', '');
-      say('torbox-cached', '');
-    }
-  } catch (err) { say('new-msg', err.message, 'err'); }
+  say(msg, 'Starting…');
+  let started = 0;
+  const failed = [], left = [];
+  for (const [type, some] of sorted) {
+    try {
+      const r = await api('POST', 'api/jobs', newJobs(type, some));
+      started += r.started.length;
+      for (const f of r.failed) { failed.push(f.error); left.push(...(some.length === 1 ? some : [f.source])); }
+    } catch (err) { failed.push(err.message); left.push(...some); }
+  }
   $('new-submit').disabled = false;
-  if (kind === 'torrent') updatePickSummary();
+  // What didn't work stays, to be put right.
+  $('new-links').value = left.filter((l) => !given.some((g) => g.path === l)).join('\n');
+  given = given.filter((g) => left.includes(g.path));
+  renderGiven();
+  if (failed.length) {
+    say(msg, (started ? count(started, 'download') + ' started. ' + failed.length + ' didn’t: ' : '') + failed[0], 'err');
+    return;
+  }
+  say(msg, '');
+  picked = null;
+  kindChosen = false;
+  $('new-sha').value = '';
+  linksChanged();
+  setKind('url');
+  toast(started === 1 ? 'Download started' : started + ' downloads started');
+  go('#downloads');
 });
 
-// ---------- remote storage ----------
-
-const browse = { conn: null, path: '/', entries: [], sel: new Set() };
+// ---------- servers ----------
 
 function renderConnections() {
-  const conns = (state.info && state.info.connections) || [];
-  $('conn-empty').hidden = conns.length > 0;
-  $('conn-list').replaceChildren(...conns.map((c) => el('li', {},
-    el('b', { text: c.name }), el('small', { text: c.url + (c.username ? ' · ' + c.username : '') }),
-    el('button', { type: 'button', class: 'primary', text: 'Browse', onclick: () => openBrowser(c.name, '/') }),
-    el('button', { type: 'button', class: 'danger', text: 'Remove', onclick: async (e) => {
-      if (e.target.dataset.armed !== '1') { e.target.dataset.armed = '1'; e.target.textContent = 'Remove — sure?'; return; }
-      try { state.info.connections = await api('DELETE', 'api/connections/' + encodeURIComponent(c.name)); renderConnections(); } catch (err) { banner(err.message, true); }
-    } }))));
+  const conns = state.info.connections;
+  $('conn-empty').hidden = conns.length > 0 || !$('conn-form').hidden;
+  $('conn-list').replaceChildren(...conns.map((c) => el('li', { class: 'row' },
+    el('span', { class: 'tile plain' }, icon('server')),
+    el('a', { class: 'name', href: address('remote', c.name), text: c.name }),
+    el('span', { class: 'r-line one', text: joined([c.url.replace(/^https?:\/\//, ''), c.username]) }),
+    el('div', { class: 'r-acts' }, el('button', { type: 'button', class: 'ib', 'aria-label': 'Remove ' + c.name, title: 'Remove', onclick: () => removeConnection(c.name) }, icon('trash'))),
+    el('div', { class: 'bar', 'aria-hidden': 'true' }))));
 }
-
+async function removeConnection(name) {
+  if (!await ask('Remove the server “' + name + '”?', 'Its address and password are forgotten. Nothing on it is touched.', [['Remove', true, 'danger']])) return;
+  try {
+    state.info.connections = await api('DELETE', 'api/connections/' + encodeURIComponent(name));
+    renderConnections();
+    toast('Removed');
+  } catch (err) { toast(err.message, true); }
+}
+function showConnForm(on) {
+  $('conn-form').hidden = !on;
+  $('conn-new').hidden = on;
+  renderConnections();
+  if (on) $('conn-name').focus(); else { $('conn-form').reset(); say($('conn-msg'), ''); }
+}
+$('conn-new').addEventListener('click', () => showConnForm(true));
+$('conn-cancel').addEventListener('click', () => showConnForm(false));
 $('conn-form').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const name = $('conn-name').value.trim();
   try {
     state.info.connections = await api('POST', 'api/connections', {
-      name: $('conn-name').value.trim(), url: $('conn-url').value.trim(), username: $('conn-user').value.trim(),
+      name, url: $('conn-url').value.trim(), username: $('conn-user').value.trim(),
       password: $('conn-pass').value, insecure: $('conn-insecure').checked,
     });
-    say('conn-msg', 'Saved.', 'ok');
-    $('conn-form').reset();
-    $('conn-add').open = false;
-    renderConnections();
-  } catch (err) { say('conn-msg', err.message, 'err'); }
+    showConnForm(false);
+    toast('“' + name + '” saved');
+  } catch (err) { say($('conn-msg'), err.message, 'err'); }
 });
 
-async function openBrowser(conn, path) {
-  browse.conn = conn;
-  browse.sel.clear();
-  $('conn-list-wrap').hidden = true;
-  $('browser').hidden = false;
+const browse = { conn: null, path: '', entries: null, selected: new Set(), anchor: null, seq: 0 };
+
+function openFolder([conn, ...dirs]) {
+  const path = '/' + dirs.map((d) => d + '/').join('');
+  $('conns').hidden = !!conn;
+  $('browser').hidden = !conn;
+  document.body.classList.toggle('has-browser', !!conn);
+  if (!conn) { browse.conn = null; renderConnections(); return; }
+  if (browse.conn === conn && browse.path === path) return;
+  Object.assign(browse, { conn, path, entries: null, anchor: null });
+  browse.selected.clear();
   $('browse-filter').value = '';
-  say('browse-msg', 'Loading…');
+  $('browse-find').classList.remove('open');
+  const crumbs = [conn, ...dirs].map((d, i, all) => {
+    const last = i === all.length - 1;
+    return [i ? icon('next') : null, el('a', { href: address('remote', ...all.slice(0, i + 1)), 'aria-current': last && 'location', text: d })];
+  });
+  $('crumbs').hidden = !dirs.length;
+  $('crumbs').replaceChildren(...[].concat(...crumbs).filter(Boolean));
+  loadFolder();
+}
+
+async function loadFolder() {
+  const { conn, path } = browse, seq = ++browse.seq;
   $('entries').replaceChildren();
+  $('entries-empty').hidden = true;
+  $('browse-dock').hidden = true;
+  say($('browse-msg'), 'Opening…');
   try {
     const r = await api('GET', 'api/webdav/list?conn=' + encodeURIComponent(conn) + '&path=' + encodeURIComponent(path));
-    browse.path = r.path;
+    if (seq !== browse.seq) return;
     browse.entries = r.entries;
-    say('browse-msg', '');
-    renderBrowser();
-  } catch (err) { say('browse-msg', err.message, 'err'); }
+    say($('browse-msg'), '');
+    renderFolder();
+    window.scrollTo(0, scrolls.get(here.hash) || 0);
+  } catch (err) { if (seq === browse.seq) say($('browse-msg'), err.message, 'err'); }
 }
-
-function renderBrowser() {
-  const parts = browse.path.split('/').filter(Boolean);
-  const crumbs = [el('button', { type: 'button', text: browse.conn + ':/', onclick: () => openBrowser(browse.conn, '/') })];
-  parts.forEach((p, i) => crumbs.push(el('button', { type: 'button', text: p + '/', onclick: () => openBrowser(browse.conn, '/' + parts.slice(0, i + 1).join('/') + '/') })));
-  $('crumbs').replaceChildren(...crumbs);
-  const q = $('browse-filter').value.trim().toLowerCase();
-  const list = sortEntries(browse.entries.filter((e) => !q || e.name.toLowerCase().includes(q)));
-  $('entries').replaceChildren(...list.map((e) => {
-    const box = el('input', { type: 'checkbox', 'aria-label': 'Select ' + e.name, checked: browse.sel.has(e.path) });
-    box.addEventListener('click', () => selectEntry(e.path, box.checked));
-    const name = e.dir
-      ? el('span', { class: 'e-name' }, el('button', { type: 'button', text: e.name + '/', onclick: () => openBrowser(browse.conn, e.path) }))
-      : el('span', { class: 'e-name', text: e.name });
-    return el('li', { class: browse.sel.has(e.path) ? 'sel' : '', onclick: (ev) => { if (rowTap(ev)) selectEntry(e.path, !browse.sel.has(e.path)); } }, box, name,
-      el('em', { class: 'e-date', text: e.modified ? new Date(e.modified * 1000).toLocaleDateString() : '' }),
-      e.dir ? null : el('em', { text: e.size >= 0 ? bytes(e.size) : '' }),
-      e.dir ? null : el('button', { type: 'button', text: 'Play', onclick: () => openPlayer({ kind: 'webdav', conn: browse.conn, path: e.path }, e.name) }));
-  }));
-  if (!list.length) $('entries').append(el('li', { class: 'empty', text: q ? 'Nothing here matches.' : 'This folder is empty.' }));
-  const n = browse.sel.size;
-  const allOn = list.length > 0 && list.every((e) => browse.sel.has(e.path));
-  $('browse-all').checked = allOn;
-  $('browse-all').indeterminate = n > 0 && !allOn;
-  $('browse-count').textContent = n ? n + ' selected' : '';
-  $('browse-clear').hidden = n === 0;
-  $('browse-dl-sel').textContent = n ? 'Download selected (' + n + ')' : 'Download selected';
-  $('browse-dl-sel').disabled = n === 0;
-}
-
-let entryAnchor = null;
-
-function visibleEntries() {
-  const q = $('browse-filter').value.trim().toLowerCase();
-  return sortEntries(browse.entries.filter((e) => !q || e.name.toLowerCase().includes(q)));
-}
-
-function selectEntry(path, on) {
-  const set = (k, v) => (v ? browse.sel.add(k) : browse.sel.delete(k));
-  if (!(shiftHeld && selectRange(visibleEntries().map((e) => e.path), entryAnchor, path, on, set))) set(path, on);
-  entryAnchor = path;
-  shiftHeld = false;
-  renderBrowser();
-}
-
-$('browse-all').addEventListener('change', (e) => {
-  for (const en of visibleEntries()) e.target.checked ? browse.sel.add(en.path) : browse.sel.delete(en.path);
-  renderBrowser();
-});
-$('browse-clear').addEventListener('click', () => { browse.sel.clear(); renderBrowser(); });
 
 // Folders always come before files, whatever the order.
 const ENTRY_ORDER = {
@@ -1007,71 +1391,125 @@ const ENTRY_ORDER = {
   size: (a, b) => b.size - a.size,
   modified: (a, b) => (b.modified || 0) - (a.modified || 0),
 };
-function sortEntries(list) {
-  const cmp = ENTRY_ORDER[sortState.entries] || ENTRY_ORDER.name;
-  return list.slice().sort((a, b) => {
+function pickEntries() {
+  const q = $('browse-filter').value.trim().toLowerCase(), by = ENTRY_ORDER[prefs.entries] || ENTRY_ORDER.name;
+  return browse.entries.filter((e) => !q || e.name.toLowerCase().includes(q)).sort((a, b) => {
     if (a.dir !== b.dir) return a.dir ? -1 : 1;
-    const r = cmp(a, b) || byText(a.name, b.name);
-    return sortState.entriesRev ? -r : r;
+    return (prefs.entriesRev ? -1 : 1) * (by(a, b) || collator.compare(a.name, b.name));
   });
 }
-function setEntrySort(by, rev) {
-  sortState.entries = by;
-  sortState.entriesRev = rev;
-  Object.assign(prefs, { entries: by, entriesRev: rev });
-  savePrefs();
-  showSort();
-  renderBrowser();
+
+function renderFolder() {
+  if (!browse.entries) return;
+  const list = browse.shown = pickEntries();
+  browse.rows = new Map(list.map((e) => {
+    const box = el('input', { type: 'checkbox', 'aria-label': 'Select ' + e.name });
+    box.addEventListener('click', () => selectEntry(e.path, box.checked));
+    const type = e.dir ? 'folder' : typeOf(e.name) || 'file';
+    // A folder opens; a file has nowhere to go, so it's ticked.
+    const name = e.dir
+      ? el('a', { class: 'name', href: address('remote', ...here.at, e.name), text: e.name })
+      : el('span', { class: 'name', text: e.name, onclick: () => selectEntry(e.path, !browse.selected.has(e.path)) });
+    const li = el('li', { class: e.dir ? 'row dir' : 'row' },
+      el('label', { class: 'tile' }, box, icon(type, 'pic'), icon('check', 'tick')),
+      name,
+      el('span', { class: 'r-line', text: joined([!e.dir && e.size >= 0 && bytes(e.size), e.modified && new Date(e.modified * 1000).toLocaleDateString([], { dateStyle: 'medium' })]) }),
+      el('div', { class: 'r-acts' }, isMedia(type) ? el('button', { type: 'button', class: 'ib', 'aria-label': 'Play ' + e.name, title: 'Play', onclick: () => openPlayer({ kind: 'webdav', conn: browse.conn, path: e.path }, e.name) }, icon('play')) : null),
+      el('div', { class: 'bar', 'aria-hidden': 'true' }));
+    return [e.path, { li, box }];
+  }));
+  $('entries').replaceChildren(...[...browse.rows.values()].map((r) => r.li));
+  $('entries-empty').hidden = list.length > 0;
+  $('entries-empty').textContent = browse.entries.length ? 'Nothing in this folder matches.' : 'This folder is empty.';
+  renderEntrySelection();
 }
-$('browse-sort').addEventListener('change', (e) => setEntrySort(e.target.value, false));
-$('browse-sort-dir').addEventListener('click', () => setEntrySort(sortState.entries, !sortState.entriesRev));
 
-$('browse-filter').addEventListener('input', renderBrowser);
-$('browse-back').addEventListener('click', () => { $('browser').hidden = true; $('conn-list-wrap').hidden = false; });
+function selectEntry(path, on) {
+  setRange(browse.shown.map((e) => e.path), browse.anchor, path, on, (k, v) => (v ? browse.selected.add(k) : browse.selected.delete(k)));
+  browse.anchor = path;
+  shiftHeld = false;
+  renderEntrySelection();
+}
+function renderEntrySelection() {
+  const chosen = browse.entries.filter((e) => browse.selected.has(e.path)), n = chosen.length;
+  for (const [path, r] of browse.rows) {
+    r.box.checked = browse.selected.has(path);
+    r.li.classList.toggle('sel', r.box.checked);
+  }
+  const all = browse.shown.length > 0 && browse.shown.every((e) => browse.selected.has(e.path));
+  $('browse-dock').hidden = !browse.entries.length;
+  $('browse-all').checked = all;
+  $('browse-all').indeterminate = n > 0 && !all;
+  const size = chosen.reduce((sum, e) => sum + Math.max(0, e.dir ? 0 : e.size), 0);
+  $('browse-count').textContent = n ? joined([n + ' selected', !chosen.some((e) => e.dir) && bytes(size)]) : 'Select all';
+  $('browse-dl').textContent = n ? 'Download ' + count(n, 'item') : 'Download this folder';
+}
+$('browse-all').addEventListener('change', (e) => {
+  for (const en of browse.shown) if (e.target.checked) browse.selected.add(en.path); else browse.selected.delete(en.path);
+  renderEntrySelection();
+});
+$('browse-filter').addEventListener('input', renderFolder);
+$('browse-sort').addEventListener('change', (e) => { setSort('entries', e.target.value); renderFolder(); });
 
-async function webdavDownload(paths) {
-  if (!paths.length) { say('browse-msg', 'Tick some files or folders first.', 'err'); return; }
+$('browse-dl').addEventListener('click', async () => {
+  const paths = browse.selected.size ? [...browse.selected] : [browse.path];
+  $('browse-dl').disabled = true;
   try {
     const r = await api('POST', 'api/webdav/download', { conn: browse.conn, paths, output: $('browse-output').value.trim() });
-    if (r.failed.length) say('browse-msg', r.failed.length + ' failed: ' + r.failed[0].error, 'err');
-    else say('browse-msg', r.started.length + ' download' + (r.started.length === 1 ? '' : 's') + ' started, into ' + r.output + '.', 'ok');
-    browse.sel.clear();
-    renderBrowser();
-  } catch (err) { say('browse-msg', err.message, 'err'); }
-}
-$('browse-dl-sel').addEventListener('click', () => webdavDownload([...browse.sel]));
-$('browse-dl-all').addEventListener('click', () => webdavDownload([browse.path]));
+    if (r.failed.length) toast(r.failed.length + ' didn’t start: ' + r.failed[0].error, true);
+    if (r.started.length) toast(count(r.started.length, 'download') + ' started, into ' + r.output);
+    browse.selected.clear();
+    renderEntrySelection();
+  } catch (err) { toast(err.message, true); }
+  $('browse-dl').disabled = false;
+});
 
-// ---------- share a folder ----------
+// ---------- sharing a folder ----------
 
 function applyShare(s) {
+  const key = JSON.stringify(s || null);
+  if (applyShare.last === key) return;
+  applyShare.last = key;
   $('share-running').hidden = !s;
   $('share-form').hidden = !!s;
   if (!s) return;
   $('share-root').textContent = s.root;
-  $('share-urls').replaceChildren(...s.urls.map((u) => el('li', {}, el('a', { href: u, target: '_blank', rel: 'noopener', text: u }))));
-  const notes = [];
-  notes.push(s.allow_write ? 'Uploads and deletes are allowed.' : 'Read-only.');
-  notes.push(s.username ? 'Sign in as “' + s.username + '”.' : 'No password.');
-  if (s.tls) notes.push('Browsers will warn about the self-signed certificate.');
-  $('share-note').textContent = notes.join(' ');
+  $('share-urls').replaceChildren(...s.urls.map((u) => {
+    const [scheme, rest] = u.replace(/\/$/, '').split('//'), pic = icon('copy');
+    const copy = el('button', { type: 'button', class: 'btn', title: 'Copy', 'aria-label': 'Copy ' + u, onclick: async () => {
+      if (!await copyText(u)) return;
+      toast('Address copied');
+      setIcon(pic, 'check');
+      setTimeout(() => setIcon(pic, 'copy'), 1800);
+    } }, pic);
+    // If it doesn't fit on one line, it's not to break inside the numbers.
+    return el('li', {}, el('a', { href: u, target: '_blank', rel: 'noopener' }, scheme + '//', el('wbr'), rest), copy);
+  }));
+  $('share-note').textContent = [
+    s.username ? 'Sign in as “' + s.username + '” with the password you chose.' : 'No password needed.',
+    s.allow_write ? 'Files can be uploaded and deleted.' : 'Files can only be read.',
+    s.tls ? 'Browsers warn about the certificate, because godl made it itself.' : '',
+  ].filter(Boolean).join(' ');
 }
-
+document.querySelectorAll('[name=share-who]').forEach((r) => r.addEventListener('change', () => ($('share-login').hidden = !$('share-password').checked)));
 $('share-form').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const login = $('share-password').checked;
+  if (login && !($('share-user').value.trim() && $('share-pass').value)) { say($('share-msg'), 'Choose a username and a password first.', 'err'); return; }
+  say($('share-msg'), '');
   try {
-    await api('POST', 'api/share', {
+    applyShare(await api('POST', 'api/share', {
       dir: $('share-dir').value.trim(), port: +$('share-port').value || 8080,
       host: $('share-local').checked ? '127.0.0.1' : '0.0.0.0',
-      username: $('share-user').value.trim(), password: $('share-pass').value,
+      username: login ? $('share-user').value.trim() : '', password: login ? $('share-pass').value : '',
       allow_write: $('share-write').checked, self_signed: $('share-tls').checked, insecure_no_auth: $('share-noauth').checked,
-    });
-    say('share-msg', '');
+    }));
     $('share-pass').value = '';
-  } catch (err) { say('share-msg', err.message, 'err'); }
+    window.scrollTo(0, 0);
+  } catch (err) { say($('share-msg'), err.message, 'err'); }
 });
 $('share-stop').addEventListener('click', async () => {
-  try { await api('DELETE', 'api/share'); } catch (err) { banner(err.message, true); }
+  try { await api('DELETE', 'api/share'); applyShare(null); toast('No longer shared'); } catch (err) { toast(err.message, true); }
 });
 
 // ---------- settings ----------
@@ -1091,18 +1529,17 @@ function fillSettings() {
   $('s-web-net').checked = s.webui_network;
   $('s-web-user').value = s.webui_username;
   $('s-web-pass').value = '';
-  $('s-web-pass-state').textContent = s.webui_password_set ? '(set)' : '(not set)';
+  $('s-web-pass-state').textContent = s.webui_password_set ? 'Empty keeps the one you have' : '';
   $('s-tb-key').value = '';
-  $('s-tb-key-state').textContent = s.torbox_key_set ? '(saved)' : '(not set)';
-  $('s-tb-clear-wrap').hidden = !s.torbox_key_set;
+  $('s-tb-key-state').textContent = s.torbox_key_set ? 'Saved. Empty keeps it' : 'From torbox.app, Settings';
   $('s-tb-clear').checked = false;
   $('s-tb-default').checked = s.torbox_default;
   $('s-tb-keep').checked = s.torbox_keep;
+  fillSettings.was = JSON.stringify(readSettings());
+  settingsChanged();
 }
-
-$('settings-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const body = {
+function readSettings() {
+  return {
     max_concurrent: +$('s-max').value || 0,
     default_rate_limit: $('s-default-rate').value.trim(),
     global_rate_limit: $('s-global-rate').value.trim(),
@@ -1120,109 +1557,164 @@ $('settings-form').addEventListener('submit', async (e) => {
     torbox_default: $('s-tb-default').checked,
     torbox_keep: $('s-tb-keep').checked,
   };
-  const prev = state.info.settings;
-  const moving = !body.webui || body.webui_port !== prev.webui_port || body.webui_network !== prev.webui_network;
+}
+// Shows what matters given the rest, and the buttons once there's
+// something to save.
+function settingsChanged() {
+  const key = state.info.settings.torbox_key_set;
+  $('l-retry-max').hidden = !$('s-retry').checked;
+  $('s-web-user').closest('.line').hidden = $('s-web-pass').closest('.line').hidden = !$('s-web-net').checked;
+  $('s-tb-clear-wrap').hidden = !key;
+  $('s-tb-default').closest('.switch').hidden = $('s-tb-keep').closest('.switch').hidden = !key && !$('s-tb-key').value;
+  const changed = JSON.stringify(readSettings()) !== fillSettings.was;
+  $('settings-dock').hidden = !changed;
+  document.body.classList.toggle('has-dock', changed);
+  if (changed) say($('settings-msg'), 'Not saved yet');
+}
+$('settings-form').addEventListener('input', settingsChanged);
+$('settings-undo').addEventListener('click', fillSettings);
+$('settings-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = readSettings(), was = state.info.settings;
+  const moved = !body.webui || body.webui_port !== was.webui_port || body.webui_network !== was.webui_network;
+  say($('settings-msg'), body.torbox_api_key ? 'Checking the TorBox key…' : 'Saving…');
   try {
-    say('settings-msg', body.torbox_api_key ? 'Checking the TorBox key…' : 'Saving…');
     state.info.settings = await api('PUT', 'api/settings', body);
     fillSettings();
     renderVia();
-    if (moving) say('settings-msg', body.webui ? 'Saved. The web interface moved — open it again at its new address (run "godl web").' : 'Saved. The web interface is now off.', 'ok');
-    else say('settings-msg', 'Saved.', 'ok');
-  } catch (err) { say('settings-msg', err.message, 'err'); }
+    if (!moved) { toast('Settings saved'); return; }
+    if (state.info.android) { setTimeout(() => location.reload(), 1000); return; }
+    // There's nothing at this address any more.
+    leaveFeed();
+    state.left = true;
+    banner(body.webui ? 'Saved. This page has moved: run "godl web" in a terminal to open it again.' : 'The web interface is off. Running "godl web" in a terminal turns it on again.');
+  } catch (err) { say($('settings-msg'), err.message, 'err'); }
 });
 
 // ---------- player ----------
 //
 // Plays in the page. Files the browser reads as they are go straight
 // to it (seeking is the browser's own). Everything else arrives as a
-// stream godl repackages on the fly — picture copied, never re-encoded
-// — which can't be seeked inside, so a seek or a change of audio
+// stream godl repackages on the fly, picture copied and never re-encoded,
+// which can't be seeked inside, so a seek or a change of audio
 // language restarts it at the new position. `offset` is where the
 // current stream starts in the film; the video element's own clock
 // counts from there.
 
 const P = {
-  id: null, info: null, req: null, title: '', direct: false,
-  offset: 0, audio: 0, subs: -1, cues: null, seeking: false,
+  req: null,         // what was asked for
+  files: [], main: 0,   // what else there is to play: {n, name}; and which of it plays unasked
+  id: null, info: null, plays: false, direct: false, offset: 0,
+  audio: 0, subs: -1, cues: null, seeking: false,
 };
 const video = $('p-video');
 let subTrack = null;
 
 function playerWait(text) { $('p-wait').textContent = text || ''; $('p-wait').hidden = !text; }
 
-async function openPlayer(req, title, jobID) {
-  Object.assign(P, { id: null, info: null, req, title, direct: false, offset: 0, audio: 0, subs: -1, cues: null });
+function openPlayer(req, title, jobID) {
+  P.req = req;
+  P.files = [];
   $('p-title').textContent = title;
-  $('p-fallback').hidden = true;
+  showFiles();
+  // It covers the page, so nothing there is to be reached meanwhile. What
+  // just happened is still told.
+  $('player').append($('toasts'));
+  for (const n of document.body.children) n.inert = n !== $('player');
   $('player').hidden = false;
   document.body.style.overflow = 'hidden';
-  $('p-file').hidden = true;
-  if (jobID && !req.file) loadFileChoice(jobID);
-  await startSession();
+  $('player').focus({ preventScroll: true });
+  openLayer(endPlayer);
+  if (jobID) loadFiles(jobID);
+  startSession();
 }
 
-async function loadFileChoice(jobID) {
-  try {
-    const r = await api('GET', 'api/jobs/' + encodeURIComponent(jobID) + '/files');
-    if (r.files.length < 2) return;
-    const sel = $('p-file');
-    sel.replaceChildren(...r.files.map((f) => el('option', { value: String(f.file), text: f.name + ' (' + bytes(f.size) + ')' })));
-    sel.value = '';
-    sel.hidden = false;
-    sel.onchange = () => { P.req = Object.assign({}, P.req, { file: +sel.value }); P.title = sel.selectedOptions[0].textContent; startSession(); };
-  } catch { /* the main file still plays */ }
+function endPlayer() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  $('player').hidden = true;
+  document.body.append($('toasts'));
+  for (const n of document.body.children) n.inert = false;
+  document.body.style.overflow = '';
+  P.req = null;
+  reset();
 }
 
-async function startSession() {
+// Taking the address away drops the connection, which stops godl's ffmpeg.
+function reset() {
+  Object.assign(P, { id: null, info: null, plays: false, direct: false, offset: 0, audio: 0, subs: -1, cues: null, seeking: false });
+  video.pause();
   video.removeAttribute('src');
   video.load();
-  $('p-play').textContent = 'Play';
-  playerWait(P.req.kind === 'link' ? 'Looking the video up…' : 'Opening…');
-  $('p-fallback').hidden = true;
+  applyCues();
+  showTime();
+  playerWait('');
+  $('player').className = 'player';
+  $('p-fallback').hidden = $('p-ext').hidden = $('p-audio-wrap').hidden = $('p-subs-wrap').hidden = true;
+}
+
+// Where there's more than one to play, the name of the one playing is
+// also where another is chosen.
+async function loadFiles(jobID) {
+  try {
+    const { files } = await api('GET', 'api/jobs/' + encodeURIComponent(jobID) + '/files');
+    if (files.length < 2 || !P.req || P.req.job !== jobID) return;
+    const dir = commonFolder(files.map((f) => f.name));
+    P.files = files.map((f) => ({ n: f.file, name: f.name.slice(dir.length) })).sort((a, b) => collator.compare(a.name, b.name));
+    P.main = files.reduce((a, b) => (b.size > a.size ? b : a)).file;
+    $('p-file').replaceChildren(...P.files.map((f) => el('option', { value: String(f.n), text: f.name })));
+    showFiles();
+  } catch { /* the main file still plays */ }
+}
+const thisFile = () => P.files.find((f) => f.n === (P.req.file || P.main));
+function showFiles() {
+  const many = P.files.length > 1;
+  $('p-title').hidden = many;
+  $('p-file').hidden = !many;
+  if (many) $('p-file').value = String(thisFile().n);
+}
+function playFile(n) {
+  P.req = Object.assign({}, P.req, { file: n });
+  showFiles();
+  startSession();
+}
+$('p-file').addEventListener('change', () => playFile(+$('p-file').value));
+
+async function startSession() {
+  const req = P.req;
+  reset();
+  playerWait(req.kind === 'link' ? 'Looking the video up…' : 'Opening…');
   let r;
   try {
-    r = await api('POST', 'api/play/open', P.req);
+    r = await api('POST', 'api/play/open', req);
   } catch (err) {
-    playerWait('');
-    let msg = err.message;
-    if (/sign in|not a bot|cookies/i.test(msg) && P.req.kind === 'link' && !P.req.cookies) {
-      msg += ' — In New → Watch a link, enter the browser you\u2019re signed in with (for example firefox) and try again.';
-    }
-    showFallback(msg, false);
+    if (P.req !== req) return;
+    const signIn = req.kind === 'link' && !req.cookies && /sign in|not a bot|cookies/i.test(err.message);
+    showFallback('It didn’t open', err.message + (signIn ? ' Go back and name the browser you’re signed in with (for example firefox), then try again.' : ''));
     return;
   }
-  if ($('player').hidden) return;
+  if (P.req !== req) return;
   r.audio = r.audio || [];
   r.subs = r.subs || [];
-  P.id = r.id;
-  P.info = r;
-  P.audio = 0;
-  P.subs = -1;
-  P.cues = null;
-
-  const a = $('p-audio');
-  a.replaceChildren(...r.audio.map((t) => el('option', { value: String(t.index), text: trackLabel(t, 'Track') })));
-  a.parentElement.hidden = r.audio.length < 2;
-  const s = $('p-subs');
-  s.replaceChildren(el('option', { value: '-1', text: 'Off' }), ...r.subs.map((t) => el('option', { value: String(t.index), disabled: !t.text, text: trackLabel(t, 'Subtitles') + (t.text ? '' : ' (not supported)') })));
-  s.parentElement.hidden = r.subs.length === 0;
-  $('p-dur').textContent = clock(r.duration);
+  Object.assign(P, { id: r.id, info: r, direct: r.direct });
+  if (req.kind === 'link' && r.name) $('p-title').textContent = r.name;
+  $('player').classList.toggle('music', !r.video);
+  $('p-ext').hidden = false;
+  $('p-audio').replaceChildren(...r.audio.map((t) => el('option', { value: String(t.index), text: trackLabel(t, 'Track') })));
+  $('p-audio-wrap').hidden = r.audio.length < 2;
+  $('p-subs').replaceChildren(el('option', { value: '-1', text: 'No subtitles' }), ...r.subs.map((t) => el('option', { value: String(t.index), disabled: !t.text, text: trackLabel(t, 'Subtitles') + (t.text ? '' : ' (not supported)') })));
+  $('p-subs-wrap').hidden = r.subs.length === 0;
+  showTime();
 
   const v = r.video;
-  const decodable = v && v.mime && (video.canPlayType(v.mime) !== '' || (window.MediaSource && MediaSource.isTypeSupported(v.mime)));
-  if (v && !decodable) {
-    playerWait('');
-    showFallback('This browser can’t play this video’s picture format (' + v.codec.toUpperCase() + '). godl doesn’t convert video, so play it in another app or download it:', true);
-    return;
-  }
-  P.direct = r.direct;
-  load(0);
+  // Of a file as it is, the browser says itself if it can't.
+  P.plays = !v || (v.mime ? video.canPlayType(v.mime) !== '' || !!(window.MediaSource && MediaSource.isTypeSupported(v.mime)) : r.direct);
+  if (P.plays) load(0);
+  else showFallback(browserName() + ' can’t show ' + v.codec.toUpperCase() + ' video', 'godl doesn’t convert video, but another app can play it as it is.', true);
 }
 
 function trackLabel(t, fallback) {
   const parts = [langName(t.language), t.title].filter(Boolean);
-  const label = [...new Set(parts)].join(' — ') || fallback + ' ' + (t.index + 1);
+  const label = [...new Set(parts)].join(', ') || fallback + ' ' + (t.index + 1);
   return label + (t.codec && t.codec !== 'aac' && t.codec !== 'webvtt' ? ' · ' + t.codec.toUpperCase() : '');
 }
 
@@ -1246,31 +1738,61 @@ async function load(t) {
   video.play().catch(() => {});
 }
 
-video.addEventListener('playing', () => playerWait(''));
-video.addEventListener('waiting', () => { if (!$('p-fallback').hidden) return; playerWait('Loading…'); });
+// ---------- its controls ----------
+
+const now = () => P.offset + (video.currentTime || 0);
+const duration = () => (P.info && P.info.duration) || (isFinite(video.duration) ? video.duration : 0);
+
+function showTime(t = now()) {
+  const d = duration(), bar = $('p-seek');
+  if (!P.seeking) bar.value = d ? String(Math.round((t / d) * 1000)) : '0';
+  bar.disabled = !d;
+  bar.style.setProperty('--at', bar.value / 10 + '%');
+  bar.setAttribute('aria-valuetext', clock(t));
+  $('p-cur').textContent = clock(t);
+  $('p-dur').textContent = clock(d);
+}
+function showPlaying() {
+  setIcon($('p-play').firstElementChild, video.paused ? 'play' : 'pause');
+  $('p-play').setAttribute('aria-label', video.paused ? 'Play' : 'Pause');
+  $('p-play').title = video.paused ? 'Play' : 'Pause';
+  stir();
+}
+video.addEventListener('play', showPlaying);
+video.addEventListener('pause', showPlaying);
+video.addEventListener('playing', () => { playerWait(''); stir(); });
 video.addEventListener('canplay', () => playerWait(''));
-video.addEventListener('error', () => {
-  if (!video.getAttribute('src') || $('player').hidden) return;
-  playerWait('');
-  showFallback('This browser couldn’t play this video. Play it in another app, or download it:', true);
+video.addEventListener('waiting', () => { if ($('p-fallback').hidden) playerWait('Loading…'); });
+video.addEventListener('durationchange', () => showTime());
+video.addEventListener('timeupdate', () => { if (!P.seeking) showTime(); });
+video.addEventListener('error', async () => {
+  const src = video.getAttribute('src');
+  if (!src || $('player').hidden) return;
+  P.plays = false;
+  // The browser doesn't say why, but asking for it again may.
+  let why = '';
+  try {
+    const stop = new AbortController(), resp = await fetch(src, { signal: stop.signal });
+    if (!resp.ok) why = (await resp.json().catch(() => ({}))).error || resp.statusText;
+    stop.abort();
+  } catch (err) { why = err.message; }
+  if (video.getAttribute('src') !== src) return;
+  if (why) showFallback('It couldn’t be read', why, true);
+  else showFallback(browserName() + ' couldn’t play it', 'Another app may know the format.', true);
 });
-video.addEventListener('play', () => ($('p-play').textContent = 'Pause'));
-video.addEventListener('pause', () => ($('p-play').textContent = 'Play'));
-
-function now() { return P.offset + (video.currentTime || 0); }
-function duration() { return (P.info && P.info.duration) || (isFinite(video.duration) ? video.duration : 0); }
-
-video.addEventListener('timeupdate', () => {
-  if (P.seeking) return;
-  const d = duration();
-  $('p-cur').textContent = clock(now());
-  if (d) $('p-seek').value = String(Math.round((now() / d) * 1000));
+const browserName = () => (state.info.android ? 'This app' : 'This browser');
+// An album plays through.
+video.addEventListener('ended', () => {
+  const next = P.files[P.files.indexOf(thisFile()) + 1];
+  if (P.info && !P.info.video && next) playFile(next.n);
 });
 
-$('p-seek').addEventListener('input', () => { P.seeking = true; $('p-cur').textContent = clock((+$('p-seek').value / 1000) * duration()); });
-$('p-seek').addEventListener('change', () => { P.seeking = false; seekTo((+$('p-seek').value / 1000) * duration()); });
+const dragged = () => ($('p-seek').value / 1000) * duration();
+$('p-seek').addEventListener('input', () => { P.seeking = true; showTime(dragged()); });
+$('p-seek').addEventListener('change', () => { P.seeking = false; seekTo(dragged()); });
 
 function seekTo(t) {
+  if (!P.plays) return;
   const d = duration();
   t = Math.max(0, d ? Math.min(t, d - 0.5) : t);
   if (P.direct) { video.currentTime = t; return; }
@@ -1282,49 +1804,121 @@ function seekTo(t) {
   }
   load(t);
 }
+const skip = (s) => seekTo(now() + s);
+$('p-rew').addEventListener('click', () => skip(-10));
+$('p-fwd').addEventListener('click', () => skip(10));
 
-$('p-play').addEventListener('click', () => (video.paused ? video.play().catch(() => {}) : video.pause()));
-$('p-audio').addEventListener('change', (e) => { P.audio = +e.target.value; load(now()); });
-$('p-volume').addEventListener('input', (e) => (video.volume = +e.target.value));
-$('p-full').addEventListener('click', () => {
-  const stage = $('player');
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else if (stage.requestFullscreen) stage.requestFullscreen().catch(() => {});
-  else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
-});
-$('p-ext').addEventListener('click', () => showFallback('Play it in another app (VLC and similar), or download it:', true));
-$('p-close').addEventListener('click', closePlayer);
-
-function closePlayer() {
-  $('player').hidden = true;
-  document.body.style.overflow = '';
-  video.pause();
-  video.removeAttribute('src');
-  video.load(); // drops the connection, which stops godl's ffmpeg
-  P.id = null;
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+function playPause() {
+  if (!P.plays) return;
+  if (video.ended) seekTo(0);
+  if (video.paused) video.play().catch(() => {}); else video.pause();
 }
+$('p-play').addEventListener('click', playPause);
+$('p-audio').addEventListener('change', (e) => { P.audio = +e.target.value; load(now()); });
+
+function showVolume() {
+  const v = video.muted ? 0 : video.volume;
+  setIcon($('p-mute').firstElementChild, v ? 'volume' : 'muted');
+  $('p-mute').setAttribute('aria-pressed', String(!v));
+  $('p-volume').value = String(v);
+  $('p-volume').style.setProperty('--at', v * 100 + '%');
+}
+function setVolume(v) {
+  video.muted = false;
+  prefs.volume = video.volume = Math.min(1, Math.max(0, v));
+  savePrefs();
+}
+video.addEventListener('volumechange', showVolume);
+$('p-volume').addEventListener('input', (e) => setVolume(+e.target.value));
+$('p-mute').addEventListener('click', () => (video.muted = !video.muted));
+video.volume = prefs.volume === undefined ? 1 : prefs.volume;
+showVolume();
+
+function fullScreen() {
+  const all = $('player');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else if (all.requestFullscreen) all.requestFullscreen().catch(() => {});
+  else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();   // an iPhone has its own player for that
+}
+$('p-full').addEventListener('click', fullScreen);
+$('p-close').addEventListener('click', closeLayer);
+
+// The controls lie over the picture, and go once nothing has moved for a
+// few seconds. A click plays and pauses; a finger only brings them back or
+// sends them away.
+let quietTimer = 0, finger = false, byKey = false;
+function stir() {
+  clearTimeout(quietTimer);
+  $('player').classList.remove('quiet');
+  quietTimer = setTimeout(hush, document.activeElement.tagName === 'SELECT' ? 10000 : 3000);
+}
+function hush() {
+  if (video.paused || !P.info || !P.info.video || !$('p-fallback').hidden || !$('p-wait').hidden) return;
+  if (!finger && $('player').querySelector('.p-head:hover, .p-controls:hover')) stir();
+  else $('player').classList.add('quiet');
+}
+$('player').addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') { finger = false; stir(); } });
+$('player').addEventListener('pointerdown', (e) => {
+  finger = e.pointerType !== 'mouse';
+  byKey = false;
+  if (!finger || !$('p-stage').contains(e.target)) stir();
+});
+$('p-stage').addEventListener('click', () => {
+  if (!finger) playPause();
+  else if ($('player').classList.contains('quiet') || !P.info || !P.info.video) stir();
+  else $('player').classList.add('quiet');
+});
+$('p-stage').addEventListener('dblclick', () => { if (!finger) fullScreen(); });
+// Once something was clicked, the space bar is for pausing again.
+const letGo = (e) => { if (!byKey && e.target.closest('.p-controls, #p-file')) $('player').focus({ preventScroll: true }); };
+$('player').addEventListener('click', (e) => { if (e.target.closest('button')) letGo(e); });
+$('player').addEventListener('change', letGo);
 
 document.addEventListener('keydown', (e) => {
-  if ($('player').hidden || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
-  if (e.key === 'Escape') closePlayer();
-  else if (e.key === ' ' || e.key === 'k') { e.preventDefault(); $('p-play').click(); }
-  else if (e.key === 'ArrowRight') seekTo(now() + 10);
-  else if (e.key === 'ArrowLeft') seekTo(now() - 10);
-  else if (e.key === 'f') $('p-full').click();
+  if (e.ctrlKey || e.metaKey || e.altKey || $('ask').open) return;
+  const field = inField(e.target);
+  if (!$('player').hidden) {
+    byKey = true;
+    stir();
+    if (e.key === 'Escape') closeLayer();
+    if (field || !$('p-fallback').hidden) return;
+    const at = video.muted ? 0 : video.volume;
+    const does = {
+      k: playPause, f: fullScreen, m: () => $('p-mute').click(),
+      ArrowRight: () => skip(10), ArrowLeft: () => skip(-10),
+      ArrowUp: () => setVolume(at + 0.1), ArrowDown: () => setVolume(at - 0.1),
+    }[e.key] || (e.key === ' ' && e.target.tagName !== 'BUTTON' ? playPause : null);
+    if (does) { e.preventDefault(); does(); }
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (field) e.target.blur();
+    else if (state.selecting) closeLayer();
+    else if (!$('back').hidden || D.id) goUp();
+  } else if (e.key === '/' && !field) {
+    const box = [$('job-filter'), $('browse-filter')].find((b) => !b.closest('.tools').hidden);
+    if (box) { e.preventDefault(); box.focus(); }
+  }
 });
 
-// Subtitles: fetched once per track, timed against the whole film, and
-// shifted onto the current stream's clock after every restart.
+// ---------- its subtitles ----------
+//
+// Fetched once per track, timed against the whole film, and shifted onto
+// the current stream's clock after every restart. They're drawn here
+// rather than by the browser, which would put them under the controls.
+
 $('p-subs').addEventListener('change', async (e) => {
+  const id = P.id;
   P.subs = +e.target.value;
   P.cues = null;
   if (P.subs >= 0) {
     try {
-      const resp = await fetch('api/play/' + P.id + '/subs?track=' + P.subs);
+      const resp = await fetch('api/play/' + id + '/subs?track=' + P.subs);
       if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || resp.statusText);
-      P.cues = parseVTT(await resp.text());
-    } catch (err) { banner('Subtitles: ' + err.message, true); P.subs = -1; e.target.value = '-1'; }
+      const cues = parseVTT(await resp.text());
+      if (P.id !== id) return;
+      P.cues = cues;
+    } catch (err) { toast('Subtitles: ' + err.message, true); P.subs = -1; e.target.value = '-1'; }
   }
   applyCues();
 });
@@ -1347,52 +1941,96 @@ function parseVTT(text) {
 }
 
 function applyCues() {
-  if (!subTrack) subTrack = video.addTextTrack('subtitles', 'Subtitles');
-  if (subTrack.cues) for (const c of [...subTrack.cues]) subTrack.removeCue(c);
-  if (!P.cues) { subTrack.mode = 'disabled'; return; }
-  for (const c of P.cues) {
-    if (c.end <= P.offset) continue;
-    subTrack.addCue(new VTTCue(Math.max(0, c.start - P.offset), c.end - P.offset, c.text));
+  if (!subTrack) {
+    if (!P.cues) return;
+    subTrack = video.addTextTrack('subtitles', 'Subtitles');
+    subTrack.addEventListener('cuechange', showCues);
   }
-  subTrack.mode = 'showing';
+  subTrack.mode = 'hidden';   // timed, but not drawn; its cues are out of reach otherwise
+  for (const c of [...(subTrack.cues || [])]) subTrack.removeCue(c);
+  for (const c of P.cues || []) {
+    if (c.end > P.offset) subTrack.addCue(new VTTCue(Math.max(0, c.start - P.offset), c.end - P.offset, c.text));
+  }
+  if (!P.cues) subTrack.mode = 'disabled';
+  showCues();
 }
+function showCues() {
+  $('p-cues').replaceChildren(...[...(subTrack.activeCues || [])].map((c) => el('p', {}, el('span', {}, c.getCueAsHTML()))));
+}
+// An iPhone's own player shows them only if they're the browser's to draw.
+video.addEventListener('webkitbeginfullscreen', () => { if (P.cues) subTrack.mode = 'showing'; });
+video.addEventListener('webkitendfullscreen', () => { if (P.cues) subTrack.mode = 'hidden'; });
 
-async function showFallback(reason, withLinks) {
+// They stay at the foot of the picture, which may end well above that of
+// the screen.
+function placeCues() {
+  const { clientWidth: w, clientHeight: h } = $('p-stage');
+  const tall = video.videoWidth ? (w * video.videoHeight) / video.videoWidth : h;
+  $('p-cues').style.setProperty('--under', Math.max(0, (h - tall) / 2) + 'px');
+}
+video.addEventListener('resize', placeCues);
+if (window.ResizeObserver) new ResizeObserver(placeCues).observe($('p-stage'));
+
+// ---------- playing it elsewhere ----------
+
+$('p-ext').addEventListener('click', () => {
+  if (!$('p-fallback').hidden) return;
+  openLayer(() => {
+    // It may have stopped playing here since.
+    if (P.plays) { $('p-fallback').hidden = true; $('player').classList.remove('aside'); stir(); }
+  });
+  showFallback('Play it in another app', '', true);
+});
+
+// Takes the place of the picture: why there's none, if there isn't, and
+// what else can be done if it did open.
+async function showFallback(title, why, links) {
+  const id = P.id, android = state.info.android;
   video.pause();
-  $('p-reason').textContent = reason;
-  const box = $('p-links');
-  box.replaceChildren();
+  playerWait('');
+  $('p-reason').textContent = title;
+  $('p-why').textContent = why;
+  $('p-links').replaceChildren();
   $('p-fallback').hidden = false;
-  const close = el('button', { type: 'button', text: 'Back to the player', onclick: () => ($('p-fallback').hidden = true) });
-  if (!withLinks || !P.id) { box.append(close); return; }
+  $('player').classList.add('aside');
+  $('player').classList.remove('quiet');
+  if (!links) return;
+  let r;
   try {
-    const r = await api('POST', 'api/play/' + P.id + '/link');
-    const abs = (p) => location.origin + p;
-    const row = (label, url, dl) => {
-      const input = el('input', { type: 'text', readonly: true, value: url, 'aria-label': label });
-      const copy = el('button', { type: 'button', text: 'Copy', onclick: async () => {
-        if (await copyText(url)) copy.textContent = 'Copied';
-        else { input.focus(); input.setSelectionRange(0, url.length); copy.textContent = 'Press Copy'; }
-        setTimeout(() => (copy.textContent = 'Copy'), 1800);
-      } });
-      // On a phone, hand the link straight to the VLC app. It does
-      // nothing if VLC isn't installed, so it's offered beside the
-      // link, never instead of it.
-      const vlc = !dl && isPhone() ? el('a', { href: 'vlc://' + url, text: 'Open in VLC' }) : null;
-      return el('div', {}, el('div', { class: 'hint', text: label }),
-        el('div', { class: 'p-link' }, input, copy, vlc, dl ? el('a', { href: url, download: '', text: 'Download' }) : null));
-    };
-    box.append(row(r.remote ? 'Stream link (all audio languages; paste into VLC → Open Network Stream)' : 'Stream link (paste into VLC → Open Network Stream)', abs(r.stream), false));
-    if (r.download) box.append(row('Download link', abs(r.download), true));
-    else box.append(el('button', { type: 'button', text: 'Download it with godl instead', onclick: () => saveLink() }));
-    box.append(el('p', { class: 'hint', text: 'These links work for 12 hours, from any device that can reach this page.' }));
-  } catch (err) { box.append(el('p', { text: err.message })); }
-  box.append(close);
+    r = await api('POST', 'api/play/' + id + '/link');
+  } catch (err) {
+    if (P.id === id) $('p-links').replaceChildren(el('p', { text: err.message }));
+    return;
+  }
+  if (P.id !== id) return;
+  const url = location.origin + r.stream;
+  const field = el('input', { type: 'text', readonly: true, value: url, 'aria-label': 'Address for other apps' });
+  const copy = button('Copy', 'copy', async () => {
+    if (await copyText(url)) copy.lastChild.textContent = 'Copied';
+    else { field.focus(); field.setSelectionRange(0, url.length); copy.lastChild.textContent = 'Press Copy'; }
+    setTimeout(() => (copy.lastChild.textContent = 'Copy'), 1800);
+  });
+  // On a phone it goes straight to an app. VLC's link does nothing if VLC
+  // isn't installed, so it's offered beside the address, never instead.
+  const first = android ? button('Choose an app', 'open', () => openFile(url), 'primary')
+    : isPhone() ? el('a', { class: 'btn primary', href: 'vlc://' + url }, icon('open'), 'Open in VLC') : null;
+  const rest = [
+    !r.download ? button('Download it with godl', 'godl', saveLink)
+      : !android ? el('a', { class: 'btn', href: r.download, download: '' }, icon('godl'), 'Download to this device') : null,
+    P.plays ? button('Back to the video', '', closeLayer) : null,
+  ].filter(Boolean);
+  $('p-links').replaceChildren(...[
+    first && el('div', { class: 'acts' }, first),
+    el('p', { text: 'This address plays it in any app that opens one. In VLC, that’s Open Network Stream.' }),
+    el('div', { class: 'p-link' }, field, copy),
+    el('p', { class: 'hint', text: (r.remote ? 'It has every audio language, and works' : 'It works') + ' for 12 hours, on any device that can reach this page.' }),
+    rest.length && el('div', { class: 'acts' }, ...rest),
+  ].filter(Boolean));
 }
 
 const isPhone = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-// copyText puts text on the clipboard. The Clipboard API only exists on
+// Puts text on the clipboard. The Clipboard API only exists on
 // https or localhost, so a phone using the page over the home network
 // (plain http) needs the older route: a selected, editable element and
 // execCommand('copy'), which Safari on iOS accepts during a tap only
@@ -1425,9 +2063,10 @@ async function copyText(text) {
 
 async function saveLink() {
   try {
-    await api('POST', 'api/jobs', { type: 'social', links: [P.req.link] });
-    $('p-reason').textContent = 'Download started — it’s in your Downloads list.';
-  } catch (err) { $('p-reason').textContent = err.message; }
+    const r = await api('POST', 'api/jobs', { type: 'social', links: [P.req.link] });
+    if (r.failed.length) throw new Error(r.failed[0].error);
+    toast('Download started');
+  } catch (err) { toast(err.message, true); }
 }
 
 // ---------- start ----------
@@ -1435,17 +2074,21 @@ async function saveLink() {
 async function init() {
   try {
     state.info = await api('GET', 'api/state');
-  } catch (err) { banner(err.message, true); return; }
-  $('version').textContent = state.info.version;
-  $('new-preset').replaceChildren(...state.info.presets.map((p) => el('option', { value: p.name, text: p.name + ' — ' + p.description })));
-  $('new-output').placeholder = state.info.downloads;
-  $('browse-output').placeholder = state.info.downloads;
-  $('share-dir').placeholder = state.info.downloads;
-  applyShare(state.info.share);
+  } catch (err) { if ($('banner').hidden) banner(err.message); return; }
+  const { version, android, downloads, presets, share } = state.info;
+  document.body.classList.toggle('app', !!android);
+  const where = android ? 'this phone' : 'the computer godl runs on';
+  document.querySelectorAll('.where').forEach((n) => (n.textContent = where));
+  $('version').textContent = version;
+  if (/^Mac/.test(navigator.platform)) $('paste-key').textContent = '⌘V';
+  $('new-preset').replaceChildren(...presets.map((p) => el('option', { value: p.name, text: p.name + ' – ' + p.description })));
+  for (const id of ['new-output', 'browse-output', 'share-dir']) $(id).placeholder = downloads;
+  $('paste').hidden = !(navigator.clipboard && navigator.clipboard.readText && window.isSecureContext) || android;
   $('watch-cookies').value = prefs.watchCookies || '';
+  applyShare(share);
   showSort();
   setKind('url');
-  showView();
+  show();
   connectFeed();
 }
 init();

@@ -176,6 +176,10 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "app.css": "text/css; charset=utf-8",
     // With "nosniff", a browser ignores one served as anything else.
     "manifest.webmanifest": "application/manifest+json",
+    "font-400.woff2": "font/woff2",
+    "font-600.woff2": "font/woff2",
+    "font-700.woff2": "font/woff2",
+    "font-license.txt": "text/plain; charset=utf-8",
     "favicon.ico": "image/x-icon",
     "icon-180.png": "image/png",
     "icon-192.png": "image/png",

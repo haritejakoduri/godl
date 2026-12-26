@@ -2,10 +2,16 @@ package io.github.haritejakoduri.godl;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Insets;
+import android.graphics.Paint;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
@@ -13,7 +19,9 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.HttpAuthHandler;
+import android.webkit.MimeTypeMap;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -22,13 +30,15 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Toast;
+import java.util.Locale;
 import org.json.JSONObject;
 
 /** A window on godl's web interface. */
 public final class MainActivity extends Activity {
     private static final int PICK_FILE = 1;
 
-    private FrameLayout root;
+    private Frame root;
     private WebView web;
     private View fullscreen;
     private WebChromeClient.CustomViewCallback fullscreenDone;
@@ -42,10 +52,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        root = new FrameLayout(this);
-        root.setBackgroundColor(getColor(R.color.background));
+        root = new Frame();
         web = new WebView(this);
-        web.setBackgroundColor(getColor(R.color.background));
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -56,6 +64,7 @@ public final class MainActivity extends Activity {
         web.setWebChromeClient(new Chrome());
         root.addView(web);
         setContentView(root);
+        colour();
         if (Build.VERSION.SDK_INT >= 30) {
             // Newer versions put the app under the system's bars.
             getWindow().setDecorFitsSystemWindows(false);
@@ -74,6 +83,49 @@ public final class MainActivity extends Activity {
             take(getIntent());
         }
         open();
+    }
+
+    /** What's behind the system's bars goes on from the page: its header at the top, its sections along the bottom. */
+    private final class Frame extends FrameLayout {
+        private final Paint header = new Paint(), bar = new Paint();
+
+        Frame() {
+            super(MainActivity.this);
+            setWillNotDraw(false);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            int w = getWidth(), h = getHeight(), top = getPaddingTop();
+            c.drawRect(0, 0, w, top, header);
+            c.drawRect(0, top, getPaddingLeft(), h, header);
+            c.drawRect(w - getPaddingRight(), top, w, h, bar);
+            c.drawRect(0, h - getPaddingBottom(), w, h, bar);
+        }
+    }
+
+    /** Takes on the phone's light or dark colours, as the page does. */
+    private void colour() {
+        boolean dark = getResources().getBoolean(R.bool.dark);
+        root.header.setColor(getColor(R.color.header));
+        root.bar.setColor(getColor(R.color.bar));
+        root.setBackgroundColor(getColor(R.color.page));
+        web.setBackgroundColor(getColor(R.color.page));
+        getWindow().setStatusBarColor(getColor(R.color.header));
+        if (Build.VERSION.SDK_INT >= 27) {
+            getWindow().setNavigationBarColor(getColor(R.color.bar));
+            root.setSystemUiVisibility(dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
+        // Later versions go by the app's theme.
+        if (Build.VERSION.SDK_INT >= 29 && Build.VERSION.SDK_INT < 33) {
+            web.getSettings().setForceDark(dark ? WebSettings.FORCE_DARK_ON : WebSettings.FORCE_DARK_OFF);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        colour();
     }
 
     private void ask(String permission) {
@@ -163,6 +215,44 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Hands a finished file, or an address of godl's to play something from, to whichever app the phone has for it. */
+    private void openElsewhere(String what) {
+        if (!what.startsWith("/")) {
+            Uri u = Uri.parse(what);
+            view(u, u.getLastPathSegment(), "video/*");
+            return;
+        }
+        // Another app can't be given a path, only what Android's index of files has it under.
+        MediaScannerConnection.scanFile(this, new String[] {what}, null, (path, u) -> runOnUiThread(() -> {
+            if (u == null) {
+                tell("That file isn’t there any more");
+            } else {
+                view(u, path, "*/*");
+            }
+        }));
+    }
+
+    private void view(Uri u, String name, String otherwise) {
+        String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT));
+        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(u, type == null ? otherwise : type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if ("application/vnd.android.package-archive".equals(type)) {
+            // Installing takes a permission that's better left to the phone's own file app.
+            i = new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
+            tell("Install it from here, in the folder “godl”");
+        } else if (!"content".equals(u.getScheme())) {
+            i = Intent.createChooser(i, null);
+        }
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            tell("No app on this phone opens that");
+        }
+    }
+
+    private void tell(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+    }
+
     private boolean isOurs(Uri u) {
         return origin.equals(u.getScheme() + "://" + u.getAuthority());
     }
@@ -193,6 +283,10 @@ public final class MainActivity extends Activity {
         public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
             if (isOurs(r.getUrl())) {
                 return false;
+            }
+            if ("godl-open".equals(r.getUrl().getScheme())) {
+                openElsewhere(r.getUrl().getSchemeSpecificPart());
+                return true;
             }
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl()));
@@ -236,6 +330,12 @@ public final class MainActivity extends Activity {
     }
 
     private final class Chrome extends WebChromeClient {
+        /** In place of a grey play button, until a video is there. */
+        @Override
+        public Bitmap getDefaultVideoPoster() {
+            return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        }
+
         @Override
         public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> done, FileChooserParams p) {
             if (picking != null) {
@@ -273,12 +373,17 @@ public final class MainActivity extends Activity {
         }
 
         private void bars(boolean on) {
-            if (Build.VERSION.SDK_INT >= 30) {
-                if (on) {
-                    root.getWindowInsetsController().show(WindowInsets.Type.systemBars());
-                } else {
-                    root.getWindowInsetsController().hide(WindowInsets.Type.systemBars());
-                }
+            if (Build.VERSION.SDK_INT < 30) {
+                getWindow().getDecorView().setSystemUiVisibility(on ? 0 : View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                return;
+            }
+            WindowInsetsController c = root.getWindowInsetsController();
+            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            if (on) {
+                c.show(WindowInsets.Type.systemBars());
+            } else {
+                c.hide(WindowInsets.Type.systemBars());
             }
         }
     }

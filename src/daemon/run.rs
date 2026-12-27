@@ -23,7 +23,7 @@ use crate::{
     canceled::Canceled,
     disk, downloader, ffmpeg, jsruntime,
     limiter::Limiter,
-    paths, reqhdr,
+    paths, process, reqhdr,
     store::{Job, JobOptions, JobStatus, JobType},
     torrent::Selection,
     webdav, ytdlp,
@@ -201,7 +201,7 @@ impl Daemon {
         let mut cmd = Command::new(exe);
         cmd.args(self.ytdlp_args(j).await).arg(&j.source);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        let mut child = cmd.spawn().context("starting yt-dlp")?;
+        let (mut child, _group) = process::spawn_group(&mut cmd).context("starting yt-dlp")?;
         let named = AtomicBool::new(!j.options.title.is_empty());
         let error = Mutex::new(String::new());
         let on_line = |line: &str| {

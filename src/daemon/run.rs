@@ -26,7 +26,9 @@ use crate::{
     paths, process, reqhdr, social,
     store::{Job, JobOptions, JobStatus, JobType},
     torrent::Selection,
-    webdav, ytdlp,
+    webdav,
+    webui::{self, Preview},
+    ytdlp,
 };
 
 /// Matches "godl url"'s default number of pieces, so a folder of small
@@ -334,6 +336,26 @@ pub fn ytdlp_auth_args(o: &JobOptions) -> Vec<String> {
         }
     }
     args
+}
+
+/// Some sites take yt-dlp a while, on a phone above all.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What a link to a video leads to, asked as a download with these options
+/// would.
+pub async fn look_at_video(link: &str, options: &JobOptions, picture: bool) -> Result<Preview> {
+    // The first time, this downloads it.
+    let exe = ytdlp::ensure(&|_| {}).await.context("getting yt-dlp")?;
+    let mut args = ytdlp_auth_args(options);
+    args.extend(jsruntime::args(&|_| {}).await);
+    if options.single {
+        args.push("--no-playlist".into());
+    }
+    let found = tokio::time::timeout(LOOK_TIMEOUT, webui::preview(&exe, link, args, picture)).await;
+    found.context("the site didn't answer")?.map_err(|e| {
+        let e = e.to_string();
+        anyhow!("{}", ytdlp_error(&e).unwrap_or(&e))
+    })
 }
 
 /// Mark the lines yt-dlp prints for godl rather than the user.

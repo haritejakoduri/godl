@@ -8,19 +8,22 @@
 // One message or overlay exists at a time; boxing them would save nothing.
 #![allow(clippy::large_enum_variant)]
 
+mod add;
 mod anim;
 mod browse;
 mod details;
 mod effects;
+mod files;
 mod form;
 mod input;
+mod list;
 mod model;
-mod newjob;
 mod page;
-mod serve;
+mod paint;
 mod settings;
+mod share;
 mod sort;
-mod table;
+mod words;
 
 #[cfg(test)]
 mod tests;

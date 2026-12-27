@@ -20,11 +20,11 @@ use serde_json::json;
 use super::{
     Cmd, Daemon, Request, Response,
     files::{self, MAX_TORRENT},
-    run::{ytdlp_auth_args, ytdlp_error},
+    run::look_at_video,
 };
 use crate::{
     connections::{Connection, Kind},
-    disk, fileserver, format, jobreq, jsruntime, limiter, paths, qr,
+    disk, fileserver, format, jobreq, limiter, paths, qr,
     reqhdr::{self, HeaderSet},
     social,
     store::{DEFAULT_WEBUI_PORT, JobOptions, JobStatus, JobType, Settings},
@@ -32,16 +32,12 @@ use crate::{
     urlname,
     version::VERSION,
     webdav,
-    webui::{self, Broadcaster, Input, OpenRequest, OrStatus, Place, Reply, Source, body, is_media, json},
-    ytdlp,
+    webui::{Broadcaster, Input, OpenRequest, OrStatus, Place, Reply, Source, body, is_media, json},
 };
 
 const BAD_REQUEST: StatusCode = StatusCode::BAD_REQUEST;
 const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
 const BAD_GATEWAY: StatusCode = StatusCode::BAD_GATEWAY;
-
-/// Some sites take yt-dlp a while, on a phone above all.
-const PREVIEW_TIMEOUT: Duration = Duration::from_secs(60);
 
 struct Web {
     d: Arc<Daemon>,
@@ -360,21 +356,8 @@ async fn preview(Input(form): Input<AddForm>) -> Reply {
         return Ok(json(urlname::look(link, Some(&set)).await.or_status(BAD_GATEWAY)?));
     }
     options.cookies_from_browser = form.cookies_from_browser.trim().into();
-    let look = async {
-        // The first time, this downloads it.
-        let exe = ytdlp::ensure(&|_| {}).await.context("getting yt-dlp")?;
-        let mut args = ytdlp_auth_args(&options);
-        args.extend(jsruntime::args(&|_| {}).await);
-        if form.single {
-            args.push("--no-playlist".into());
-        }
-        let found = tokio::time::timeout(PREVIEW_TIMEOUT, webui::preview(&exe, link, args)).await;
-        found.context("the site didn't answer")?.map_err(|e| {
-            let e = e.to_string();
-            anyhow!("{}", ytdlp_error(&e).unwrap_or(&e))
-        })
-    };
-    Ok(json(look.await.or_status(BAD_GATEWAY)?))
+    options.single = form.single;
+    Ok(json(look_at_video(link, &options, true).await.or_status(BAD_GATEWAY)?))
 }
 
 #[derive(Default, Serialize)]

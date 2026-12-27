@@ -102,6 +102,11 @@ pub fn is_media(name: &str) -> bool {
     FILM.iter().chain(SOUND).any(|e| *e == ext)
 }
 
+/// Whether it's one of those with only sound in it.
+pub fn is_sound(name: &str) -> bool {
+    SOUND.contains(&&extension(name)[..])
+}
+
 /// What the page needs to know before it can play something.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Info {

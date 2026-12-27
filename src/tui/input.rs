@@ -1,4 +1,4 @@
-//! A one-line text field.
+//! A one-line text field, and a search made with one.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -7,7 +7,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::page::DIM;
+use super::page::{Row, bold, soft};
 
 #[derive(Default)]
 pub struct Input {
@@ -97,15 +97,71 @@ impl Input {
         let cursor = Style::new().add_modifier(Modifier::REVERSED);
         if self.text.is_empty() && !self.hint.is_empty() {
             let (first, rest) = self.hint.split_at(1);
-            return vec!["> ".into(), Span::styled(first, cursor), Span::styled(rest, DIM)];
+            return vec![Span::styled(first, cursor), soft(rest)];
         }
         let shown = |r: &[char]| if self.masked { "•".repeat(r.len()) } else { r.iter().collect::<String>() };
         let mut start = 0;
-        while shown(&self.text[start..self.cursor]).width() + 3 > width.max(4) {
+        while shown(&self.text[start..self.cursor]).width() + 1 > width.max(4) {
             start += 1;
         }
         let under = self.text.get(self.cursor).map_or(" ".into(), |c| shown(&[*c]));
         let after = &self.text[(self.cursor + 1).min(self.text.len())..];
-        vec!["> ".into(), shown(&self.text[start..self.cursor]).into(), Span::styled(under, cursor), shown(after).into()]
+        vec![shown(&self.text[start..self.cursor]).into(), Span::styled(under, cursor), shown(after).into()]
+    }
+}
+
+/// What a list is narrowed down to: as it's being typed, and from then on.
+#[derive(Default)]
+pub struct Search {
+    input: Option<Input>,
+    pub query: String,
+}
+
+impl Search {
+    pub fn typing(&self) -> bool {
+        self.input.is_some()
+    }
+
+    pub fn begin(&mut self) {
+        self.input = Some(Input::new(200, &self.query).hint("type a part of the name"));
+    }
+
+    /// Whether the key was for the search. Esc leaves it.
+    pub fn key(&mut self, k: KeyEvent) -> bool {
+        let Some(input) = &mut self.input else {
+            if k.code == KeyCode::Esc && !self.query.is_empty() {
+                self.query.clear();
+                return true;
+            }
+            return false;
+        };
+        match k.code {
+            KeyCode::Esc => *self = Self::default(),
+            KeyCode::Enter => self.input = None,
+            // On to what was found.
+            KeyCode::Up | KeyCode::Down => {
+                self.input = None;
+                return false;
+            }
+            _ => {
+                input.key(k);
+                self.query = input.value();
+            }
+        }
+        true
+    }
+
+    pub fn finds(&self, name: &str) -> bool {
+        self.query.is_empty() || name.to_lowercase().contains(&self.query.to_lowercase())
+    }
+
+    /// Above the list, while there's one.
+    pub fn row(&self, width: usize) -> Option<Row> {
+        let text = match &self.input {
+            Some(i) => i.spans(width),
+            None if self.query.is_empty() => return None,
+            None => vec![self.query.clone().into()],
+        };
+        Some(Row { mark: Some(bold("/")), left: text, ..Default::default() })
     }
 }

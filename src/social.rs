@@ -1,6 +1,8 @@
 //! The quality presets offered for yt-dlp downloads, shared by every
 //! front end.
 
+use url::Url;
+
 pub struct Preset {
     pub name: &'static str,
     /// A selector as for yt-dlp's -f, or "-S " and an order of preference
@@ -28,6 +30,25 @@ pub const PRESETS: &[Preset] = &[
     Preset { name: "worst", format: "-S +res,lang,+size,+br", description: "Lowest quality (quick preview/test)" },
     Preset { name: "audio", format: AUDIO, description: "Audio only, best available quality" },
 ];
+
+/// Where a link leads to a video or a sound, and not to a file. The web page
+/// has the same list.
+const SITES: &str = "youtube.com youtu.be vimeo.com dailymotion.com dai.ly twitch.tv kick.com tiktok.com instagram.com facebook.com fb.watch \
+    twitter.com x.com bsky.app reddit.com redd.it pinterest.com pin.it snapchat.com linkedin.com 9gag.com vk.com vkvideo.ru \
+    ok.ru weibo.com douyin.com xiaohongshu.com likee.video soundcloud.com bandcamp.com mixcloud.com jiosaavn.com bilibili.com \
+    b23.tv nicovideo.jp rumble.com odysee.com bitchute.com streamable.com loom.com ted.com";
+
+pub fn is_video(link: &Url) -> bool {
+    let of = |host: &str, site: &str| host.strip_suffix(site).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'));
+    let picture = |path: &str| [".jpg", ".jpeg", ".png", ".gif", ".webp"].iter().any(|e| path.to_lowercase().ends_with(e));
+    link.host_str().is_some_and(|h| SITES.split(' ').any(|s| of(h, s))) && !picture(link.path())
+}
+
+/// Whether it's to one video, and names the list that's in as well.
+pub fn in_list(link: &Url) -> bool {
+    let has = |name| link.query_pairs().any(|(n, _)| n == name);
+    has("list") && (has("v") || link.host_str().is_some_and(|h| h.trim_start_matches("www.") == "youtu.be" && link.path().len() > 1))
+}
 
 pub fn lookup(name: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.name == name)
@@ -60,6 +81,26 @@ mod tests {
             assert!(!p.description.is_empty());
             assert!(PRESETS[i + 1..].iter().all(|q| q.name != p.name));
         }
+    }
+
+    #[test]
+    fn the_page_knows_the_same_sites() {
+        let page = include_str!("webui/static/app.js");
+        let from = page.find("const VIDEO_SITES = ").unwrap();
+        let list = &page[from..from + page[from..].find(';').unwrap()];
+        let sites: String = list.split('\'').skip(1).step_by(2).filter(|s| *s != " ").collect();
+        assert_eq!(sites, SITES);
+    }
+
+    #[test]
+    fn links_to_videos_are_told_from_files() {
+        let is = |link: &str| (is_video(&Url::parse(link).unwrap()), in_list(&Url::parse(link).unwrap()));
+        assert_eq!(is("https://www.YouTube.com/watch?v=1"), (true, false));
+        assert_eq!(is("https://youtu.be/abc?list=2"), (true, true));
+        assert_eq!(is("https://m.youtube.com/watch?v=1&list=2"), (true, true));
+        assert_eq!(is("https://youtube.com/playlist?list=2"), (true, false), "it's the list itself");
+        assert_eq!(is("https://notyoutube.com/watch?v=1"), (false, false));
+        assert_eq!(is("https://i.redd.it/cat.JPG"), (false, false));
     }
 
     #[test]

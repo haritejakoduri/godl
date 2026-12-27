@@ -39,13 +39,14 @@ pub struct Preview {
 
 /// Asks yt-dlp about `link` without downloading it. `args` are the ones the
 /// download would have for who's asking, and for how much of it is wanted.
-pub async fn preview(ytdlp: &Path, link: &str, args: Vec<String>) -> Result<Preview> {
+/// Its picture is only fetched if there's somewhere to show it.
+pub async fn preview(ytdlp: &Path, link: &str, args: Vec<String>, picture: bool) -> Result<Preview> {
     let mut all: Vec<String> = ["-J", "--flat-playlist", "--no-warnings", "-I"].map(String::from).into();
     all.push(format!(":{LISTED}"));
     all.extend(args);
     all.push(link.into());
     let page: Page = serde_json::from_slice(&media::run(ytdlp, all).await?).context("reading yt-dlp's answer")?;
-    let pictures = pictures(&page);
+    let pictures = if picture { pictures(&page) } else { vec![] };
     let mut p = describe(page);
     let near = Url::parse(link)?;
     for url in pictures {
@@ -257,11 +258,11 @@ mod tests {
         std::fs::write(&exe, script).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let link = srv.url("/watch?v=1");
-        let p = preview(&exe, &link, vec!["--no-playlist".into()]).await.unwrap();
+        let p = preview(&exe, &link, vec!["--no-playlist".into()], true).await.unwrap();
         assert_eq!((p.name.as_str(), p.duration, p.picture.as_str()), ("A talk", 61.0, "data:image/jpeg;base64,/9j/"));
         let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
         assert_eq!(args.trim(), format!("-J --flat-playlist --no-warnings -I :100 --no-playlist {link}"));
-        let e = preview(&exe, &srv.url("/gone"), vec![]).await.unwrap_err().to_string();
+        let e = preview(&exe, &srv.url("/gone"), vec![], true).await.unwrap_err().to_string();
         assert!(e.contains("ERROR: [site] 1: Gone"), "{e}");
     }
 

@@ -1,47 +1,50 @@
-//! One job's details: its full source and destination, and every file
-//! with its own progress. A torrent's files can be chosen here too.
+//! One download, opened: how far it has got, where it's from and where it
+//! goes, and every file in it. A torrent's files can be chosen here too.
 
-use std::{collections::HashMap, ops::Range};
-
+use chrono::Local;
 use crossterm::event::{KeyCode, KeyEvent};
-use ratatui::{
-    layout::Rect,
-    style::{Modifier, Style},
-    text::Span,
-};
 
 use super::{
-    anim,
     effects::{Answer, Ask},
+    files::Files,
     model::{Context, Next, plain},
-    page::{ACCENT, BOLD, DIM, ERROR, NOTE, Page, check, cut, fit, mark, moved, status_style, window},
+    page::{Head, Key, Page, bad, bold, cut, soft},
+    paint::{BAD, SOFT},
+    words,
 };
 use crate::{
-    daemon::protocol::{FileEntry, JobView},
+    daemon::protocol::JobView,
     format, paths,
     store::{JobStatus, JobType},
-    torrent::Selection,
 };
 
+pub const KEYS: &[Key] = &[
+    ("space", "Pause, resume, start now or try again"),
+    ("o", "Watch it or listen to it"),
+    ("d  D", "Remove it, or its files too"),
+    ("R", "Start it over"),
+    ("c", "Choose which files of a torrent to download"),
+    ("x", "While choosing, tick a file or not"),
+    ("a  n", "Tick all of them, or none"),
+    ("s  u", "Apply what’s ticked, or undo it"),
+    ("esc", "Back"),
+];
+
 pub struct Details {
-    job: String,
-    files: Option<Vec<FileEntry>>,
+    pub job: String,
+    pub files: Option<Files>,
+    /// Why the list isn't all of them.
     note: String,
     err: String,
     /// Whether files can be ticked: a running torrent's can as it
     /// downloads, any other's once asked for with "c".
     pub choosing: Option<Choosing>,
-    /// Ticks not applied yet, by file index.
-    pub pick: HashMap<usize, bool>,
-    /// The file under the cursor, or where the list can only be scrolled,
-    /// the topmost one shown.
-    pub cursor: usize,
     msg: String,
     /// The job is over, so the list isn't being refreshed.
     settled: bool,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Choosing {
     /// Waiting for the full list.
     Asked,
@@ -50,70 +53,21 @@ pub enum Choosing {
     Live,
 }
 
-const BAR: usize = 12;
-const SIZE: usize = 21;
-
 impl Details {
     pub fn new(job: String) -> Self {
-        Self {
-            job,
-            files: None,
-            note: String::new(),
-            err: String::new(),
-            choosing: None,
-            pick: HashMap::new(),
-            cursor: 0,
-            msg: String::new(),
-            settled: false,
-        }
+        Self { job, files: None, note: String::new(), err: String::new(), choosing: None, msg: String::new(), settled: false }
     }
 
     fn view<'a>(&self, cx: &Context<'a>) -> Option<&'a JobView> {
         cx.jobs.iter().find(|j| j.job.id == self.job)
     }
 
-    fn files(&self) -> &[FileEntry] {
-        self.files.as_deref().unwrap_or_default()
-    }
-
-    fn selectable(&self) -> bool {
+    fn tickable(&self) -> bool {
         matches!(self.choosing, Some(Choosing::Live | Choosing::Offline))
     }
 
-    fn wants(&self, f: &FileEntry) -> bool {
-        self.pick.get(&f.index).copied().unwrap_or(!f.skipped)
-    }
-
-    /// Drops ticks the torrent has taken on by now.
-    fn prune(&mut self) {
-        let files = self.files.as_deref().unwrap_or_default();
-        self.pick.retain(|i, on| files.iter().any(|f| f.index == *i && f.skipped == *on));
-        self.cursor = self.cursor.min(files.len().saturating_sub(1));
-    }
-
-    fn set(&mut self, i: usize, on: bool) {
-        let f = &self.files()[i];
-        let (index, was) = (f.index, !f.skipped);
-        if on == was {
-            self.pick.remove(&index);
-        } else {
-            self.pick.insert(index, on);
-        }
-    }
-
-    fn chosen(&self) -> Vec<bool> {
-        let mut on = vec![false; self.files().len()];
-        for f in self.files() {
-            if let Some(slot) = on.get_mut(f.index) {
-                *slot = self.wants(f);
-            }
-        }
-        on
-    }
-
-    /// The ticks as --files takes them.
-    pub fn spec(&self) -> String {
-        Selection::spec(&self.chosen())
+    fn changed(&self) -> usize {
+        self.files.as_ref().filter(|_| self.tickable()).map_or(0, Files::changed)
     }
 
     pub fn answer(&mut self, answer: Answer, cx: &Context) -> Option<Ask> {
@@ -124,13 +78,16 @@ impl Details {
                     Ok(r) if self.choosing == Some(Choosing::Offline) && !r.live => {}
                     Ok(r) => {
                         self.err.clear();
-                        (self.files, self.note) = (Some(r.files), r.note);
+                        self.note = r.note;
                         if r.live {
                             self.choosing = Some(Choosing::Live);
                         } else if self.choosing == Some(Choosing::Live) {
                             self.choosing = None;
                         }
-                        self.prune();
+                        match &mut self.files {
+                            Some(f) => f.update(r.files),
+                            None => self.files = Some(Files::new(r.files)),
+                        }
                     }
                     Err(e) => self.err = format!("{e:#}"),
                 }
@@ -139,210 +96,144 @@ impl Details {
                 return (!self.settled).then(|| Ask::RefreshJobFiles(self.job.clone()));
             }
             Answer::TorrentChoice(Ok(files)) => {
-                (self.files, self.choosing, self.cursor) = (Some(files), Some(Choosing::Offline), 0);
-                self.note.clear();
+                (self.files, self.choosing) = (Some(Files::new(files)), Some(Choosing::Offline));
+                self.note = if self.view(cx).is_some_and(|j| j.job.status.finished()) {
+                    "This torrent is finished. It starts again to fetch what you add; files already here aren’t downloaded twice.".into()
+                } else {
+                    "What’s already here of the files you leave out is kept.".into()
+                };
                 self.err.clear();
-                self.prune();
             }
             Answer::TorrentChoice(Err(e)) => {
                 self.choosing = None;
-                self.msg = format!("couldn't list the files: {e:#}");
+                self.msg = format!("Couldn’t list the files: {e:#}");
             }
             Answer::FilesSelected(Ok(())) => {
-                self.pick.clear();
-                self.msg = "applied".into();
+                self.msg = "Applied".into();
+                self.choosing = self.choosing.filter(|c| *c == Choosing::Live);
                 // Adding files restarts a finished job, so it's worth
                 // watching again.
                 if std::mem::take(&mut self.settled) {
                     return Some(Ask::RefreshJobFiles(self.job.clone()));
                 }
             }
-            Answer::FilesSelected(Err(e)) => self.msg = format!("error: {e:#}"),
+            Answer::FilesSelected(Err(e)) => self.msg = format!("{e:#}"),
             _ => {}
         }
         None
     }
 
     pub fn key(&mut self, k: KeyEvent, cx: &Context) -> Next {
-        if let KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | 'i') = plain(k) {
-            return Next::close();
-        }
-        let len = self.files().len();
-        if !self.selectable() {
-            let torrent = self.view(cx).is_some_and(|j| j.job.kind == JobType::Torrent);
-            if plain(k) == KeyCode::Char('c') && torrent && self.choosing.is_none() {
+        self.msg.clear();
+        let (code, tickable) = (plain(k), self.tickable());
+        let asked = self.choosing == Some(Choosing::Offline);
+        match code {
+            // Back to how it was.
+            KeyCode::Esc if asked => {
+                (self.choosing, self.files) = (None, None);
+                return Next::Ask(Ask::JobFiles(self.job.clone()));
+            }
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | 'i') => return Next::close(),
+            KeyCode::Char('c') if self.choosing.is_none() && self.view(cx).is_some_and(|j| j.job.kind == JobType::Torrent) => {
                 self.choosing = Some(Choosing::Asked);
-                self.msg.clear();
                 return Next::Ask(Ask::TorrentChoice(self.job.clone()));
             }
-            let rows = self.rows(cx);
-            let code = if plain(k) == KeyCode::Char(' ') { KeyCode::PageDown } else { plain(k) };
-            let tops = len.saturating_sub(rows) + 1;
-            self.cursor = moved(code, self.cursor, tops, rows).unwrap_or(self.cursor);
-            return Next::Stay;
-        }
-        self.msg.clear();
-        match plain(k) {
-            KeyCode::Char(' ' | 'x') if len > 0 => {
-                self.set(self.cursor, !self.wants(&self.files()[self.cursor]));
-                self.cursor = (self.cursor + 1).min(len - 1);
-            }
-            KeyCode::Char(c @ ('a' | 'n')) => (0..len).for_each(|i| self.set(i, c == 'a')),
-            KeyCode::Char('u') => self.pick.clear(),
-            KeyCode::Char('s') if !self.pick.is_empty() => {
-                if !self.chosen().contains(&true) {
-                    self.msg = "tick at least one file (a ticks all)".into();
+            KeyCode::Char('u') if tickable => self.files.iter_mut().for_each(Files::reset),
+            KeyCode::Char('s') if self.changed() > 0 => {
+                let Some(files) = self.files.as_ref().filter(|f| f.any()) else {
+                    self.msg = "Tick at least one file.".into();
                     return Next::Stay;
-                }
-                self.msg = "applying...".into();
-                return Next::Ask(Ask::SelectFiles { job: self.job.clone(), spec: self.spec() });
+                };
+                self.msg = "Applying…".into();
+                return Next::Ask(Ask::SelectFiles { job: self.job.clone(), spec: files.spec() });
             }
-            code => self.cursor = moved(code, self.cursor, len, self.rows(cx)).unwrap_or(self.cursor),
+            // What they do in the list, for this one.
+            KeyCode::Char(c @ (' ' | 'x')) if !(asked || tickable && c == 'x') => return Next::Act(code),
+            KeyCode::Char('o' | 'd' | 'D' | 'r' | 'R') => return Next::Act(code),
+            _ => {
+                if let Some(f) = &mut self.files {
+                    f.key(code, tickable, usize::from(cx.size.1) / 2);
+                }
+            }
         }
         Next::Stay
     }
 
-    /// How many files fit on the screen.
-    fn rows(&self, cx: &Context) -> usize {
-        let mut page = Page::new(Rect::new(0, 0, cx.size.0, cx.size.1));
-        self.frame(&mut page, cx, None);
-        page.room().max(3)
-    }
-
-    /// Everything but the file rows, above and below them.
-    fn frame(&self, page: &mut Page, cx: &Context, shown: Option<Range<usize>>) {
-        let Some(v) = self.view(cx) else {
-            page.text(NOTE, "That job is no longer in the list.");
-            return page.help("esc close");
-        };
-        let j = &v.job;
-        let name = match j.kind {
-            JobType::WebDav => j.source.clone(),
-            _ => paths::base_name(&j.output),
-        };
-        page.spans(1, vec![Span::styled(format!("{name}  "), BOLD), Span::styled(j.status.as_str(), status_style(j.status))]);
-        let mut line = |label: &str, value: String| {
-            page.spans(1, vec![Span::styled(format!("{label:9}"), DIM), Span::raw(value)]);
-        };
-        line("Source", j.source.clone());
-        line("Saved to", format::shorten_home(&j.output));
-        if j.options.torbox() {
-            let via = match &v.phase[..] {
-                "from TorBox" => "TorBox has it; downloading the files here",
-                p if j.status == JobStatus::Active && !p.is_empty() => p.strip_prefix("TorBox: ").unwrap_or(p),
-                _ => "TorBox",
-            };
-            line("Via", via.into());
-        }
-        if j.status == JobStatus::Failed {
-            page.text(ERROR, &j.error_msg);
-        }
-
-        let files = self.files();
-        match &self.files {
-            _ if !self.err.is_empty() => page.text(ERROR, format!("error: {}", self.err)),
-            None => page.text(NOTE, "loading the file list..."),
-            Some(files) => {
-                let mut about = summary(files);
-                if self.selectable() && !self.pick.is_empty() {
-                    let chosen = self.chosen().iter().filter(|on| **on).count();
-                    about += &format!("  —  {} change(s) not applied: {chosen} of {} files", self.pick.len(), files.len());
-                }
-                page.text(NOTE, about);
-                page.text(DIM, &self.note);
-                let indent = if self.selectable() { 7 } else { 1 };
-                page.line(Span::styled(format!("{:indent$}{:BAR$}        {:>SIZE$}  FILE", "", "PROGRESS", "SIZE"), DIM));
+    pub fn keys(&self, cx: &Context) -> Vec<Key> {
+        let mut keys = vec![];
+        if let Some(v) = self.view(cx) {
+            keys.extend(match self.choosing {
+                _ if self.changed() > 0 => vec![("s", "apply"), ("u", "undo"), ("x", "tick"), ("a", "all"), ("n", "none")],
+                Some(Choosing::Offline) => vec![("space", "tick"), ("a", "all"), ("n", "none")],
+                _ => words::step(v).map(|(_, does)| ("space", does)).into_iter().collect(),
+            });
+            keys.extend(words::play(&v.job).map(|does| ("o", does)));
+            match self.choosing {
+                Some(Choosing::Live) if self.changed() == 0 => keys.push(("x", "tick")),
+                None if v.job.kind == JobType::Torrent => keys.push(("c", "choose files")),
+                _ => {}
             }
+            keys.push(("d", "remove"));
         }
-
-        let help = match self.choosing {
-            Some(Choosing::Asked) => "getting the file list...  esc close",
-            Some(_) if self.pick.is_empty() => "↑/↓ move  space tick/untick  a all  n none  esc close",
-            Some(_) => "space tick  a all  n none  s apply  u undo  esc close",
-            None if j.kind == JobType::Torrent => "↑/↓ scroll  c choose files  esc close",
-            None => "↑/↓ scroll  pgup/pgdn page  esc close",
-        };
-        let mut foot = String::new();
-        let n = files.len();
-        // Unless told what's shown, as wide as that could get: how many
-        // rows are left depends on how this wraps.
-        let (from, to) = shown.map_or((n, n), |r| (r.start + 1, r.end));
-        if (from, to) != (1, n) {
-            foot = format!("files {from}–{to} of {n}   ");
-        }
-        if !self.msg.is_empty() {
-            foot += &format!("{}   ", self.msg);
-        }
-        page.help(&(foot + help));
+        keys.extend([("?", "help"), ("esc", "back")]);
+        keys
     }
 
     pub fn draw(&self, page: &mut Page, cx: &Context) {
-        // The page may be smaller than the last known screen, never the
-        // other way round for longer than a frame.
-        let cx = &Context { size: (page.width as u16, page.height as u16), ..*cx };
-        let rows = self.rows(cx);
-        let len = self.files().len();
-        let shown = if self.selectable() {
-            window(self.cursor, rows, len)
-        } else {
-            let top = self.cursor.min(len.saturating_sub(rows));
-            top..(top + rows).min(len)
+        let Some(v) = self.view(cx) else { return };
+        let j = &v.job;
+        let going = !j.status.finished() && j.status != JobStatus::Canceled;
+        let part = format::fraction(j.bytes_done, j.bytes_total);
+        let size = words::size(j);
+        page.head(Head {
+            name: vec![bold(j.name()), soft(if size.is_empty() { size } else { format!("  {size}") })],
+            number: (going && j.bytes_total > 0).then(|| (words::percent(j.bytes_done, j.bytes_total).trim_end_matches('%').into(), "%".into())),
+            line: words::progress(v, Local::now()),
+            level: Some(cx.anim.part(&j.id).unwrap_or(part)),
+        });
+        page.keys(&self.keys(cx));
+
+        let mut fact = |name: &str, value: String, more: &'static str| {
+            // A magnet link goes on for a page.
+            page.text(vec![soft(format!("{name:10}")), cut(&value, 240).into(), soft(more)]);
         };
-        self.frame(page, cx, Some(shown.clone()));
-        let Some(v) = self.view(cx).filter(|_| self.err.is_empty()) else { return };
-        for i in shown {
-            page.line(self.row(i, v.job.status, page.width));
+        let by_torbox = if j.options.torbox() { " · by way of TorBox" } else { "" };
+        fact(if j.kind == JobType::WebDav { "Server" } else { "From" }, j.source.clone(), by_torbox);
+        fact("Saved to", words::saved_to(j), "");
+        fact("Added", words::ago(j.created_at, Local::now()), "");
+        if j.status == JobStatus::Failed {
+            page.gap();
+            page.text(bad(words::why(v, false)));
         }
-    }
 
-    fn row(&self, i: usize, job: JobStatus, width: usize) -> Vec<Span<'static>> {
-        let f = &self.files()[i];
-        let done = f.length > 0 && f.done >= f.length;
-        let status = if done { JobStatus::Completed } else { job };
-        let part = format::fraction(f.done, f.length);
-        let mut bar = anim::bar(part, BAR, 0, status, true);
-        let mut percent = format!("{:3.0}%", (part * 100.0).floor());
-        let mut size = format::bytes(f.length);
-        let (mut bar_style, mut name_style) = (Style::new(), Style::new());
-        if f.skipped {
-            (bar, percent) = (" ".repeat(BAR), "skip".into());
-            name_style = DIM.add_modifier(Modifier::CROSSED_OUT);
-        } else if f.length <= 0 {
-            (bar, percent, size) = ("·".repeat(BAR), String::new(), format!("{} so far", format::bytes(f.done)));
-        } else if done {
-            bar_style = status_style(JobStatus::Completed);
-        } else {
-            size = format!("{} / {size}", format::bytes(f.done));
+        if !self.msg.is_empty() {
+            page.note(if self.msg.starts_with("Appl") { SOFT } else { BAD }, &self.msg);
+        } else if let Some(f) = self.files.as_ref().filter(|_| self.changed() > 0) {
+            page.note(SOFT, &if f.any() { f.chosen() } else { "Tick at least one file.".into() });
         }
-        let mut line = vec![];
-        if self.selectable() {
-            let changed = if self.pick.contains_key(&f.index) { BOLD.fg(*ACCENT) } else { Style::new() };
-            line.extend([mark(i == self.cursor).into(), Span::styled(check(self.wants(f)), changed), " ".into()]);
+        let about = match (&self.files, self.choosing) {
+            (_, Some(Choosing::Asked)) if j.source.starts_with("magnet:") => {
+                "Asking other people for the list of files. That can take a minute…"
+            }
+            (_, Some(Choosing::Asked)) | (None, _) if self.err.is_empty() => "Getting the list of files…",
+            _ if !self.err.is_empty() => &self.err,
+            _ => &self.note,
+        };
+        let files = self.files.as_ref().filter(|_| self.err.is_empty() && self.choosing != Some(Choosing::Asked));
+        // One file with the download's own name says nothing new.
+        let files = files.filter(|f| !matches!(&f.all[..], [only] if paths::base_name(&only.path) == j.name()) && !f.all.is_empty());
+        if let Some(f) = files {
+            let here = f.all.iter().filter(|f| f.length > 0 && f.done >= f.length).count();
+            let some = if here > 0 && here < f.all.len() { format!(" · {here} of them here") } else { String::new() };
+            page.heading(words::count(f.all.len(), "file") + &some);
+        } else if !about.is_empty() {
+            page.gap();
         }
-        let before = if self.selectable() { 6 } else { 0 } + 1 + BAR + 6 + SIZE + 4;
-        line.extend([
-            Span::styled(format!(" {bar}"), bar_style),
-            format!(" {percent:>5}  {}  ", fit(&format!("{size:>SIZE$}"), SIZE)).into(),
-            Span::styled(cut(&f.path, width.saturating_sub(before).max(10)), name_style),
-        ]);
-        line
+        if !about.is_empty() {
+            page.text(soft(about.to_string()));
+        }
+        if let Some(f) = files {
+            f.draw(page, self.tickable());
+        }
     }
-}
-
-/// How many files, how big, and how many are finished or left out.
-fn summary(files: &[FileEntry]) -> String {
-    let wanted = || files.iter().filter(|f| !f.skipped && f.length > 0);
-    let total: i64 = wanted().map(|f| f.length).sum();
-    let mut parts = vec![format!("{} file(s)", files.len())];
-    if total > 0 {
-        parts.push(format::bytes(total));
-    }
-    if files.len() > 1 {
-        parts.push(format!("{} finished", wanted().filter(|f| f.done >= f.length).count()));
-    }
-    let skipped = files.iter().filter(|f| f.skipped).count();
-    if skipped > 0 {
-        parts.push(format!("{skipped} skipped"));
-    }
-    parts.join(" · ")
 }

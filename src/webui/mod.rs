@@ -24,7 +24,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use self::{
     events::Broadcaster,
-    media::{Place, Source, is_media},
+    media::{Place, Source, is_media, is_sound},
     player::{OpenRequest, Player},
     preview::{Preview, preview},
 };

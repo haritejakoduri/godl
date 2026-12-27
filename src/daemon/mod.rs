@@ -33,7 +33,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub use self::run::ytdlp_auth_args;
+pub use self::run::{look_at_video, ytdlp_auth_args};
 use self::{
     ipc::Conn,
     protocol::{Cmd, FileEntry, JobView, Kind, Request, Response},

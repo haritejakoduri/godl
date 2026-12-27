@@ -6,7 +6,7 @@
 # The app is android/, a window and a service around the Rust library. It's
 # small enough to be built with the SDK's own tools, without Gradle.
 #
-# Needs a JDK, zip and:
+# Needs a JDK, zip, what android-parts.sh names and:
 #   ANDROID_HOME      an SDK with a platform and build-tools, 36 or later
 #   ANDROID_NDK_HOME  the NDK, 28 or later
 #

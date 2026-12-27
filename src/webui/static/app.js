@@ -653,7 +653,7 @@ function headline(s) {
   return s.active && s.left >= 0 ? text + ' · ' + left(s.left) : text;
 }
 
-let readAt = 0;
+let readAt = 0, readLater = 0;
 function renderSpeed(now) {
   const s = sumUp();
   const speed = s.active ? s.down : s.up;
@@ -673,7 +673,13 @@ function renderSpeed(now) {
     const at = flow.trace.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
     value = at.raw;
     text = Math.max(1, Math.round(flowTime() - at.t)) + ' s ago';
-  } else if (!now && Date.now() < readAt + 900) return;   // twice a second is too fast to read
+  } else if (!now && Date.now() < readAt + 900) {
+    // Twice a second is too fast to read. This may have been the last word, though.
+    readLater = readLater || setTimeout(renderSpeed, readAt + 900 - Date.now(), true);
+    return;
+  }
+  clearTimeout(readLater);
+  readLater = 0;
   readAt = Date.now();
   const [n, unit] = value > 0 ? sized(value) : ['0', 'MiB'];
   set(allLast, 'n', n, (v) => { $('v-n').textContent = v; $('v-n').parentNode.classList.toggle('long', v.length > 3 && !v.includes('.')); });
@@ -1221,7 +1227,7 @@ const fromApp = (what) => async (...given) => {
 };
 const withJob = (what) => fromApp(async (id) => {
   // Told of a moment ago, it may not be known here as finished yet.
-  for (let n = 0; n < 30 && !ready(state.jobs.get(id) || {}); n++) await pause(100);
+  for (let n = 0; n < 100 && !ready(state.jobs.get(id) || {}); n++) await pause(100);
   const j = state.jobs.get(id);
   if (j) what(j);
 });

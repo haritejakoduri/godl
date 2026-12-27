@@ -22,6 +22,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -41,6 +43,7 @@ public final class DaemonService extends Service {
     private static final int IDLE = 3;
     private static final int PICTURE_PX = 512;
 
+    private static final ExecutorService PICTURES = Executors.newSingleThreadExecutor();
     /** Is notified when there may be something new to say. */
     private static final Object TURN = new Object();
     /** The app's window, while it's on screen. */
@@ -292,19 +295,33 @@ public final class DaemonService extends Service {
             // While the app is on screen, that shows it.
             if (d.optBoolean("tell") && window == null) {
                 boolean failed = d.optBoolean("failed");
-                messages.notify(d.optString("id"), ONE, failed ? gone(d) : here(d, files));
+                messages.notify(d.optString("id"), ONE, failed ? gone(d) : here(d, files, null));
                 gather(failed ? FAILED : READY, d);
+                if (!failed) {
+                    PICTURES.execute(() -> illustrate(d, files));
+                }
             }
         }
     }
 
-    private Notification here(JSONObject d, List<File> files) {
+    /** Adds a picture to a message that's still there. To find one in a long film may take a while. */
+    private void illustrate(JSONObject d, List<File> files) {
+        Bitmap found = picture(d.optString("main"));
+        for (StatusBarNotification s : found == null ? new StatusBarNotification[0] : messages.getActiveNotifications()) {
+            if (s.getId() == ONE && d.optString("id").equals(s.getTag())) {
+                messages.notify(s.getTag(), ONE, here(d, files, found));
+            }
+        }
+    }
+
+    private Notification here(JSONObject d, List<File> files, Bitmap picture) {
         String id = d.optString("id");
         boolean plays = d.optBoolean("plays");
         PendingIntent open = app(number(id), plays ? MainActivity.WATCH : MainActivity.SHOW, id);
         Notification.Builder b = message(READY, d.optString("title"), d.optString("text"))
-                .setLargeIcon(picture(d.optString("main")))
+                .setLargeIcon(picture)
                 .setContentIntent(open)
+                .setOnlyAlertOnce(true)
                 .setGroup(READY)
                 .setAutoCancel(true);
         button(b, plays ? "Watch" : "Open", plays ? open : app(number(id), MainActivity.OPEN, id));

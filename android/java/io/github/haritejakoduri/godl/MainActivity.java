@@ -135,12 +135,14 @@ public final class MainActivity extends Activity {
         Configuration c = getResources().getConfiguration();
         boolean light = !dark && !getResources().getBoolean(R.bool.night);
         boolean film = fullscreen != null || (dark && c.orientation == Configuration.ORIENTATION_LANDSCAPE);
+        int flags = light ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR : 0;
         if (Build.VERSION.SDK_INT < 30) {
-            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    | (light ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR : 0)
+            getWindow().getDecorView().setSystemUiVisibility(flags | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     | (film ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY : 0));
             return;
         }
+        // Android 11 goes by this one as well, which the theme sets.
+        getWindow().getDecorView().setSystemUiVisibility(flags);
         WindowInsetsController bars = getWindow().getInsetsController();
         int status = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
         // The phone's buttons are always on deep water.

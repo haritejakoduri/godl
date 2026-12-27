@@ -331,6 +331,7 @@ main { padding: 0 var(--side) var(--under); }
 .tabs .i { width: 25px; height: 25px; margin-bottom: 5px; }
 .tabs a[aria-current] { color: var(--pick-ink); background: var(--pick); box-shadow: var(--pick-edge); }
 .tabs a > b { display: none; }
+@media (max-width: 339px) { .tabs a { font-size: 10.5px; } }
 .tabs .new { position: absolute; left: 50%; top: 9px; margin: 0 0 0 11px; }
 
 /* ---------- downloads ---------- */

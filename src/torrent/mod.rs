@@ -108,12 +108,13 @@ impl Meta {
         // The names come from whoever made the torrent; none may lead
         // out of the output directory.
         let safe = |p: &Path| p.components().all(|c| matches!(c, Component::Normal(_))) && p.components().next().is_some();
-        if !safe(Path::new(&name)) || Path::new(&name).components().count() != 1 {
+        let top = PathBuf::from(paths::usable(&name));
+        if !safe(&top) || top.components().count() != 1 {
             bail!("the torrent's name {name:?} isn't a plain file name");
         }
         let mut files = vec![];
         for (parts, len, padding) in details {
-            let rel = if single { PathBuf::from(&name) } else { parts.iter().fold(PathBuf::from(&name), |p, c| p.join(c)) };
+            let rel = if single { top.clone() } else { parts.iter().fold(top.clone(), |p, c| p.join(paths::usable(c))) };
             if !safe(&rel) || rel.components().count() < parts.len() {
                 bail!("the torrent has an unsafe file name: {:?}", parts.join("/"));
             }

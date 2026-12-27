@@ -208,7 +208,7 @@ pub(super) fn on_disk(job: &Job) -> Vec<FileEntry> {
         // The folder also holds files still in progress.
         let name = webdav::split_source(&job.source).map(|(_, p)| paths::base_name(p.trim_end_matches('/')));
         if let Some(name) = name.filter(|n| !n.is_empty()) {
-            roots = vec![Path::new(&job.output).join(name)];
+            roots = vec![Path::new(&job.output).join(paths::usable(&name))];
         }
     }
     let mut found = vec![];

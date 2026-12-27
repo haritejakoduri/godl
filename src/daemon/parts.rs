@@ -112,7 +112,8 @@ impl Limits {
 /// up with a `rel` that leads anywhere else.
 pub(super) fn under(output: &Path, rel: &str) -> PathBuf {
     let out = paths::clean(output);
-    let joined = paths::clean(&out.join(rel));
+    let rel = paths::usable(rel);
+    let joined = paths::clean(&out.join(&rel));
     if joined != out && joined.starts_with(&out) {
         return joined;
     }

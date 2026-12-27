@@ -121,7 +121,7 @@ impl Daemon {
         let meta = self.torrents.resolve(&j.source).await?;
         self.store.modify_job(&j.id, |job| {
             job.info_hash = meta.info_hash.clone();
-            job.resolved_paths = vec![meta.name.clone()];
+            job.resolved_paths = vec![paths::usable(&meta.name)];
         })?;
         // The choice may have been changed while peers were asked.
         let spec = self.store.job(&j.id)?.options.torrent_files;
@@ -240,6 +240,10 @@ impl Daemon {
             "--newline".into(),
             "-P".into(),
             j.output.clone(),
+            // yt-dlp's usual name, but no longer than a file's can be: that's
+            // counted in bytes, and in many scripts a letter has three.
+            "-o".into(),
+            "%(title).180B [%(id)s].%(ext)s".into(),
             "--progress-template".into(),
             format!(
                 "download:{PROGRESS_PREFIX}%(progress.status)s|%(progress.downloaded_bytes)s|\
@@ -250,6 +254,10 @@ impl Daemon {
             "--progress-template".into(),
             format!("postprocess:{FILE_PREFIX}%(info.filepath)s"),
         ];
+        if cfg!(target_os = "android") {
+            // It doesn't know that names are as limited there.
+            args.push("--windows-filenames".into());
+        }
         if !j.format.is_empty() {
             args.extend(["-f".into(), j.format.clone()]);
         }

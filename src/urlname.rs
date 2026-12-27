@@ -8,7 +8,7 @@ use percent_encoding::percent_decode_str;
 use reqwest::{Method, Response};
 use url::Url;
 
-use crate::{httpx, reqhdr::HeaderSet};
+use crate::{httpx, paths, reqhdr::HeaderSet};
 
 /// A nicety, not the download itself, so it gives up quickly.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -115,7 +115,7 @@ fn sanitize(name: &str) -> Option<String> {
     let name = name.trim().trim_end_matches('/');
     let base = name.rsplit(['/', std::path::MAIN_SEPARATOR]).next()?;
     let base: String = base.chars().filter(|c| !c.is_control()).collect();
-    (!base.is_empty() && base != "." && base != "..").then_some(base)
+    (!base.is_empty() && base != "." && base != "..").then(|| paths::usable(&base))
 }
 
 /// Types with a conventional extension a lookup table might get wrong,

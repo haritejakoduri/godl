@@ -194,6 +194,22 @@ pub fn base_name(p: &str) -> String {
     Path::new(p).file_name().map_or_else(|| p.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
+/// A file's name, or several joined by "/", from a server or a torrent, as
+/// this system can have it: Windows and Android refuse some characters.
+pub fn usable(name: &str) -> String {
+    if cfg!(any(windows, target_os = "android")) { with_look_alikes(name) } else { name.into() }
+}
+
+/// With those characters replaced the way yt-dlp does it.
+fn with_look_alikes(name: &str) -> String {
+    let look_alike = |c| match c {
+        '"' | '*' | ':' | '<' | '>' | '?' | '|' => char::from_u32(c as u32 + 0xfee0).unwrap_or('_'),
+        '\\' => '⧹',
+        c => c,
+    };
+    name.chars().map(look_alike).collect()
+}
+
 /// Finds an executable on PATH, or accepts a path to one directly.
 pub fn look_path(name: &str) -> Option<PathBuf> {
     look_path_in(name, &env::var_os("PATH")?)
@@ -234,6 +250,13 @@ mod tests {
         }
         assert_eq!(resolve_output("").unwrap(), "");
         assert!(Path::new(&resolve_output("x").unwrap()).is_absolute());
+    }
+
+    #[test]
+    fn names_windows_and_android_refuse() {
+        assert_eq!(with_look_alikes(r#"a/Q&A: "why?" 1.mkv"#), "a/Q&A： ＂why？＂ 1.mkv");
+        assert_eq!(with_look_alikes(r"<*>|C:\x"), "＜＊＞｜C：⧹x");
+        assert_eq!(usable("a:b") == "a:b", cfg!(not(any(windows, target_os = "android"))));
     }
 
     #[cfg(target_os = "linux")]

@@ -142,15 +142,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const yes = await ask(n === 1 ? 'Delete “' + last(on[0].value) + '”?' : 'Delete ' + what + '?',
       it + ' gone for everyone then' + (folders ? ', with everything inside' : '') + ', and can’t be brought back.');
     if (!yes) return;
-    for (const b of $('foot').querySelectorAll('button')) b.disabled = true;
+    const wait = (busy) => $('foot').querySelectorAll('button').forEach((b) => { b.disabled = busy; });
+    wait(true);
     const stayed = [];
+    let gone = false;   // nor will the rest get through, then
     for (const b of on) {
-      const r = await fetch(dav(b.value), { method: 'DELETE' }).catch(() => null);
+      const r = gone ? null : await fetch(dav(b.value), { method: 'DELETE' }).catch(() => null);
+      gone = !r;
       // 207 means that some of what's in a folder is still there.
       if (!r || r.status === 207 || (!r.ok && r.status !== 404)) stayed.push(last(b.value));
-      if (!r) break;
     }
     await refresh();
+    wait(false);
     if (stayed.length) toast((stayed.length === 1 ? '“' + stayed[0] + '”' : count(stayed.length, 'thing')) + ' couldn’t be deleted.', true);
     else toast(n === 1 ? 'Deleted' : what + ' deleted');
   }
@@ -232,7 +235,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (f.lastModified > 0) x.setRequestHeader('X-OC-MTime', Math.floor(f.lastModified / 1000));
       x.upload.onprogress = (e) => { if (adding) far(e.loaded); };
       x.onload = () => (x.status < 300 ? done() : fail(new Error(whyNot(x.status))));
-      x.onerror = x.onabort = () => fail(new Error(GONE));
+      x.onabort = () => fail(new Error());
+      // One that says no while the file is still on its way hangs up, which
+      // looks the same as not being there.
+      x.onerror = async () => fail(new Error(whyNot(await fetch(location.href).then((r) => (r.ok ? 500 : r.status), () => 0))));
       x.send(f);
     });
   }

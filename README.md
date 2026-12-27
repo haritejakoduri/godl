@@ -40,7 +40,10 @@ on ARM machine. They also run on Android under
 on arm64: godl's own web interface around a godl running on the phone
 itself. Share a link to it from any other app, YouTube or TikTok
 included, or open a magnet link; downloads go to `Download/godl`, carry
-on when you leave the app, and open in the phone's own apps.
+on when you leave the app, and open in the phone's own apps. Meanwhile a
+message shows how far they are, with buttons to pause everything or add
+another, and one for each that has arrived lets you watch or share it
+right away.
 
 You can also use the web interface of a godl running on a computer or
 NAS (see [`godl web`](#godl-web--the-web-interface)), which is the way
@@ -863,6 +866,7 @@ src/
   ytdlp ffmpeg     the yt-dlp and ffmpeg binaries godl manages, or
                    finds installed where it has none to manage
   android          what the Android app (android/) calls
+  messages         what that app's notifications say
   webdav/          WebDAV client: PROPFIND, recursive walk, download
   fileserver       `godl serve` — the other direction: serve a local
                    directory over HTTP(S) and WebDAV, with a page for it
@@ -931,8 +935,9 @@ ANDROID_HOME=… ANDROID_NDK_HOME=… ./scripts/build-android.sh
 
 The app is `android/`: a window (`MainActivity`) on the web interface and
 a service (`DaemonService`) that keeps the process alive while there are
-downloads. godl itself is a library in it, entered through
-`src/android.rs`. It's built with the SDK's own tools, without Gradle.
+downloads, and shows the notifications. godl itself is a library in it,
+entered through `src/android.rs`. It's built with the SDK's own tools,
+without Gradle.
 
 For video sites it also needs Python, ffmpeg and a JavaScript engine, as
 Android has none and runs only programs that came with an app.

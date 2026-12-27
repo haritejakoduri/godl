@@ -155,6 +155,7 @@ pub async fn start(cfg: Config) -> Result<Share> {
             .strip_prefix("/dav")
             .build_handler(),
         root: root.clone(),
+        local: is_loopback(&cfg.host),
         username: cfg.username.clone(),
         password: cfg.password.clone(),
         key: key.clone(),
@@ -233,6 +234,8 @@ fn likeliest_first(mut found: Vec<(String, String)>, main: Option<String>) -> Ve
 struct Site {
     dav: DavHandler,
     root: PathBuf,
+    /// Whether only this machine is to reach it.
+    local: bool,
     username: String,
     password: String,
     key: String,
@@ -246,7 +249,11 @@ const COOKIE: &str = "godl_share";
 impl Site {
     /// `None` lets a request through.
     async fn refuse(&self, method: &Method, uri: &Uri, headers: &HeaderMap) -> Option<Response> {
-        if self.password.is_empty() || httpserve::cookie(headers, COOKIE).is_some_and(|k| same(k, &self.key)) {
+        if self.password.is_empty() {
+            let elsewhere = self.local && !httpserve::is_address(httpserve::host(uri, headers));
+            return elsewhere.then(|| text(StatusCode::FORBIDDEN, "godl: open this folder by IP address or localhost"));
+        }
+        if httpserve::cookie(headers, COOKIE).is_some_and(|k| same(k, &self.key)) {
             return None;
         }
         let shown = || Query::<HashMap<String, String>>::try_from_uri(uri).ok()?.0.remove("k");
@@ -626,6 +633,23 @@ mod tests {
         assert_eq!(get("", Some("secret")).await, 200);
     }
 
+    /// A website may point its own name here, and would then read it all.
+    #[tokio::test]
+    async fn for_this_machine_only_means_no_website_either() {
+        let d = tree();
+        let get = async |share: &Share, host: &str| {
+            let r = http().get(&share.urls()[0]).header("host", host).basic_auth("", Some(&share.password)).send();
+            r.await.unwrap().status().as_u16()
+        };
+        let share = start(cfg(d.path())).await.unwrap();
+        for (host, status) in [("evil.example", 403), ("127.0.0.1", 200), ("localhost:1", 200), ("[::1]:80", 200)] {
+            assert_eq!(get(&share, host).await, status, "{host}");
+        }
+        // It doesn't know the password, and there may be a proxy in between.
+        let share = start(Config { password: "secret".into(), ..cfg(d.path()) }).await.unwrap();
+        assert_eq!(get(&share, "files.example").await, 200);
+    }
+
     #[tokio::test]
     async fn a_password_alone_is_for_any_name() {
         let d = tree();
@@ -805,7 +829,7 @@ mod tests {
         let (name, body) = post("dir=photos").await;
         assert_eq!(name, "attachment; filename=\"photos.zip\"; filename*=UTF-8''photos%2Ezip");
         let z = zip::ZipArchive::new(io::Cursor::new(body)).unwrap();
-        let mut got: Vec<_> = z.file_names().map(String::from).collect();
+        let mut got: Vec<_> = z.file_names().map(|n| n.unwrap().to_string()).collect();
         got.sort();
         let linked = [format!("photos/linked/{}", "a.txt"), format!("photos/linked/{}", IN_URL[0])];
         let mut want = if cfg!(unix) { linked.to_vec() } else { vec![] };

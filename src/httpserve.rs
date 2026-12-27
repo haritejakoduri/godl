@@ -3,6 +3,7 @@
 
 use std::{
     io::SeekFrom,
+    net::IpAddr,
     path::Path,
     sync::Arc,
     time::{Duration, SystemTime},
@@ -11,7 +12,7 @@ use std::{
 use axum::{
     Router,
     body::Body,
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, prelude::BASE64_STANDARD};
@@ -127,6 +128,22 @@ pub fn credentials(headers: &HeaderMap) -> Option<(String, String)> {
 /// Whether a request carries these.
 pub fn basic_auth(headers: &HeaderMap, username: &str, password: &str) -> bool {
     credentials(headers).is_some_and(|(u, p)| same(&u, username) & same(&p, password))
+}
+
+/// What a request calls this machine, with the port.
+pub fn host<'a>(uri: &'a Uri, headers: &'a HeaderMap) -> &'a str {
+    uri.authority().map(|a| a.as_str()).or_else(|| headers.get(header::HOST)?.to_str().ok()).unwrap_or_default()
+}
+
+/// Whether that's an address, or "localhost". A website can point its own
+/// hostname at this machine and so become same-origin with a page of ours.
+/// It can't do that with an address.
+pub fn is_address(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+    };
+    name == "localhost" || name.parse::<IpAddr>().is_ok()
 }
 
 pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

@@ -9,7 +9,7 @@ mod player;
 mod preview;
 mod relay;
 
-use std::{net::IpAddr, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -97,11 +97,8 @@ async fn check(State(gate): State<Arc<Gate>>, req: Request, next: Next) -> Respo
 impl Gate {
     fn refuse(&self, req: &Request) -> Option<Response> {
         let headers = req.headers();
-        let host = req.uri().authority().map(|a| a.as_str()).or_else(|| headers.get(header::HOST)?.to_str().ok()).unwrap_or_default();
-        // A website can point its own hostname at this machine and so
-        // become same-origin with the page. It can't do that with an
-        // address.
-        if !is_address(host) {
+        let host = httpserve::host(req.uri(), headers);
+        if !httpserve::is_address(host) {
             return Some(text(StatusCode::FORBIDDEN, "godl: open this page by IP address or localhost"));
         }
         // Browsers put an Origin on everything another site makes them
@@ -150,14 +147,6 @@ fn log_in(token: &str, path: &str) -> Response {
     // "//name" would lead to another site.
     let path = format!("/{}", path.trim_start_matches('/'));
     (StatusCode::SEE_OTHER, [(header::SET_COOKIE, cookie), (header::LOCATION, path)]).into_response()
-}
-
-fn is_address(host: &str) -> bool {
-    let name = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
-    };
-    name == "localhost" || name.parse::<IpAddr>().is_ok()
 }
 
 macro_rules! assets {

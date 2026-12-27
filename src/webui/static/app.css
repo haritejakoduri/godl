@@ -352,6 +352,8 @@ main { padding: 0 var(--side) var(--under); }
 .keys .dl > .x:focus::after, .keys .row > .x:focus::after { outline: 3px solid var(--ring); outline-offset: -4px; border-radius: 28px; }
 .mark { position: relative; display: flex; align-items: center; justify-content: center; flex: none; width: 44px; height: 44px; }
 .mark input { position: absolute; opacity: 0; }
+/* Or a click with Shift would select text, and nothing else. */
+.mark, .file label, .selecting .list { -webkit-user-select: none; user-select: none; }
 .keys .mark input:focus + .tick { outline: 3px solid var(--ring); outline-offset: 2px; }
 .x .s2, .c { display: none; }
 .dl .rb .i { width: 28px; height: 28px; }
@@ -723,6 +725,8 @@ body[data-view=remote] .top, body[data-view=new] .top, .fresh-start .top, .shari
   body[data-view=new] .nav, body[data-view=new] .veil { display: none; }
   body[data-view=new] main { padding-left: 8px; padding-right: 8px; padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
 }
+/* So that the last of a list can come out from under the bar. */
+.has-dock main, .selecting main { padding-bottom: 170px; }
 @media (max-width: 1099px) { .has-dock .tabs, .has-dock .nav .add, .selecting .nav { visibility: hidden; } }
 
 /* ---------- a tablet: the same, two side by side ---------- */

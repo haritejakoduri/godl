@@ -770,7 +770,8 @@ const sizeIs = (j) => joined([j.files > 1 && count(j.files, 'file'), (j.total > 
 // yt-dlp's advice on signing in is meant for a command line. In the list
 // there's no room for more than what's wrong.
 function whyFailed(j, brief) {
-  const [what, advice] = (j.error || 'It failed').replace(/ \(auto-retry [^)]*\)$/, '').split(/\.? +Use --(?=cookies|username|netrc)/);
+  const [said, advice] = (j.error || 'It failed').replace(/ \(auto-retry [^)]*\)$/, '').split(/\.? +Use --(?=cookies|username|netrc)/);
+  const what = said.replace(/^[a-z]+(['’][a-z]+)? /, (w) => w[0].toUpperCase() + w.slice(1));   // but no name like yt-dlp:
   const again = j.retry > 0 ? '. Trying again in ' + (j.retry < 100 ? j.retry + ' s' : Math.round(j.retry / 60) + ' min') : '';
   if (brief && /^sha256 mismatch/.test(what)) return 'It isn’t what the checksum is for';
   if (advice === undefined) return what.replace(/\.$/, '') + again;

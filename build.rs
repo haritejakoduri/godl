@@ -18,7 +18,7 @@ fn main() {
         Err(_) if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") => "rc".into(),
         Err(_) => return,
     };
-    for (name, description) in [("godl", "godl - terminal download manager"), ("godl-setup", "godl installer")] {
+    for (name, description) in [("godl", "godl"), ("godl-setup", "godl installer")] {
         match resource(&compiler, name, description) {
             Ok(res) => println!("cargo:rustc-link-arg-bin={name}={res}"),
             Err(e) if env::var("GODL_RC").is_ok() => panic!("{compiler}: {e}"),

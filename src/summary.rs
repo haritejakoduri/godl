@@ -113,6 +113,32 @@ pub fn is_here(job: &Job) -> (String, String) {
     (format!("{} is here", job.name()), text)
 }
 
+/// The same of one that godl has given up on: what went wrong, and what to do.
+pub fn isnt_here(job: &Job) -> (String, String) {
+    (format!("{} didn't get here", job.name()), format!("{}. Open godl to try again.", why(&job.error_msg)))
+}
+
+/// An error in as few words as will do.
+fn why(error: &str) -> String {
+    // yt-dlp's advice on this is meant for a command line.
+    if ["cookies", "username", "netrc"].iter().any(|o| error.contains(&format!("Use --{o}"))) {
+        return "The site wants you signed in for this".into();
+    }
+    if error.starts_with("sha256 mismatch") {
+        return "It isn't what the checksum is for".into();
+    }
+    let mut what = error.lines().next().unwrap_or_default();
+    // It begins with the site, and mostly what the site calls the video.
+    if let Some(e) = what.strip_prefix("yt-dlp: ") {
+        let e = e.split(" (caused by ").next().unwrap_or(e);
+        let e = e.strip_prefix('[').and_then(|e| e.split_once("] ")).map_or(e, |(_, e)| e);
+        what = e.split_once(": ").filter(|(id, _)| !id.contains(' ')).map_or(e, |(_, e)| e);
+    }
+    let mut rest = what.trim_end_matches('.').chars();
+    let what = rest.next().map(|first| first.to_uppercase().chain(rest).collect::<String>());
+    format::truncate(what.as_deref().unwrap_or("It failed"), 140)
+}
+
 fn name(p: &str) -> Option<String> {
     Some(std::path::Path::new(p).file_name()?.to_string_lossy().into_owned())
 }
@@ -175,5 +201,23 @@ mod tests {
         assert_eq!(job(JobType::Torrent, "/x/Series", &["Show"], 12, 300 << 20), "Show is here: 12 files, 300 MiB, in Series");
         assert_eq!(job(JobType::Social, "/x", &["/x/Clips/A talk.mp4"], 1, 0), "A talk.mp4 is here: In Clips");
         assert_eq!(job(JobType::Url, "/a.zip", &[], 0, 1), "a.zip is here: 1 B");
+    }
+
+    #[test]
+    fn says_what_isnt_here_and_why() {
+        let mut j = Job::new("a".into(), JobType::Url, "https://a/b".into(), "/x/Dawn.mkv".into());
+        j.error_msg = "the server answered 404 Not Found".into();
+        let want = ("Dawn.mkv didn't get here", "The server answered 404 Not Found. Open godl to try again.");
+        assert_eq!(isnt_here(&j), (want.0.into(), want.1.into()));
+        for (error, want) in [
+            ("yt-dlp: [youtube] a-B_1: Video unavailable. It's private.", "Video unavailable. It's private"),
+            ("yt-dlp: [generic] Can't get the page: HTTP Error 404 (caused by <HTTPError 404>)", "Can't get the page: HTTP Error 404"),
+            ("yt-dlp: [youtube] a: Sign in. Use --cookies-from-browser or --cookies", "The site wants you signed in for this"),
+            ("yt-dlp: there's no sound in it", "There's no sound in it"),
+            ("sha256 mismatch: got 1, want 2", "It isn't what the checksum is for"),
+            ("", "It failed"),
+        ] {
+            assert_eq!(why(error), want);
+        }
     }
 }

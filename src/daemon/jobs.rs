@@ -104,16 +104,21 @@ impl Daemon {
             }
         });
         let Ok(job) = stored else { return };
+        #[cfg(target_os = "android")]
         if job.status == JobStatus::Completed {
-            #[cfg(target_os = "android")]
-            {
-                let mut files = vec![];
-                disk::wait(|| super::files::roots(&job).iter().for_each(|r| super::files::walk(r, &mut files)));
-                crate::android::finished(&job, files, settings.notify_on_complete);
-            }
-            #[cfg(not(target_os = "android"))]
-            if settings.notify_on_complete {
-                let (title, text) = summary::is_here(&job);
+            let mut files = vec![];
+            disk::wait(|| super::files::roots(&job).iter().for_each(|r| super::files::walk(r, &mut files)));
+            crate::android::finished(&job, files, settings.notify_on_complete);
+        }
+        #[cfg(not(target_os = "android"))]
+        if settings.notify_on_complete {
+            let said = match job.status {
+                JobStatus::Completed => Some(summary::is_here(&job)),
+                // One that will be tried again by itself is no news yet.
+                JobStatus::Failed if retry.is_none() => Some(summary::isnt_here(&job)),
+                _ => None,
+            };
+            if let Some((title, text)) = said {
                 tokio::spawn(async move { notify::send(&title, &text).await });
             }
         }

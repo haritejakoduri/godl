@@ -67,7 +67,7 @@ fn icons(on_the_way: bool) -> Vec<Icon> {
     .map(|png| {
         let (mut data, w, h) = super::rgba(png);
         if on_the_way {
-            super::dot(&mut data, w, (w as f32 * 0.19).round(), super::ORANGE);
+            super::dot(&mut data, w, (w as f32 * 0.18).round(), super::ORANGE);
         }
         // The protocol wants ARGB.
         data.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px.rotate_right(1));

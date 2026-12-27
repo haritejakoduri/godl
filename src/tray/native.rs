@@ -82,7 +82,7 @@ fn picture(on_the_way: bool) -> Result<Icon> {
         #[cfg(target_os = "macos")]
         super::dot(&mut rgba, w, 5.0, [0; 3]);
         #[cfg(windows)]
-        super::dot(&mut rgba, w, (w as f32 * 0.19).round(), super::ORANGE);
+        super::dot(&mut rgba, w, (w as f32 * 0.18).round(), super::ORANGE);
     }
     // 18 points on a Mac, sharp on its finer screens. Windows takes it as is.
     Ok(Icon::from_rgba_with_scale(rgba, w, h, 2.0)?)

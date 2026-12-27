@@ -5,7 +5,8 @@ use std::path::Path;
 
 use anyhow::anyhow;
 use bytes::Bytes;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use futures_util::{StreamExt, stream};
 use ratatui::{Terminal as Screen, backend::TestBackend, buffer::Buffer, layout::Rect, style::Color};
 use unicode_width::UnicodeWidthStr;
 
@@ -748,6 +749,32 @@ fn what_a_link_leads_to_shows_before_it_is_downloaded() {
     let mut ui = adding(Settings::default());
     let Ask::Settle(n) = ask(ui.press("https:/")) else { panic!() };
     assert!(ui.answer(Answer::Settled(n)).is_none());
+}
+
+/// Windows types what's pasted, and says that a key is let go, too.
+#[tokio::test]
+async fn a_link_typed_at_once_was_pasted() {
+    let run = async |text: &str, later: &str| {
+        let key = |c: char| {
+            let code = if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) };
+            let k = |kind| std::io::Result::Ok(Event::Key(KeyEvent { kind, ..KeyEvent::from(code) }));
+            [k(KeyEventKind::Press), k(KeyEventKind::Release)]
+        };
+        let now = stream::iter(text.chars().flat_map(key));
+        let pause = stream::once(tokio::time::sleep(std::time::Duration::from_millis(60)));
+        let mut events = Box::pin(now.chain(pause.flat_map(|()| stream::iter(later.chars().flat_map(key)))));
+        let first = super::read(events.next().await.unwrap().unwrap()).unwrap();
+        let said = |m: Msg| match m {
+            Msg::Paste(s) => format!("[{s}]"),
+            Msg::Key(k) => k.code.to_string(),
+            _ => panic!(),
+        };
+        super::gather(first, &mut events).await.into_iter().map(said).collect::<String>()
+    };
+    assert_eq!(run("https://a.b/c", "").await, "[https://a.b/c]");
+    assert_eq!(run("magnet:?xt=1\n", "p").await, "[magnet:?xt=1\n]");
+    assert_eq!(run("jjj", "https://a.b/c").await, "jjj");
+    assert_eq!(run("p", "").await, "p");
 }
 
 #[test]

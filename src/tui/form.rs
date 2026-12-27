@@ -19,13 +19,18 @@ pub enum Value {
     Secret(String),
     /// One that's saved already, and never shown. What's typed takes its
     /// place: nothing leaves it, "-" removes it.
-    Kept { saved: bool, typed: String },
+    Kept {
+        saved: bool,
+        typed: String,
+    },
     Toggle(bool),
     Choice(Vec<String>, usize),
     /// Leads to something else.
     More(String),
     /// Does it. The main one of a form stands out.
-    Button { main: bool },
+    Button {
+        main: bool,
+    },
 }
 
 type Check = Box<dyn Fn(&str) -> Result<()> + Send>;
@@ -218,8 +223,10 @@ impl Form {
     pub fn draw(&self, page: &mut Page) {
         let shown = || self.fields.iter().enumerate().filter(|(_, f)| f.shown);
         let plain = |f: &&Field| !matches!(f.value, Value::Button { .. });
-        let wide = shown().map(|(_, f)| f).filter(plain).map(|f| f.label.width()).max().unwrap_or(0).min(page.inner() * 3 / 5) + 2;
-        let room = page.inner().saturating_sub(wide).max(4);
+        // Usually they line up with what's in a tall glass.
+        let (mark, inner) = if page.narrow() { (None, page.inner() + 3) } else { (Some(Span::default()), page.inner()) };
+        let wide = shown().map(|(_, f)| f).filter(plain).map(|f| f.label.width()).max().unwrap_or(0).min(inner.saturating_sub(7)) + 2;
+        let room = inner.saturating_sub(wide).max(4);
         let tall = page.height >= 30;
         for (i, f) in shown() {
             if !f.heading.is_empty() {
@@ -231,7 +238,7 @@ impl Form {
                     page.gap();
                 }
                 let glass = Glass { water: 0.0..f64::from(u8::from(main)), tall, ..Default::default() };
-                page.row(Row { left: vec![bold(f.label.clone())], mark: Some("".into()), ..Default::default() }.on(glass).here(here));
+                page.row(Row { left: vec![bold(f.label.clone())], mark: mark.clone(), ..Default::default() }.on(glass).here(here));
                 continue;
             }
             let label = cut(&f.label, wide - 1);
@@ -241,12 +248,12 @@ impl Form {
                 (Value::Text(s) | Value::More(s), _) if s.is_empty() => line.push(soft(f.empty)),
                 (Value::Text(s) | Value::More(s), _) => line.push(cut(s, room).into()),
                 (Value::Secret(s), _) => line.push("•".repeat(s.chars().count().min(room)).into()),
-                (Value::Kept { saved, .. }, _) => line.push(if *saved { "saved".into() } else { soft("none") }),
+                (Value::Kept { saved, .. }, _) => line.push(if *saved { "Saved".into() } else { soft("None") }),
                 (Value::Toggle(on), _) => line.push(if *on { pill("on", true) } else { pill("off", false) }),
                 (Value::Choice(options, at), _) => line.extend(choice(options, *at, room)),
                 (Value::Button { .. }, _) => {}
             }
-            page.row(Row { left: line, mark: Some("".into()), ..Default::default() }.on(Glass::default()).here(here));
+            page.row(Row { left: line, mark: mark.clone(), ..Default::default() }.on(Glass::default()).here(here));
         }
         match &self.fields[self.cursor] {
             _ if !self.err.is_empty() => page.note(BAD, &self.err),

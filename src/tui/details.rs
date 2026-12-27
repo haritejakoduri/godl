@@ -187,7 +187,8 @@ impl Details {
         let size = words::size(j);
         page.head(Head {
             name: vec![bold(j.name()), soft(if size.is_empty() { size } else { format!("  {size}") })],
-            number: (going && j.bytes_total > 0).then(|| (words::percent(j.bytes_done, j.bytes_total).trim_end_matches('%').into(), "%".into())),
+            number: (going && j.bytes_total > 0)
+                .then(|| (words::percent(j.bytes_done, j.bytes_total).trim_end_matches('%').into(), "%".into())),
             line: words::progress(v, Local::now()),
             level: Some(cx.anim.part(&j.id).unwrap_or(part)),
         });

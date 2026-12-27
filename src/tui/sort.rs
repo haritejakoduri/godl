@@ -7,6 +7,28 @@ use std::cmp::{Ordering, Reverse};
 use super::words::Place;
 use crate::{daemon::protocol::JobView, format, store::JobStatus, webdav::Entry};
 
+/// Whatever the case, and with 2 before 10.
+pub fn by_name(a: &str, b: &str) -> Ordering {
+    let [mut a, mut b] = [a, b].map(|s| s.chars().flat_map(char::to_lowercase).peekable());
+    let digit = |c: Option<&char>| c.is_some_and(char::is_ascii_digit);
+    loop {
+        let order = if digit(a.peek()) && digit(b.peek()) {
+            let [x, y] = [&mut a, &mut b].map(|s| {
+                std::iter::from_fn(|| s.next_if(char::is_ascii_digit)?.to_digit(10))
+                    .fold(0, |n: u64, d| n.saturating_mul(10).saturating_add(d.into()))
+            });
+            x.cmp(&y)
+        } else if a.peek().or(b.peek()).is_none() {
+            return Ordering::Equal;
+        } else {
+            a.next().cmp(&b.next())
+        };
+        if order.is_ne() {
+            return order;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JobSort {
     Newest,
@@ -63,7 +85,7 @@ pub fn jobs(jobs: &[JobView], by: JobSort, reverse: bool) -> Vec<JobView> {
     let mut out: Vec<JobView> = jobs.iter().rev().cloned().collect();
     let order = |a: &JobView, b: &JobView| match by {
         JobSort::Newest => Ordering::Equal,
-        JobSort::Name => a.job.name().to_lowercase().cmp(&b.job.name().to_lowercase()),
+        JobSort::Name => by_name(&a.job.name(), &b.job.name()),
         JobSort::Status => rank(a.job.status).cmp(&rank(b.job.status)),
         JobSort::Progress => fraction(b).total_cmp(&fraction(a)),
         JobSort::Size => b.job.bytes_total.cmp(&a.job.bytes_total),
@@ -119,11 +141,11 @@ impl EntrySort {
 /// Folders stay ahead of files whatever the order.
 pub fn entries(entries: &mut [Entry], by: EntrySort, reverse: bool) {
     let order = |a: &Entry, b: &Entry| {
-        let by_name = || a.path.to_lowercase().cmp(&b.path.to_lowercase());
+        let name = || by_name(&a.path, &b.path);
         match by {
-            EntrySort::Name => by_name(),
-            EntrySort::Size => b.size.cmp(&a.size).then_with(by_name),
-            EntrySort::Modified => b.modified.cmp(&a.modified).then_with(by_name),
+            EntrySort::Name => name(),
+            EntrySort::Size => b.size.cmp(&a.size).then_with(name),
+            EntrySort::Modified => b.modified.cmp(&a.modified).then_with(name),
         }
     };
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| if reverse { order(b, a) } else { order(a, b) }));

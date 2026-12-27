@@ -216,7 +216,9 @@ pub fn progress(v: &JobView, now: DateTime<Local>) -> String {
         JobStatus::Failed => joined([here, "Failed".into()]),
         JobStatus::Canceled => "Canceled".into(),
         JobStatus::Completed => unseen(j).unwrap_or_else(|| format!("It’s here · {}", ago(ended(j), now))),
-        JobStatus::Seeding => joined(["It’s here".into(), format!("uploading {}", rate(v.upload_bps)).trim().into(), format!("ratio {:.2}", v.ratio)]),
+        JobStatus::Seeding => {
+            joined(["It’s here".into(), format!("uploading {}", rate(v.upload_bps)).trim().into(), format!("ratio {:.2}", v.ratio)])
+        }
     }
 }
 
@@ -317,7 +319,12 @@ mod tests {
         let mut v = at(JobStatus::Failed, 0, 0);
         for (msg, retry, brief, full) in [
             ("", 0, "It failed", "It failed"),
-            ("the server answered 403 (auto-retry 1/3 in 40s)", 40, "The server answered 403. Trying again in 40 s", "The server answered 403. Trying again in 40 s"),
+            (
+                "the server answered 403 (auto-retry 1/3 in 40s)",
+                40,
+                "The server answered 403. Trying again in 40 s",
+                "The server answered 403. Trying again in 40 s",
+            ),
             ("no route to host.", 600, "No route to host. Trying again in 10 min", "No route to host. Trying again in 10 min"),
             ("sha256 mismatch: got 1", 0, "It isn’t what the checksum is for", "Sha256 mismatch: got 1"),
             (

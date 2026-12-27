@@ -190,7 +190,9 @@ impl Page {
 
     /// Something to tell, right above the keys.
     pub fn note(&mut self, color: Color, s: &str) {
-        let lines = s.lines().flat_map(|l| wrap(&Line::styled(l.to_string(), Style::new().fg(color)), self.width.saturating_sub(4)));
+        let lines = s
+            .lines()
+            .flat_map(|l| wrap(&Line::styled(l.to_string(), Style::new().fg(color)), self.width.saturating_sub(2 * self.margin())));
         self.notes.extend(lines.collect::<Vec<_>>());
         // An error can go on and on. There's more room for it elsewhere.
         self.notes.truncate(4);
@@ -224,6 +226,11 @@ impl Page {
         self.width.saturating_sub(2 * self.margin() + 6 + self.beside())
     }
 
+    /// Whether there's hardly room for a word and what's beside it.
+    pub fn narrow(&self) -> bool {
+        self.inner() < 40
+    }
+
     /// The lines there are for rows.
     pub fn room(&self) -> usize {
         let l = self.layout();
@@ -236,7 +243,9 @@ impl Page {
         let large = head.number.is_some() && h >= 24 && self.width >= 58;
         let sections = usize::from(tall);
         let mut y = sections + 1;
-        if tall || large {
+        // As much air as there is room for.
+        let airy = tall || large || h >= 24;
+        if airy {
             y += 1;
         }
         let name = y;
@@ -260,7 +269,7 @@ impl Page {
         let behind = head.level.filter(|_| large).map(|_| sections + 1);
         let wave = behind.unwrap_or(y)..y + waves;
         let surface = wave.end;
-        let top = if large || tall || (y == 1 && h >= 12) { surface + 1 } else { surface };
+        let top = if airy || (y == 1 && h >= 12) { surface + 1 } else { surface };
         // A line is kept for notes, so that nothing moves when there's one.
         let bottom = h.saturating_sub(1 + self.notes.len().max(usize::from(h >= 12))).max(top);
         Layout { sections, name, digits, line, wave, surface, top, bottom }
@@ -306,7 +315,11 @@ impl Page {
             buf.set_style(row, Style::new().fg(WHITE).bg(ground.at(y)));
         }
         if l.surface < self.height {
-            let wave = Wave { level: self.head.level.filter(|_| l.digits.is_some()).unwrap_or(self.sea.wave.level), ..self.sea.wave };
+            let mut wave = self.sea.wave;
+            if let Some(level) = self.head.level.filter(|_| l.digits.is_some()) {
+                // Calmer, for that to be seen.
+                (wave.level, wave.swell) = (level, wave.swell * 0.3);
+            }
             wave.draw(buf, l.wave.clone());
         }
         self.draw_sections(buf, l.sections);
@@ -318,7 +331,7 @@ impl Page {
         }
         let y = self.height.saturating_sub(1 + self.notes.len());
         for (y, note) in (y..).zip(std::mem::take(&mut self.notes)) {
-            self.put(buf, self.margin().min(3), y, &note.spans, self.width);
+            self.put(buf, self.margin(), y, &note.spans, self.width);
         }
         self.draw_keys(buf);
         if let Some(sheet) = &self.sheet {
@@ -334,7 +347,9 @@ impl Page {
         }
         let end = x + room;
         spans.iter().fold(x, |x, s| {
-            if x >= end.min(self.width) { x } else { buf.set_stringn(x as u16, y as u16, &s.content, end - x, s.style).0.into() }
+            // Not in the color of whatever was there before.
+            let style = Style::new().fg(WHITE).patch(s.style);
+            if x >= end.min(self.width) { x } else { buf.set_stringn(x as u16, y as u16, &s.content, end - x, style).0.into() }
         })
     }
 
@@ -443,7 +458,7 @@ impl Page {
                 (a, b) = (a - 1, b + 1);
             }
             let full = if g.paused { PAUSED } else { WATER };
-            let empty = self.sea.terminal.glass(ground.at(middle), row.here, g.failed);
+            let empty = self.sea.terminal.glass(ground, middle, row.here, g.failed);
             let cells = (b + 1 - a) as f64;
             let edge = |part: f64| a + (part.clamp(0.0, 1.0) * cells).round() as usize;
             wet = edge(g.water.start)..edge(g.water.end);
@@ -510,7 +525,7 @@ impl Page {
         let strong = ink.add_modifier(Modifier::BOLD);
         let mut lines = wrap(&Line::styled(sheet.title.clone(), strong), room.min(64));
         for l in &sheet.lines {
-            lines.extend(wrap(l, room.min(64)));
+            lines.extend(wrap(&l.clone().style(ink), room.min(64)));
         }
         if !sheet.keys.is_empty() {
             lines.push(Line::default());

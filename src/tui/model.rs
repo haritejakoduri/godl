@@ -109,9 +109,16 @@ pub struct Context<'a> {
 
 /// Waits for a yes. Any other key is a no.
 enum Question {
-    Remove { ids: Vec<String>, what: String, purge: bool },
+    Remove {
+        ids: Vec<String>,
+        what: String,
+        purge: bool,
+    },
     /// One that's here already.
-    Again { ids: Vec<String>, what: String },
+    Again {
+        ids: Vec<String>,
+        what: String,
+    },
     Forget(String),
     /// Which ends the sharing of this.
     Quit(String),
@@ -285,10 +292,7 @@ impl Model {
                     }
                     (a, Some(Over::Add(o))) => o.answer(a),
                     (a, Some(Over::Details(o))) => o.answer(a, &cx),
-                    (a, Some(Over::Settings(o))) => {
-                        o.answer(a);
-                        None
-                    }
+                    (a, Some(Over::Settings(o))) => o.answer(a),
                     (_, None) => None,
                 };
                 return ask.map(|a| Effect::Ask(id, a));

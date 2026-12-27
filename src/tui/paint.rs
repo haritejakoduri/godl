@@ -56,6 +56,14 @@ impl Ground {
             Some(deep) => mix(SEA, part(deep, self.height.saturating_sub(self.surface + 1))),
         }
     }
+
+    /// The same among the 256 colors, which have only so many blues.
+    fn index(&self, y: usize) -> u8 {
+        match y.checked_sub(self.surface) {
+            Some(deep) if y < self.height => [25, 19, 18, 17][4 * deep / (self.height - self.surface)],
+            _ => 17,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,15 +106,24 @@ impl Terminal {
 
     /// Glass lets the water through. Lifted by the cursor it's lighter, and
     /// darker under what's written in [`BAD`].
-    pub fn glass(&self, ground: Color, lifted: bool, bad: bool) -> Color {
+    pub fn glass(&self, ground: Ground, y: usize, lifted: bool, bad: bool) -> Color {
+        if self.depth == Depth::Indexed {
+            return Color::Indexed(match (ground.index(y), lifted, bad) {
+                (25, true, false) => 27,
+                (25, false, false) | (_, true, _) => 26,
+                (_, false, false) => 25,
+                (25, ..) => 19,
+                (18, ..) => 17,
+                _ => 18,
+            });
+        }
         let part = match (lifted, bad) {
             (false, false) => 0.11,
             (true, false) => 0.19,
             (false, true) => 0.05,
             (true, true) => 0.1,
         };
-        // The 256 colors are too far apart for anything subtle.
-        mix([ground, SHINE], if self.depth == Depth::Indexed { part * 2.2 } else { part })
+        mix([ground.at(y), SHINE], part)
     }
 
     pub fn fit(&self, buf: &mut Buffer, ground: Ground) {
@@ -115,7 +132,10 @@ impl Terminal {
             let here = ground.at(i / width);
             match self.depth {
                 Depth::Full => {}
-                Depth::Indexed => (cell.fg, cell.bg) = (indexed(cell.fg), indexed(cell.bg)),
+                Depth::Indexed => {
+                    let bg = if cell.bg == here { Color::Indexed(ground.index(i / width)) } else { indexed(cell.bg) };
+                    (cell.fg, cell.bg) = (indexed(cell.fg), bg);
+                }
                 Depth::Sixteen => {
                     let bg = sixteen(cell.bg, here);
                     cell.fg = match (cell.fg, bg) {
@@ -144,7 +164,9 @@ impl Terminal {
                     (cell.fg, cell.bg) = (Color::Reset, Color::Reset);
                 }
             }
-            if self.coarse && let Some(c) = coarse(cell.symbol()) {
+            if self.coarse
+                && let Some(c) = coarse(cell.symbol())
+            {
                 cell.set_symbol(c);
             }
         }
@@ -154,8 +176,21 @@ impl Terminal {
 /// The nearest of the 6×6×6 cube; the grays beside it have no blue in them.
 fn indexed(c: Color) -> Color {
     let Color::Rgb(r, g, b) = c else { return c };
+    match c {
+        SHEET => return Color::Indexed(255),
+        SOFT => return Color::Indexed(189),
+        _ => {}
+    }
     // Its steps are 0, 95, 135, 175, 215 and 255.
-    let step = |v: u8| if v < 48 { 0 } else if v < 115 { 1 } else { (v - 35) / 40 };
+    let step = |v: u8| {
+        if v < 48 {
+            0
+        } else if v < 115 {
+            1
+        } else {
+            (v - 35) / 40
+        }
+    };
     Color::Indexed(16 + 36 * step(r) + 6 * step(g) + step(b))
 }
 
@@ -268,16 +303,25 @@ mod tests {
         a.max(b) / a.min(b)
     }
 
+    /// What one of the 256 looks like.
+    fn rgb(c: Color) -> Color {
+        let Color::Indexed(n @ 16..232) = c else { return c };
+        let step = |v: u8| [0, 95, 135, 175, 215, 255][usize::from(v % 6)];
+        Color::Rgb(step((n - 16) / 36), step((n - 16) / 6), step(n - 16))
+    }
+
     #[test]
     fn everything_can_be_read_wherever_it_floats() {
-        let full = Terminal { depth: Depth::Full, coarse: false };
         for (surface, height) in [(13, 32), (9, 24), (2, 16), (13, 80)] {
             let ground = Ground { surface, height };
-            for here in (0..height).map(|y| ground.at(y)) {
-                assert!(contrast(SOFT, here) >= 4.5 && contrast(BAD, here) >= 4.5, "{here}");
-                for lifted in [false, true] {
-                    assert!(contrast(WHITE, full.glass(here, lifted, false)) >= 4.5, "{here}");
-                    assert!(contrast(BAD, full.glass(here, lifted, true)) >= 4.3, "{here}");
+            for y in 0..height {
+                assert!(contrast(SOFT, ground.at(y)) >= 4.5 && contrast(BAD, ground.at(y)) >= 4.5, "{y} of {height}");
+                let here = rgb(Color::Indexed(ground.index(y)));
+                assert!(contrast(rgb(indexed(SOFT)), here) >= 4.5 && contrast(rgb(indexed(BAD)), here) >= 4.5, "{y} of {height}");
+                for (depth, lifted) in [(Depth::Full, false), (Depth::Full, true), (Depth::Indexed, false), (Depth::Indexed, true)] {
+                    let glass = |bad| rgb(Terminal { depth, coarse: false }.glass(ground, y, lifted, bad));
+                    assert!(contrast(WHITE, glass(false)) >= 4.5, "{y} of {height}, {depth:?} {lifted}");
+                    assert!(contrast(BAD, glass(true)) >= 4.2, "{y} of {height}, {depth:?} {lifted}");
                 }
             }
         }

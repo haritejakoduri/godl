@@ -98,21 +98,22 @@ impl Model {
         let v = &self.jobs[i];
         let j = &v.job;
         let name = j.name();
+        // What's said may be long, but which one it is matters too.
+        let brief = |s: &str| cut(s, inner.saturating_sub(2 + name.width().min(inner * 2 / 5)));
         let (right, wrong) = match words::beside(v, Local::now()) {
+            // The speed is the first to go, for the name to have more room.
             Beside::Columns([part, speed, left]) => {
-                // The speed is the first to go, the time the last.
                 let columns = match inner {
-                    60.. => format!("{part:>7}{speed:>14}{left:>17}"),
-                    34.. => format!("{part:>6}{left:>17}"),
+                    64.. => format!("{part:>7}{speed:>14}{left:>17}"),
+                    40.. => format!("{part:>6}{left:>17}"),
                     _ if part.is_empty() => left,
                     _ => part,
                 };
                 (columns, false)
             }
-            Beside::Line(s) => (s, false),
-            Beside::Wrong(s) => (s, true),
+            Beside::Line(s) => (brief(&s), false),
+            Beside::Wrong(s) => (brief(&s), true),
         };
-        let right = cut(&right, inner.saturating_sub(2 + name.width().min(inner * 2 / 5)));
         let moving = j.status == JobStatus::Active;
         let water = match self.anim.part(&j.id) {
             _ if moving && j.bytes_total <= 0 => self.anim.adrift(),
@@ -156,7 +157,9 @@ fn start(page: &mut Page) {
     page.text(bold("Give it a link. It does the rest."));
     page.text(soft("Files, videos and torrents. It keeps going when you leave."));
     page.row(Row::default());
-    for (key, does) in [("a", "Add a download, or just paste its link here"), ("2", "Look through a server of yours"), ("3", "Share a folder")] {
+    for (key, does) in
+        [("a", "Add a download, or just paste its link here"), ("2", "Look through a server of yours"), ("3", "Share a folder")]
+    {
         page.text(vec![bold(format!("{key}  ")), does.into()]);
     }
 }

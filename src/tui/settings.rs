@@ -65,12 +65,16 @@ const SECRET_HELP: &str = "Never shown. Type a new one, or - to remove it.";
 pub const ALL: &[Setting] = &[
     Setting {
         heading: "Downloads",
+        empty: "No limit",
         ..setting(
             "At the same time",
-            "How many are downloaded at once; the others wait. 0 for no limit.",
+            "How many are downloaded at once. The others wait.",
             Edit::Text(
-                |s| s.max_concurrent.to_string(),
-                |s, v| whole(v, 0, i64::MAX, "a whole number, 0 or more").map(|n| s.max_concurrent = n),
+                |s| if s.max_concurrent == 0 { String::new() } else { s.max_concurrent.to_string() },
+                |s, v| {
+                    let n = if v.trim().is_empty() { Ok(0) } else { whole(v, 0, i64::MAX, "a whole number, or nothing for no limit") };
+                    n.map(|n| s.max_concurrent = n)
+                },
             ),
         )
     },

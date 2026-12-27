@@ -113,7 +113,8 @@ impl Browse {
                     Field::text("Name", "").help("What to call it here. Letters, digits, - and _.").check(named),
                     Field::text("Username", ""),
                     Field::new("Password", Value::Secret(String::new())),
-                    Field::new("Skip the certificate check", Value::Toggle(false)).help("For a server of your own that made its certificate itself."),
+                    Field::new("Skip the certificate check", Value::Toggle(false))
+                        .help("For a server of your own that made its certificate itself."),
                     Field::new("Save server", Value::Button { main: true }),
                 ]);
                 form.edit();
@@ -380,7 +381,10 @@ impl Folder {
         }
         page.text(place);
         page.keys(&match self.selected.len() {
-            0 => [("enter", "open"), ("space", "choose"), ("d", "download"), ("left", "up"), ("/", "search"), ("?", "help"), ("esc", "back")].to_vec(),
+            0 => {
+                [("enter", "open"), ("space", "choose"), ("d", "download"), ("left", "up"), ("/", "search"), ("?", "help"), ("esc", "back")]
+                    .to_vec()
+            }
             _ => [("d", "download"), ("space", "choose"), ("enter", "open"), ("left", "up"), ("?", "help"), ("esc", "back")].to_vec(),
         });
         if !self.selected.is_empty() {

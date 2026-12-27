@@ -4,6 +4,7 @@ use crossterm::event::KeyCode;
 
 use super::{
     page::{Glass, Page, Row, moved, soft, tick},
+    sort::by_name,
     words::{count, percent},
 };
 use crate::{daemon::protocol::FileEntry, format, torrent::Selection};
@@ -17,12 +18,14 @@ pub struct Files {
 }
 
 impl Files {
-    pub fn new(all: Vec<FileEntry>) -> Self {
+    pub fn new(mut all: Vec<FileEntry>) -> Self {
+        all.sort_by(|a, b| by_name(&a.path, &b.path));
         Self { on: all.iter().map(|f| !f.skipped).collect(), all, cursor: 0 }
     }
 
     /// How they're doing by now. What's been ticked stays.
-    pub fn update(&mut self, all: Vec<FileEntry>) {
+    pub fn update(&mut self, mut all: Vec<FileEntry>) {
+        all.sort_by(|a, b| by_name(&a.path, &b.path));
         if all.len() != self.all.len() {
             self.on = all.iter().map(|f| !f.skipped).collect();
         }
@@ -92,8 +95,16 @@ impl Files {
                 let part = if wanted && !done { format::fraction(f.done, f.length) } else { 0.0 };
                 let name = f.path.clone();
                 let left = if wanted { name.into() } else { soft(name) };
-                let mark = if choosing { tick(on) } else if done { tick(true) } else { " ".into() };
-                vec![Row::new(mark, vec![left], said(f, wanted)).on(Glass { water: 0.0..part, ..Default::default() }).here(i == self.cursor)]
+                let mark = if choosing {
+                    tick(on)
+                } else if done {
+                    tick(true)
+                } else {
+                    " ".into()
+                };
+                vec![
+                    Row::new(mark, vec![left], said(f, wanted)).on(Glass { water: 0.0..part, ..Default::default() }).here(i == self.cursor),
+                ]
             },
         );
     }

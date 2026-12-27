@@ -76,10 +76,19 @@ pub struct Add {
     /// Going through those files, instead of the form.
     choosing: bool,
     torbox: bool,
+    /// Of [`PRESETS`].
+    pub quality: usize,
 }
 
 /// What the presets are called, in their order.
 const QUALITIES: [&str; PRESETS.len()] = ["Best", "1080p", "720p", "480p", "Smallest", "Sound only"];
+
+/// Those a video has whose best picture is this many lines high, 0 if that
+/// isn't known. The best there is needn't be offered twice.
+fn presets(lines: i64) -> Vec<usize> {
+    let high = |name: &str| name.strip_suffix('p').and_then(|n| n.parse::<i64>().ok());
+    (0..PRESETS.len()).filter(|i| lines == 0 || high(PRESETS[*i].name).is_none_or(|n| n < lines)).collect()
+}
 
 impl Add {
     pub fn new(link: &str) -> Self {
@@ -97,7 +106,8 @@ impl Add {
             Field::new("Download", Value::Button { main: true }),
             Field::new("Watch without saving it", Value::Button { main: false }),
         ]);
-        let mut add = Self { form, by_hand: false, found: Found::Nothing, changes: 0, files: None, choosing: false, torbox: false };
+        let mut add =
+            Self { form, by_hand: false, found: Found::Nothing, changes: 0, files: None, choosing: false, torbox: false, quality: 0 };
         add.changed();
         if link.is_empty() {
             add.form.edit();
@@ -148,18 +158,21 @@ impl Add {
         ] {
             self.form.fields[field].shown = shown;
         }
-        if let Value::Choice(options, _) = &mut self.form.fields[QUALITY].value {
-            options[0] = match lines {
-                0 => QUALITIES[0].into(),
-                4320 => "Best · 8K".into(),
-                2160 => "Best · 4K".into(),
-                n => format!("Best · {n}p"),
-            };
+        let have = presets(lines);
+        let at = have.iter().position(|i| *i == self.quality).unwrap_or(0);
+        self.quality = have[at];
+        let mut options: Vec<String> = have.iter().map(|i| QUALITIES[*i].into()).collect();
+        match lines {
+            0 => {}
+            4320 => options[0] += " · 8K",
+            2160 => options[0] += " · 4K",
+            n => options[0] += &format!(" · {n}p"),
         }
+        self.form.fields[QUALITY].value = Value::Choice(options, at);
         let (what, size) = match (&self.found, &self.files) {
             (Found::File(look), _) => (String::new(), look.size),
             (Found::Video(p), _) => {
-                let size = p.sizes.get(PRESETS[self.form.picked(QUALITY)].name).copied().unwrap_or(0);
+                let size = p.sizes.get(PRESETS[self.quality].name).copied().unwrap_or(0);
                 (if list { format!(" {}", count(p.count, "video")) } else { String::new() }, size)
             }
             (_, Some(f)) => {
@@ -211,7 +224,6 @@ impl Add {
             }
             Answer::Video { link: of, single, found } if asked && of == link && single == self.single() => {
                 self.found = found.map_or_else(|e| Found::Failed(format!("{e:#}")), Found::Video);
-                self.offer();
             }
             Answer::TorrentFiles { source, files } if asked && source == jobreq::torrent_source(&link).unwrap_or(link) => match files {
                 Ok((name, files)) => (self.found, self.files) = (Found::Torrent(name), Some(Files::new(files))),
@@ -221,15 +233,6 @@ impl Add {
         }
         self.show();
         None
-    }
-
-    /// What the video doesn't have can't be picked.
-    fn offer(&mut self) {
-        let Found::Video(p) = &self.found else { return };
-        let more = |i: usize| QUALITIES[i].strip_suffix('p').and_then(|n| n.parse::<i64>().ok()).is_some_and(|n| p.lines > 0 && n >= p.lines);
-        if more(self.form.picked(QUALITY)) {
-            self.form.pick(QUALITY, 0);
-        }
     }
 
     pub fn key(&mut self, k: KeyEvent, cx: &Context) -> Next {
@@ -248,8 +251,12 @@ impl Add {
             return Next::Ask(Ask::Settle(self.changes));
         }
         // With a link, the rest is optional.
-        if at == LINK && typing && k.code == KeyCode::Enter && !self.link().is_empty() {
-            self.form.cursor = GO;
+        if at == LINK && typing && k.code == KeyCode::Enter {
+            if self.link().is_empty() {
+                self.missing();
+            } else {
+                self.form.cursor = GO;
+            }
         }
         match pressed {
             Pressed::Close => return Next::close(),
@@ -261,12 +268,13 @@ impl Add {
                 return ask.map_or(Next::Stay, Next::Ask);
             }
             Pressed::Changed(QUALITY) => {
-                self.offer();
+                let lines = if let Found::Video(p) = &self.found { p.lines } else { 0 };
+                self.quality = presets(lines)[self.form.picked(QUALITY)];
                 self.show();
             }
             Pressed::Go(FILES) => self.choosing = true,
             Pressed::Go(WATCH) => {
-                let format = PRESETS[self.form.picked(QUALITY)].format.into();
+                let format = PRESETS[self.quality].format.into();
                 match self.link() {
                     link if link.is_empty() => self.missing(),
                     link => return Next::Leave("Starting the player…".into(), Some(Effect::PlayLink { link, format })),
@@ -304,7 +312,7 @@ impl Add {
         match kind {
             Kind::File => {}
             Kind::Video => {
-                req.format = PRESETS[f.picked(QUALITY)].format.into();
+                req.format = PRESETS[self.quality].format.into();
                 req.options.single = self.single();
                 if let Found::Video(p) = &self.found {
                     req.options.title.clone_from(&p.name);

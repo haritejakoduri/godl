@@ -79,8 +79,9 @@ mod imp {
     const ENTRY: &str = include_str!("../packaging/desktop/godl.desktop");
 
     /// (its place in the hicolor theme, the image)
-    const ICONS: [(&str, &[u8]); 8] = [
+    const ICONS: [(&str, &[u8]); 9] = [
         ("16x16/apps/godl.png", include_bytes!("icons/app16.png")),
+        ("22x22/apps/godl.png", include_bytes!("icons/app22.png")),
         ("24x24/apps/godl.png", include_bytes!("icons/app24.png")),
         ("32x32/apps/godl.png", include_bytes!("icons/app32.png")),
         ("48x48/apps/godl.png", include_bytes!("icons/app48.png")),

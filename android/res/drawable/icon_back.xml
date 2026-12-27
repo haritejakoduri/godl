@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The sky of the app's icon, as in src/icons/godl.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="768" android:viewportHeight="768">
+    <path android:pathData="M0,0h768v768H0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="128" android:startY="128" android:endX="217.6" android:endY="384"
+                android:startColor="#F8FDFF" android:endColor="#A6DBFF" />
+        </aapt:attr>
+    </path>
+</vector>

@@ -112,7 +112,7 @@ pub fn ago(then: DateTime<Local>, now: DateTime<Local>) -> String {
     let days = (now.date_naive() - then.date_naive()).num_days();
     match s {
         ..90 => "just now".into(),
-        ..3570 => format!("{} min ago", (s + 30) / 60),
+        90..3570 => format!("{} min ago", (s + 30) / 60),
         _ if days == 0 || s < 6 * 3600 => format!("{} h ago", (s + 1800) / 3600),
         _ if days == 1 => "yesterday".into(),
         _ if days < 7 => format!("{days} days ago"),

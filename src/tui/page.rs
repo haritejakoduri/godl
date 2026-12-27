@@ -358,7 +358,7 @@ impl Page {
         let all: usize = names.iter().map(|n| n.width() + 2).sum();
         // First the name goes, then the room between them.
         let (mut x, gap) = match self.width {
-            w if w >= 11 + all + 9 + 1 => (11, 3),
+            w if w > all + 20 => (11, 3),
             w if w > all + 9 => (2, 3),
             _ => (1, 0),
         };

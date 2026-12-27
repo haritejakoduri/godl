@@ -876,11 +876,16 @@ body[data-view=remote] .top, body[data-view=new] .top, .fresh-start .top, .shari
 /* Where there's no room for a search box it opens over the header. */
 .find { display: flex; align-items: center; height: 44px; padding: 0 16px 0 13px; border-radius: 22px; }
 .find input { flex: 1; min-width: 0; margin-left: 9px; }
+.wipe { display: none; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; margin-right: -14px; border-radius: 22px; color: var(--soft); }
+.wipe .i { width: 20px; height: 20px; }
+.find.filled .wipe { display: flex; }
 @media (max-width: 699px) {
   .find { width: 44px; padding: 0 10px; overflow: hidden; }
   .find input { opacity: 0; margin-left: 0; }
   .find.open { position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; width: auto; margin: 0; padding: 0 16px 0 13px; background: var(--thick); }
   .find.open input { opacity: 1; margin-left: 9px; }
+  .find.open .wipe { display: flex; }
+  .searching h1, .searching .tools > .rb { visibility: hidden; }
 }
 
 @media (hover: hover) and (pointer: fine) {

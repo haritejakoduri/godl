@@ -408,6 +408,7 @@ function renderHead() {
   $('browse-tools').hidden = view !== 'remote';
   $('browse-find').hidden = $('browse-more').hidden = !at.length;
   $('share-tools').hidden = view !== 'share' || !state.share;
+  renderSearch();
   renderTitle();
 }
 // What the browser's tab says: how far it all is, while something's coming.
@@ -427,10 +428,26 @@ document.querySelectorAll('.nav a').forEach((a) => a.addEventListener('click', (
 }));
 
 // Where there's no room for a search box it opens over the header.
-for (const id of ['job-find', 'browse-find']) {
-  const box = $(id), input = box.querySelector('input');
-  input.addEventListener('focus', () => box.classList.add('open'));
-  input.addEventListener('blur', () => box.classList.toggle('open', !!input.value));
+const searches = [$('job-find'), $('browse-find')];
+function renderSearch() {
+  for (const box of searches) {
+    const input = box.querySelector('input');
+    box.classList.toggle('filled', !!input.value);
+    box.classList.toggle('open', !!input.value || document.activeElement === input);
+  }
+  $('head').classList.toggle('searching', searches.some((b) => b.classList.contains('open') && !b.hidden && !b.parentNode.hidden));
+}
+function endSearch(box) {
+  const input = box.querySelector('input');
+  if (input.value) { input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); }
+  input.blur();
+  renderSearch();
+}
+for (const box of searches) {
+  for (const what of ['focusin', 'focusout', 'input']) box.addEventListener(what, renderSearch);
+  const wipe = box.querySelector('.wipe');
+  wipe.addEventListener('mousedown', (e) => e.preventDefault());   // it's not to close before it's been clicked
+  wipe.addEventListener('click', (e) => { e.preventDefault(); endSearch(box); });
 }
 
 // ---------- live feed ----------
@@ -755,6 +772,7 @@ const sizeIs = (j) => joined([j.files > 1 && count(j.files, 'file'), (j.total > 
 function whyFailed(j, brief) {
   const [what, advice] = (j.error || 'It failed').replace(/ \(auto-retry [^)]*\)$/, '').split(/\.? +Use --(?=cookies|username|netrc)/);
   const again = j.retry > 0 ? '. Trying again in ' + (j.retry < 100 ? j.retry + ' s' : Math.round(j.retry / 60) + ' min') : '';
+  if (brief && /^sha256 mismatch/.test(what)) return 'It isn’t what the checksum is for';
   if (advice === undefined) return what.replace(/\.$/, '') + again;
   if (brief) return 'The site wants you signed in for this';
   return what + '. The site wants you signed in for this' + (state.info.android ? ', which the app can’t do yet.'
@@ -986,7 +1004,7 @@ function relistJobs() {
   renderJobs();
 }
 $('job-filter').addEventListener('input', relistJobs);
-$('show-all').addEventListener('click', () => { only = ''; $('job-filter').value = ''; $('job-find').classList.remove('open'); relistJobs(); });
+$('show-all').addEventListener('click', () => { only = ''; endSearch($('job-find')); relistJobs(); });
 $('only').addEventListener('click', () => { only = ''; relistJobs(); });
 
 // The menus for an order: `what` is where it's remembered.
@@ -1647,9 +1665,19 @@ async function checkCached() {
 // Looked up as soon as there's one link, and never in the way: it can be
 // downloaded before the answer's here.
 
-const look = { key: '', seq: 0, of: null, error: '', waiting: false };
+const look = { key: '', what: '', seq: 0, of: null, error: '', waiting: false };
 let picked = null;   // the one torrent: {source, path, name, files, off}
 let pickView = null;
+
+// What was found belongs to the link it was found for: with another in the
+// box, it's gone at once.
+const lookingAt = (links) => (links.length === 1 ? kind + ' ' + links[0] : '');
+function forgetOthers(links) {
+  if (look.what === lookingAt(links)) return;
+  look.seq++;
+  Object.assign(look, { key: '', what: '', of: null, error: '', waiting: false });
+  picked = null;
+}
 
 async function lookUp() {
   const all = newLinks(), link = all.length === 1 ? all[0] : '';
@@ -1659,7 +1687,7 @@ async function lookUp() {
   const key = can ? JSON.stringify(body) : '';
   if (key === look.key) return;
   const seq = ++look.seq;
-  Object.assign(look, { key, of: null, error: '', waiting: !!key });
+  Object.assign(look, { key, what: key && lookingAt(all), of: null, error: '', waiting: !!key });
   picked = null;
   renderNew();
   if (!key) return;
@@ -1810,6 +1838,7 @@ function linksChanged() {
     kind = kinds.size === 1 ? kindOf(links[0]) : 'url';
   }
   say($('new-msg'), '');
+  forgetOthers(links);
   renderNew();
   // Typing and pasting settle first.
   clearTimeout(linksTimer);
@@ -2025,8 +2054,7 @@ function openFolder([conn, ...dirs]) {
   if (browse.conn === conn && browse.path === path) return;
   Object.assign(browse, { conn, path, entries: null, anchor: null });
   browse.selected.clear();
-  $('browse-filter').value = '';
-  $('browse-find').classList.remove('open');
+  endSearch($('browse-find'));
   $('browse-up').hidden = !dirs.length;
   $('browse-name').textContent = dirs.length ? dirs[dirs.length - 1] : conn;
   // Where it is, each part of the way there a link.
@@ -2832,6 +2860,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape') {
     if (layers.length) closeLayer();
+    else if (typed && e.target.closest('.find')) endSearch(e.target.closest('.find'));
     else if (typed && here.view !== 'new') e.target.blur();
     else if (here.view === 'new') goBack();
     else if (here.view === 'downloads' ? D.id : here.at.length > 1) goUp();

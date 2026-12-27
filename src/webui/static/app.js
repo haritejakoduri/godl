@@ -402,7 +402,7 @@ function jobFrom(j) {
 
 function jobIcon(j) {
   const type = typeOf(jobName(j));
-  if (j.type === 'social') return type || 'film';
+  if (j.type === 'social') return type === 'note' ? type : 'film';
   return type || (j.type === 'torrent' ? 'torrent' : j.type === 'webdav' && j.source.endsWith('/') ? 'folder' : 'file');
 }
 

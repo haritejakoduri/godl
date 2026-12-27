@@ -817,7 +817,9 @@ mod tests {
     /// file by itself isn't zipped.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_whole_folder_or_one_file() {
-        let (d, other) = (tree(), tree());
+        let d = tree();
+        #[cfg(unix)]
+        let other = tree();
         #[cfg(unix)]
         for (to, link) in [(other.path().join("docs"), "photos/linked"), ("..".into(), "photos/loop")] {
             std::os::unix::fs::symlink(to, d.path().join(link)).unwrap();

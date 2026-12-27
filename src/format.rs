@@ -3,7 +3,8 @@
 
 use crate::{paths, store::JobStatus};
 
-/// A byte count in binary units, or "?" for a negative (unknown) one.
+/// A byte count in binary units, or "?" for a negative (unknown) one. Three
+/// digits are as many as anyone reads: "9.5 GiB", but "148 MiB".
 pub fn bytes(n: i64) -> String {
     if n < 0 {
         return "?".into();
@@ -16,7 +17,8 @@ pub fn bytes(n: i64) -> String {
         div *= 1024;
         exp += 1;
     }
-    format!("{:.1} {}iB", n as f64 / div as f64, b"KMGTPE"[exp] as char)
+    let n = n as f64 / div as f64;
+    format!("{n:.*} {}iB", if n < 99.95 { 1 } else { 0 }, b"KMGTPE"[exp] as char)
 }
 
 /// A transfer rate, or "-" when there isn't one to show.
@@ -38,6 +40,18 @@ pub fn eta(seconds: i64, status: JobStatus) -> String {
         (1.., _) => format!("{h}h{m:02}m"),
         (_, 1..) => format!("{m}m{s:02}s"),
         _ => format!("{s}s"),
+    }
+}
+
+/// The same as [`eta`], in words.
+pub fn left(seconds: i64) -> String {
+    let minutes = (seconds + 30) / 60;
+    match seconds {
+        ..100 => format!("{} s left", seconds.max(1)),
+        _ if minutes < 100 => format!("{minutes} min left"),
+        _ if minutes >= 48 * 60 => format!("{} days left", minutes / (24 * 60)),
+        _ if minutes % 60 == 0 => format!("{} h left", minutes / 60),
+        _ => format!("{} h {} min left", minutes / 60, minutes % 60),
     }
 }
 
@@ -82,7 +96,16 @@ mod tests {
 
     #[test]
     fn byte_counts() {
-        for (n, want) in [(-1, "?"), (0, "0 B"), (1023, "1023 B"), (1024, "1.0 KiB"), (1536, "1.5 KiB"), (5 << 30, "5.0 GiB")] {
+        for (n, want) in [
+            (-1, "?"),
+            (0, "0 B"),
+            (1023, "1023 B"),
+            (1024, "1.0 KiB"),
+            (1536, "1.5 KiB"),
+            (5 << 30, "5.0 GiB"),
+            (102_348, "99.9 KiB"),
+            (102_350, "100 KiB"),
+        ] {
             assert_eq!(bytes(n), want);
         }
         assert_eq!(speed(0.0), "-");
@@ -96,6 +119,13 @@ mod tests {
             assert_eq!(eta(s, a), want);
         }
         assert_eq!(eta(5, JobStatus::Paused), "-");
+    }
+
+    #[test]
+    fn time_left_in_words() {
+        let words = [0, 99, 100, 90 * 60, 125 * 60, 3 * 3600, 50 * 3600].map(left);
+        let want = ["1 s left", "99 s left", "2 min left", "90 min left", "2 h 5 min left", "3 h left", "2 days left"];
+        assert_eq!(words, want);
     }
 
     #[test]

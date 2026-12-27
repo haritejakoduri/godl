@@ -13,6 +13,7 @@ use crate::{
     },
     format, mpv, paths,
     store::{Job, JobStatus, JobType},
+    summary::Summary,
 };
 
 /// A failed job's cell says why.
@@ -65,6 +66,27 @@ impl Id {
         let seeding = matches!(cmd, Cmd::Pause | Cmd::Cancel) && j.status == JobStatus::Completed;
         let verb = if seeding { "stopped seeding" } else { verb };
         println!("{} {verb} ({}, {}/{})", j.id, j.status, format::bytes(j.bytes_done), format::bytes(j.bytes_total));
+        Ok(())
+    }
+}
+
+#[derive(Args)]
+pub struct IdOrAll {
+    #[arg(required_unless_present = "all")]
+    job_id: Option<String>,
+    /// Every job at once
+    #[arg(short, long, conflicts_with = "job_id")]
+    all: bool,
+}
+
+impl IdOrAll {
+    pub async fn run(self, (one, all): (Cmd, Cmd), verb: &str) -> Result<()> {
+        if let Some(job_id) = self.job_id {
+            return Id { job_id }.run(one, verb).await;
+        }
+        client::ensure_running().await?;
+        client::call(Request::new(all)).await?;
+        println!("{}", Summary::of(&client::call(Request::new(Cmd::List)).await?.jobs).line());
         Ok(())
     }
 }

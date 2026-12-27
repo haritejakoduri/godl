@@ -96,10 +96,10 @@ impl Serve {
             bail!("port must be a number between 0 and 65535 (0 = let the OS pick a free port)");
         };
         let (username, password) = (f.text(USERNAME).to_string(), f.text(PASSWORD).to_string());
-        if (username.is_empty() || password.is_empty()) && !f.on(NO_AUTH) && !fileserver::is_loopback(&host) {
+        if password.is_empty() && !f.on(NO_AUTH) && !fileserver::is_loopback(&host) {
             bail!(
-                "refusing to serve on {host} without a username/password — anyone who can reach this address could download \
-                 everything under {dir}. Set both, use host 127.0.0.1, or turn on \"Insecure: allow no-auth\""
+                "refusing to serve on {host} without a password — anyone who can reach this address could download \
+                 everything under {dir}. Set one, use host 127.0.0.1, or turn on \"Insecure: allow no-auth\""
             );
         }
         Ok(Config {
@@ -136,7 +136,7 @@ impl Serve {
         }
         page.text(NOTE, if self.starting { "Starting..." } else { "Serve a local folder over HTTP(S)/WebDAV:" });
         self.form.draw(page, 30, "start");
-        page.help("leaving username/password blank requires host 127.0.0.1, or turn on Insecure");
+        page.help("leaving the password blank requires host 127.0.0.1, or turn on Insecure");
     }
 }
 
@@ -149,12 +149,8 @@ pub fn banner(share: &Share, urls: &[String]) -> Vec<String> {
         lines.push("Reachable at (whichever address the other device can actually reach):".into());
         lines.extend(urls.iter().map(|u| format!("  {u}   (WebDAV: {})", dav(u))));
     }
-    lines.push(if share.allow_write { "Read-write — uploads and deletes over WebDAV are allowed." } else { "Read-only." }.into());
-    lines.push(if share.username.is_empty() {
-        "No authentication — anyone who can reach this address can download everything above.".into()
-    } else {
-        format!("Auth: username {:?} required.", share.username)
-    });
+    lines.push(if share.allows_write() { "Read-write — uploads and deletes over WebDAV are allowed." } else { "Read-only." }.into());
+    lines.push(share.who_may());
     if share.tls {
         lines.push("Self-signed certificate — browsers and WebDAV clients will warn until you trust it.".into());
     }

@@ -72,6 +72,9 @@ impl Daemon {
         // Read now rather than when the job was added, so a resume picks
         // up an updated cookies file.
         let headers = reqhdr::HeaderSet::build(&j.options.headers, &j.options.cookies_file)?;
+        if let Some(dir) = Path::new(&j.output).parent() {
+            disk::wait(|| std::fs::create_dir_all(dir)).with_context(|| format!("creating {}", dir.display()))?;
+        }
         let limits = self.limits(j);
         let progress = {
             let (d, id, rt) = (self.clone(), j.id.clone(), rt.clone());
@@ -108,9 +111,13 @@ impl Daemon {
                 (l.done, l.total) = (p.done, p.total);
             }
             self.torrents.drop_job(&j.id).await;
-        } else if !j.options.seeds() {
-            // It would otherwise keep its connections open.
-            self.torrents.drop_job(&j.id).await;
+        } else {
+            let files = self.torrents.files(&j.id).unwrap_or_default();
+            rt.live.lock().unwrap().files = files.iter().filter(|f| f.selected).count();
+            if !j.options.seeds() {
+                // It would otherwise keep its connections open.
+                self.torrents.drop_job(&j.id).await;
+            }
         }
         r
     }
@@ -274,6 +281,9 @@ impl Daemon {
             args.push("--windows-filenames".into());
         }
         args.extend(social::args(&j.format));
+        if j.options.single {
+            args.push("--no-playlist".into());
+        }
         args.extend(ytdlp_auth_args(&j.options));
         // YouTube's streams need a JavaScript runtime.
         args.extend(jsruntime::args(&emit).await);

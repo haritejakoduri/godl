@@ -31,6 +31,20 @@ pub struct Source {
     pub insecure: bool,
     /// Set for a web link, resolved by yt-dlp.
     pub link: Option<Link>,
+    /// Set for a job's file.
+    pub place: Option<Place>,
+}
+
+/// Which file of which job something is, and where it was left.
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub job: String,
+    /// From 1, as the page asks for it.
+    pub number: usize,
+    /// Its name among the job's files.
+    pub file: String,
+    /// In seconds, 0 to start at the beginning.
+    pub at: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -55,11 +69,11 @@ pub struct AudioInput {
 
 impl Source {
     pub fn file(name: String, path: PathBuf) -> Self {
-        Self { name, input: Input::File(path), auth: String::new(), insecure: false, link: None }
+        Self { name, input: Input::File(path), auth: String::new(), insecure: false, link: None, place: None }
     }
 
     pub fn url(name: String, url: String) -> Self {
-        Self { name, input: Input::Url(url), auth: String::new(), insecure: false, link: None }
+        Self { name, input: Input::Url(url), auth: String::new(), insecure: false, link: None, place: None }
     }
 
     /// Its path or URL.

@@ -116,14 +116,22 @@ pub fn same(a: &str, b: &str) -> bool {
     subtle::ConstantTimeEq::ct_eq(a.as_bytes(), b.as_bytes()).into()
 }
 
-/// Whether a request carries these HTTP Basic credentials.
+/// The name and password a request carries, as HTTP Basic has them.
+pub fn credentials(headers: &HeaderMap) -> Option<(String, String)> {
+    let (scheme, cred) = headers.get(header::AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
+    let cred = String::from_utf8(BASE64_STANDARD.decode(cred.trim()).ok()?).ok()?;
+    let (name, password) = cred.split_once(':').filter(|_| scheme.eq_ignore_ascii_case("basic"))?;
+    Some((name.into(), password.into()))
+}
+
+/// Whether a request carries these.
 pub fn basic_auth(headers: &HeaderMap, username: &str, password: &str) -> bool {
-    let given = || {
-        let (scheme, cred) = headers.get(header::AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
-        let cred = String::from_utf8(BASE64_STANDARD.decode(cred.trim()).ok()?).ok()?;
-        scheme.eq_ignore_ascii_case("basic").then_some(cred)
-    };
-    given().and_then(|c| c.split_once(':').map(|(u, p)| same(u, username) & same(p, password))).unwrap_or(false)
+    credentials(headers).is_some_and(|(u, p)| same(&u, username) & same(&p, password))
+}
+
+pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let all = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
+    all.filter_map(|c| c.trim().split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v)
 }
 
 /// What a file of this name is served as.

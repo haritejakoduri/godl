@@ -1681,6 +1681,7 @@ dependencies = [
  "mime_guess",
  "percent-encoding",
  "png",
+ "qrcodegen",
  "quick-xml 0.38.4",
  "rand 0.9.5",
  "ratatui",
@@ -3665,6 +3666,12 @@ checksum = "34611df00ec4384840ce3db3961b9140195898b223594a99760834a95c39a2b0"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quanta"

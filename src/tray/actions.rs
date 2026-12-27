@@ -12,28 +12,9 @@ use crate::{
     },
     notify, paths,
     selfupdate::{self, Outcome},
-    store::{DEFAULT_WEBUI_PORT, JobStatus, Settings},
+    store::{DEFAULT_WEBUI_PORT, Settings},
     webui,
 };
-
-/// Sends `cmd` for every job in one of `statuses`. One that ended or was
-/// removed meanwhile mustn't stop the rest, and is no news to the user.
-async fn bulk(cmd: Cmd, statuses: &[JobStatus]) -> Result<()> {
-    for j in client::call(Request::new(Cmd::List)).await?.jobs {
-        if statuses.contains(&j.job.status) {
-            let _ = client::call(Request::job(cmd, &j.job.id)).await;
-        }
-    }
-    Ok(())
-}
-
-pub async fn pause_all() -> Result<()> {
-    bulk(Cmd::Pause, &[JobStatus::Active, JobStatus::Queued]).await
-}
-
-pub async fn resume_all() -> Result<()> {
-    bulk(Cmd::Resume, &[JobStatus::Paused]).await
-}
 
 /// Turns the web interface on if it's off: for someone who never opens a
 /// terminal, this is the only way to it.

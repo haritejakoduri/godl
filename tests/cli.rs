@@ -169,7 +169,7 @@ fn a_download_from_start_to_removal() {
         list.lines().next().unwrap().split_whitespace().collect::<Vec<_>>(),
         ["ID", "TYPE", "STATUS", "PROGRESS", "SPEED", "SOURCE"]
     );
-    assert!(list.contains("100% (293.0 KiB/293.0 KiB)"), "{list}");
+    assert!(list.contains("100% (293 KiB/293 KiB)"), "{list}");
     assert_eq!(fs::read(&out).unwrap(), content);
 
     // Without --purge the file stays.
@@ -187,6 +187,10 @@ fn pause_restart_resume_purge() {
     rig.wait("active");
     let paused = rig.ok(&["pause", &id]);
     assert!(paused.starts_with(&format!("{id} paused (paused, ")), "{paused}");
+    rig.wait("paused");
+    assert!(rig.ok(&["resume", "--all"]).starts_with("1 on the way"));
+    rig.wait("active");
+    assert_eq!(rig.ok(&["pause", "--all"]), "Everything is paused\n");
     rig.wait("paused");
 
     assert!(rig.ok(&["restart"]).starts_with("godl's background daemon restarted (version "));

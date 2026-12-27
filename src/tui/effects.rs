@@ -188,7 +188,7 @@ pub async fn prepare(mut req: Request) -> Result<Request> {
     match req.cmd {
         Cmd::AddUrl => {
             req.concurrency = CONCURRENCY;
-            if req.output.is_empty() {
+            if !jobreq::names_file(&req.output) {
                 name = urlname::from_url(&req.source, None).await;
             }
         }

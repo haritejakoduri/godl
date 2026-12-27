@@ -21,7 +21,7 @@ use super::{Daemon, SNAPSHOT_INTERVAL, webapi};
 use crate::{
     fileserver::{self, Share},
     guide, httpserve, paths,
-    store::{DEFAULT_WEBUI_PORT, Job, JobStatus, JobType, Settings},
+    store::{DEFAULT_WEBUI_PORT, Job, JobStatus, JobType, Settings, Watched},
     webcert,
     webui::{self, Auth, Broadcaster, Player},
 };
@@ -93,6 +93,8 @@ pub(super) struct ShareState {
     urls: Vec<String>,
     allow_write: bool,
     username: String,
+    /// Whether it takes a password.
+    protected: bool,
     tls: bool,
 }
 
@@ -126,10 +128,26 @@ struct WebJob {
     via: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     phase: String,
+    /// Seconds until it's tried again.
+    #[serde(skip_serializing_if = "none")]
+    retry: u64,
+    /// How many files it came to, once it's here.
+    #[serde(skip_serializing_if = "none")]
+    files: u64,
+    /// Here, and not opened yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    fresh: bool,
+    /// The film last watched and not to its end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watched: Option<Watched>,
 }
 
 fn zero(n: &f64) -> bool {
     *n == 0.0
+}
+
+fn none(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Daemon {
@@ -187,11 +205,15 @@ impl Daemon {
 
         let this = Arc::downgrade(self);
         let events = Broadcaster::new(SNAPSHOT_INTERVAL, move || this.upgrade().map(|d| d.web_payload()).unwrap_or_default().into());
-        let this = self.clone();
-        let player = Player::new(move |req| {
-            let d = this.clone();
-            async move { d.resolve_media(req).await }
-        });
+        let (this, keep) = (self.clone(), self.clone());
+        let player = Player::new(
+            move |req| {
+                let d = this.clone();
+                async move { d.resolve_media(req).await }
+            },
+            // The job may have been removed meanwhile, which is no matter.
+            move |p, at, length| drop(keep.store.modify_job(&p.job, |j| j.options.leave(&p.file, at, length))),
+        );
         let mut app: Router = webapi::routes(self.clone(), events, key.network).merge(player.routes()).route("/guide", get(guide_page));
 
         let mut open = webui::PUBLIC_PATHS.to_vec();
@@ -224,7 +246,7 @@ impl Daemon {
             (_, Some(p)) => paths::base_name(p),
             _ => j.options.title.clone(),
         };
-        let job = |v: super::JobView| WebJob {
+        let job = |mut v: super::JobView| WebJob {
             name: name(&v.job),
             id: v.job.id,
             kind: v.job.kind,
@@ -239,6 +261,10 @@ impl Daemon {
             ratio: v.ratio,
             error: v.job.error_msg,
             created: v.job.created_at.timestamp(),
+            retry: v.retry_in,
+            files: v.job.options.files.max(0) as u64,
+            fresh: v.job.options.fresh && v.job.status.finished(),
+            watched: v.job.options.watched.pop(),
             via: v.job.options.via,
             phase: v.phase,
         };
@@ -250,10 +276,16 @@ impl Daemon {
         self.web.share.lock().unwrap().as_ref().map(|s| ShareState {
             root: s.root.display().to_string(),
             urls: s.urls(),
-            allow_write: s.allow_write,
+            allow_write: s.allows_write(),
             username: s.username.clone(),
+            protected: !s.password.is_empty(),
             tls: s.tls,
         })
+    }
+
+    /// Asks something of the folder being shared, if there is one.
+    pub(super) fn of_share<T>(&self, f: impl FnOnce(&Share) -> T) -> Result<T> {
+        self.web.share.lock().unwrap().as_ref().map(f).context("nothing is being shared")
     }
 
     /// Shares a folder from here rather than from the page's request, so

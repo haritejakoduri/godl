@@ -30,7 +30,7 @@ use tokio::{
 
 use super::{
     Failure, Input as Json, OrStatus, Reply, json, link,
-    media::{self, Info, Input, Source},
+    media::{self, Info, Input, Place, Source},
     relay::Relay,
 };
 use crate::{
@@ -84,9 +84,12 @@ pub struct OpenRequest {
 
 /// Finds what a "job" or "webdav" request means.
 type Resolve = Box<dyn Fn(OpenRequest) -> BoxFuture<'static, Result<Source>> + Send + Sync>;
+/// Keeps where a job's file was left, of how many seconds.
+type Leave = Box<dyn Fn(&Place, f64, f64) + Send + Sync>;
 
 pub struct Player {
     resolve: Resolve,
+    leave: Leave,
     /// Holds ffmpeg and ffprobe; unset, they're found or fetched.
     tools: Option<PathBuf>,
     /// The Android app's ffmpeg only puts downloads together. Its web view
@@ -136,12 +139,16 @@ type Params = Query<HashMap<String, String>>;
 type This = State<Arc<Player>>;
 
 impl Player {
-    pub fn new<F>(resolve: impl Fn(OpenRequest) -> F + Send + Sync + 'static) -> Self
+    pub fn new<F>(
+        resolve: impl Fn(OpenRequest) -> F + Send + Sync + 'static,
+        leave: impl Fn(&Place, f64, f64) + Send + Sync + 'static,
+    ) -> Self
     where
         F: Future<Output = Result<Source>> + Send + 'static,
     {
         Self {
             resolve: Box::new(move |r| Box::pin(resolve(r))),
+            leave: Box::new(leave),
             tools: None,
             bare: cfg!(target_os = "android"),
             open: Default::default(),
@@ -159,6 +166,7 @@ impl Player {
             .route("/api/play/{id}/file", get(file))
             .route("/api/play/{id}/seek", get(seek))
             .route("/api/play/{id}/subs", get(subs))
+            .route("/api/play/{id}/at", post(left_at))
             .route("/api/play/{id}/link", post(make_link))
             .route("/s/{token}/{name}", get(shared))
             .with_state(Arc::new(self))
@@ -290,6 +298,7 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
     .or_status(StatusCode::BAD_GATEWAY)?;
 
     let client = Transfer::new(src.insecure).or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let (file, at) = src.place.as_ref().map_or((0, 0.0), |p| (p.number, p.at));
     let session = Session { src, info: info.clone(), relayed: OnceCell::new(), client };
     let id = p.open.lock().unwrap().add(session);
 
@@ -298,8 +307,30 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
         id: String,
         #[serde(flatten)]
         info: Info,
+        /// Which of the job's files it is, and where it was left.
+        file: usize,
+        at: f64,
     }
-    Ok(json(Opened { id, info }))
+    Ok(json(Opened { id, info, file, at }))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Left {
+    #[serde(deserialize_with = "nullable")]
+    t: f64,
+    #[serde(deserialize_with = "nullable")]
+    length: f64,
+}
+
+/// Where the viewer is, or has stopped.
+async fn left_at(State(p): This, Path(id): Path<String>, Json(at): Json<Left>) -> Reply {
+    let s = p.session(&id)?;
+    if let Some(place) = &s.src.place {
+        // As it's told, or else as ffprobe found it.
+        (p.leave)(place, at.t, if at.length > 0.0 { at.length } else { s.info.duration });
+    }
+    Ok(json(serde_json::json!({ "ok": true })))
 }
 
 fn number<T: std::str::FromStr + Default>(q: &HashMap<String, String>, name: &str) -> T {
@@ -466,6 +497,7 @@ mod tests {
     struct Rig {
         base: String,
         dir: tempfile::TempDir,
+        left: Arc<Mutex<Vec<String>>>,
         _server: httpserve::Server,
     }
 
@@ -485,16 +517,25 @@ mod tests {
             std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let mut p = Player::new(async |r: OpenRequest| match r.path.as_str() {
-            "" => bail!("nothing there"),
-            u if u.starts_with("http") => Ok(Source { auth: "Basic abc".into(), ..Source::url("a b.mp4".into(), u.into()) }),
-            f => Ok(Source::file("a b.mp4".into(), f.into())),
-        });
+        let left: Arc<Mutex<Vec<String>>> = Default::default();
+        let l = left.clone();
+        let mut p = Player::new(
+            async |r: OpenRequest| match r.path.as_str() {
+                "" => bail!("nothing there"),
+                u if u.starts_with("http") => Ok(Source { auth: "Basic abc".into(), ..Source::url("a b.mp4".into(), u.into()) }),
+                f if !r.job.is_empty() => {
+                    let place = Place { job: r.job, number: 2, file: "a b.mp4".into(), at: 61.5 };
+                    Ok(Source { place: Some(place), ..Source::file("a b.mp4".into(), f.into()) })
+                }
+                f => Ok(Source::file("a b.mp4".into(), f.into())),
+            },
+            move |p, at, length| l.lock().unwrap().push(format!("{} {} {at} {length}", p.job, p.file)),
+        );
         p.tools = Some(dir.path().into());
         p.bare = bare;
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
-        Rig { base, dir, _server: httpserve::Server::start(l, None, p.routes()) }
+        Rig { base, dir, left, _server: httpserve::Server::start(l, None, p.routes()) }
     }
 
     impl Rig {
@@ -529,6 +570,23 @@ mod tests {
         assert_eq!((subs(0).await, subs(1).await, subs(2).await), (200, 415, 404));
         assert_eq!(r.get("/api/play/nope/stream").await.status(), 404);
         assert_eq!(r.post("/api/play/open", json!({ "kind": "job" })).await, (502, json!({ "error": "nothing there" })));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_film_is_gone_on_with() {
+        let r = rig("true").await;
+        let (_, info) = r.post("/api/play/open", json!({ "kind": "job", "job": "j1", "path": "/x" })).await;
+        assert_eq!((&info["at"], &info["file"]), (&json!(61.5), &json!(2)));
+        let at = format!("/api/play/{}/at", info["id"].as_str().unwrap());
+        assert_eq!(r.post(&at, json!({ "t": 70, "length": 100.5 })).await.0, 200);
+        r.post(&at, json!({ "t": 71.5, "length": null })).await;
+        assert_eq!(*r.left.lock().unwrap(), ["j1 a b.mp4 70 100.5", "j1 a b.mp4 71.5 9"], "or as long as ffprobe says");
+        // What isn't a job's is for the page itself to remember.
+        let (_, info) = r.post("/api/play/open", json!({ "kind": "webdav", "path": "/x" })).await;
+        assert_eq!((&info["at"], &info["file"]), (&json!(0.0), &json!(0)));
+        assert_eq!(r.post(&format!("/api/play/{}/at", info["id"].as_str().unwrap()), json!({ "t": 70 })).await.0, 200);
+        assert_eq!(r.left.lock().unwrap().len(), 2);
+        assert_eq!(r.post("/api/play/nope/at", json!({ "t": 70 })).await.0, 404);
     }
 
     #[tokio::test(flavor = "multi_thread")]

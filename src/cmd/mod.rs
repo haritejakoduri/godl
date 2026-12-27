@@ -71,10 +71,10 @@ enum Command {
     Serve(serve::Serve),
     /// Full-screen dashboard of all jobs, with live progress, speed, and ETA
     Status,
-    /// Pause a running job
-    Pause(jobs::Id),
-    /// Resume a paused (or failed) job from where it left off
-    Resume(jobs::Id),
+    /// Pause a running job, or all of them
+    Pause(jobs::IdOrAll),
+    /// Resume a paused (or failed) job from where it left off, or all that are paused
+    Resume(jobs::IdOrAll),
     /// Reinitiate a job from scratch
     Retry(jobs::Id),
     /// Cancel a job
@@ -264,8 +264,8 @@ async fn dispatch(c: Command) -> Result<()> {
         Command::Connection { action } => action.run(),
         Command::Serve(a) => a.run().await,
         Command::Status => tui::run().await,
-        Command::Pause(j) => j.run(Cmd::Pause, "paused").await,
-        Command::Resume(j) => j.run(Cmd::Resume, "resumed").await,
+        Command::Pause(j) => j.run((Cmd::Pause, Cmd::PauseAll), "paused").await,
+        Command::Resume(j) => j.run((Cmd::Resume, Cmd::ResumeAll), "resumed").await,
         Command::Retry(j) => j.run(Cmd::Retry, "retried").await,
         Command::Cancel(j) => j.run(Cmd::Cancel, "canceled").await,
         Command::Remove(a) => a.run().await,

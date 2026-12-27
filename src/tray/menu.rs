@@ -13,67 +13,11 @@ use anyhow::Result;
 use tokio::{sync::mpsc::UnboundedReceiver, time::Instant};
 
 use super::{actions, terminal};
-use crate::{
-    daemon::{
-        client::{self, Update},
-        protocol::JobView,
-    },
-    format,
-    store::JobStatus,
+use crate::daemon::{
+    client::{self, Update},
+    protocol::{Cmd, Request},
 };
-
-/// One snapshot of the job list, reduced to what the icon shows.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Summary {
-    pub daemon_up: bool,
-    pub active: usize,
-    pub queued: usize,
-    pub paused: usize,
-    pub speed_bps: f64,
-}
-
-impl Summary {
-    pub fn of(jobs: &[JobView]) -> Self {
-        let mut s = Self { daemon_up: true, ..Default::default() };
-        for j in jobs {
-            match j.job.status {
-                JobStatus::Active => {
-                    s.active += 1;
-                    s.speed_bps += j.speed_bps;
-                }
-                JobStatus::Queued => s.queued += 1,
-                JobStatus::Paused => s.paused += 1,
-                _ => {}
-            }
-        }
-        s
-    }
-
-    /// The menu's first line.
-    pub fn line(&self) -> String {
-        if !self.daemon_up {
-            return "Daemon not running".into();
-        }
-        let parts: Vec<_> = [(self.active, "active"), (self.queued, "queued"), (self.paused, "paused")]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, what)| format!("{n} {what}"))
-            .collect();
-        if parts.is_empty() {
-            return "Idle".into();
-        }
-        let mut line = parts.join(", ");
-        // Only when something is moving: a queue waiting its turn isn't a stall.
-        if self.active > 0 {
-            line += &format!(" — {}", format::speed(self.speed_bps));
-        }
-        line
-    }
-
-    pub fn tooltip(&self) -> String {
-        format!("godl — {}", self.line())
-    }
-}
+pub use crate::summary::Summary;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -195,8 +139,8 @@ async fn act(item: Item) -> Result<()> {
     match item {
         Item::Web => actions::open_web_ui().await,
         Item::Dashboard => terminal::open_dashboard(),
-        Item::Pause => actions::pause_all().await,
-        Item::Resume => actions::resume_all().await,
+        Item::Pause => client::call(Request::new(Cmd::PauseAll)).await.map(drop),
+        Item::Resume => client::call(Request::new(Cmd::ResumeAll)).await.map(drop),
         Item::Restart => actions::restart_daemon().await,
         Item::Update => actions::check_for_updates().await,
         Item::Start => client::ensure_running().await,
@@ -215,43 +159,6 @@ fn report(item: Item, r: Result<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{Job, JobType};
-
-    fn job(status: JobStatus, speed_bps: f64) -> JobView {
-        let mut job = Job::new("a".into(), JobType::Url, String::new(), String::new());
-        job.status = status;
-        JobView { job, speed_bps, eta_seconds: -1, upload_bps: 0.0, ratio: 0.0, phase: String::new() }
-    }
-
-    #[test]
-    fn counts_by_status() {
-        let s = Summary::of(&[
-            job(JobStatus::Active, 1000.0),
-            job(JobStatus::Active, 2000.0),
-            job(JobStatus::Queued, 0.0),
-            job(JobStatus::Paused, 0.0),
-            job(JobStatus::Completed, 500.0),
-            job(JobStatus::Failed, 500.0),
-        ]);
-        assert_eq!(s, Summary { daemon_up: true, active: 2, queued: 1, paused: 1, speed_bps: 3000.0 });
-    }
-
-    #[test]
-    fn summary_lines() {
-        let up = Summary { daemon_up: true, ..Default::default() };
-        for (s, want) in [
-            (Summary::default(), "Daemon not running"),
-            (up.clone(), "Idle"),
-            (Summary::of(&[job(JobStatus::Completed, 0.0)]), "Idle"),
-            (Summary { queued: 3, ..up.clone() }, "3 queued"),
-            (Summary { paused: 2, ..up.clone() }, "2 paused"),
-            (Summary { active: 2, speed_bps: 4_300_000.0, ..up.clone() }, "2 active — 4.1 MiB/s"),
-            (Summary { active: 1, queued: 5, paused: 2, speed_bps: 1024.0, ..up }, "1 active, 5 queued, 2 paused — 1.0 KiB/s"),
-        ] {
-            assert_eq!(s.line(), want);
-            assert_eq!(s.tooltip(), format!("godl — {want}"));
-        }
-    }
 
     #[test]
     fn offers_what_makes_sense() {

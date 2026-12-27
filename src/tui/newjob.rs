@@ -327,7 +327,7 @@ impl NewJob {
                 page.text(
                     NOTE,
                     match self.kind() {
-                        Kind::Url => "Output file path (blank = your Downloads folder, name from the URL):",
+                        Kind::Url => "Output file path or folder (blank = your Downloads folder):",
                         _ => "Output directory (blank = your Downloads folder):",
                     },
                 );

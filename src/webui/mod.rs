@@ -6,6 +6,7 @@ mod events;
 mod link;
 mod media;
 mod player;
+mod preview;
 mod relay;
 
 use std::{net::IpAddr, path::Path, sync::Arc};
@@ -15,7 +16,7 @@ use axum::{
     Router,
     body::Body,
     extract::{FromRequest, Query, Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -23,8 +24,9 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use self::{
     events::Broadcaster,
-    media::{Source, is_media},
+    media::{Place, Source, is_media},
     player::{OpenRequest, Player},
+    preview::{Preview, preview},
 };
 use crate::{
     httpserve::{self, random_token, same, text},
@@ -124,7 +126,7 @@ impl Gate {
                 Some(r)
             }
             Auth::Token(token) => {
-                if cookie(headers).is_some_and(|c| same(c, token)) {
+                if httpserve::cookie(headers, COOKIE).is_some_and(|c| same(c, token)) {
                     return None;
                 }
                 let given = Query::<std::collections::HashMap<String, String>>::try_from_uri(req.uri()).ok();
@@ -148,11 +150,6 @@ fn log_in(token: &str, path: &str) -> Response {
     // "//name" would lead to another site.
     let path = format!("/{}", path.trim_start_matches('/'));
     (StatusCode::SEE_OTHER, [(header::SET_COOKIE, cookie), (header::LOCATION, path)]).into_response()
-}
-
-fn cookie(headers: &HeaderMap) -> Option<&str> {
-    let all = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
-    all.filter_map(|c| c.trim().split_once('=')).find(|(k, _)| *k == COOKIE).map(|(_, v)| v)
 }
 
 fn is_address(host: &str) -> bool {

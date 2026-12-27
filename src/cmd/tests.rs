@@ -100,7 +100,16 @@ fn flags_parse_as_they_always_have() {
     for ok in ["godl rm 1 -p", "godl connections rm x", "godl tray --attached", "godl __daemon", "godl", "godl web --port 9000"] {
         assert!(parse(ok).is_ok(), "{ok}");
     }
-    for bad in ["godl bogus", "godl list x", "godl list --foo", "godl url x -c y", "godl pause", "godl serve . -p 70000"] {
+    for bad in [
+        "godl bogus",
+        "godl list x",
+        "godl list --foo",
+        "godl url x -c y",
+        "godl pause",
+        "godl pause x --all",
+        "godl retry --all",
+        "godl serve . -p 70000",
+    ] {
         assert!(!matches!(parse(bad).err().unwrap().kind(), ErrorKind::DisplayHelp), "{bad}");
     }
     assert_eq!(parse("godl -v").err().unwrap().to_string(), format!("godl version {VERSION}\n"));
@@ -159,8 +168,10 @@ fn share(host: &str, tls: bool, user: &str) -> crate::fileserver::Share {
         host: host.into(),
         port: 81,
         tls,
-        allow_write: false,
         username: user.into(),
+        password: String::new(),
+        key: "0123".into(),
+        write: Default::default(),
         _server: None,
     }
 }
@@ -175,7 +186,7 @@ fn serve_banner() {
     assert!(b.contains("add <name> --url https://192.168.1.42:81/dav/ --username alice\n") && b.contains("Self-signed"), "{b}");
     assert!(serve::banner(&share("0.0.0.0", false, ""), false, &[]).contains("--url http://127.0.0.1:81/dav/\n"));
     let b = serve::banner(&share("::1", false, ""), false, &ips);
-    assert!(b.contains("  Browse:  http://[::1]:81/\n") && b.contains("No authentication") && !b.contains("192.168"), "{b}");
+    assert!(b.contains("  Browse:  http://[::1]:81/\n") && b.contains("No password") && !b.contains("192.168"), "{b}");
 }
 
 #[test]

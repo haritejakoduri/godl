@@ -39,6 +39,8 @@ pub(super) struct Live {
     pub phase: String,
     /// The files of a WebDAV or TorBox job, once known.
     pub parts: Option<Arc<Parts>>,
+    /// How many a finished torrent has.
+    pub files: usize,
     measured: (Instant, i64),
     persisted: Option<(Instant, i64)>,
 }
@@ -51,6 +53,7 @@ impl Runtime {
             speed_bps: 0.0,
             phase: String::new(),
             parts: None,
+            files: 0,
             measured: (Instant::now(), j.bytes_done),
             persisted: None,
         };

@@ -32,7 +32,7 @@ use crate::{
 pub fn job(id: &str, status: JobStatus) -> JobView {
     let mut job = Job::new(id.into(), JobType::Url, format!("https://example.com/{id}"), format!("/d/{id}.bin"));
     job.status = status;
-    JobView { job, speed_bps: 0.0, eta_seconds: -1, upload_bps: 0.0, ratio: 0.0, phase: String::new() }
+    JobView { job, speed_bps: 0.0, eta_seconds: -1, upload_bps: 0.0, ratio: 0.0, phase: String::new(), retry_in: 0 }
 }
 
 fn torrent(id: &str) -> JobView {
@@ -809,7 +809,7 @@ fn the_serve_form_checks_itself() {
 async fn serving_starts_and_stops() {
     let mut ui = serving("0.0.0.0", "0");
     ui.press("G\n");
-    ui.shows("refusing to serve on 0.0.0.0 without a username/password");
+    ui.shows("refusing to serve on 0.0.0.0 without a password");
     let mut ui = serving("127.0.0.1", "0");
     let Some(effect @ Effect::Ask(_, Ask::Serve(_))) = ui.press("G\n") else { panic!("not served") };
     ui.m.update(effect.run().await);
@@ -831,12 +831,14 @@ fn the_banner_says_how_to_connect() {
         host: String::new(),
         port: 8080,
         tls: false,
-        allow_write: false,
         username: String::new(),
+        password: String::new(),
+        key: "0123".into(),
+        write: Default::default(),
         _server: None,
     };
     let lines = serve::banner(&share, &["http://127.0.0.1:8080/".into(), "http://192.168.1.50:8080/".into()]).join("\n");
-    for want in ["/srv", "WebDAV: http://192.168.1.50:8080/dav/)", "No authentication", "--url http://192.168.1.50:8080/dav/"] {
+    for want in ["/srv", "WebDAV: http://192.168.1.50:8080/dav/)", "No password", "--url http://192.168.1.50:8080/dav/"] {
         assert!(lines.contains(want), "{want}:\n{lines}");
     }
     share.username = "al".into();

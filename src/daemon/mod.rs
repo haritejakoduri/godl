@@ -23,7 +23,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -83,6 +83,8 @@ pub struct Daemon {
     starting: Mutex<()>,
     /// Finished torrents still uploading. They hold no slot.
     seeding: Mutex<HashMap<String, Seeder>>,
+    /// When failed jobs are to be tried again.
+    retrying: Mutex<HashMap<String, Instant>>,
 
     /// The settings table as last saved.
     settings: RwLock<Settings>,
@@ -131,6 +133,7 @@ impl Daemon {
             running: Default::default(),
             starting: Default::default(),
             seeding: Default::default(),
+            retrying: Default::default(),
             global_limiter: Limiter::shared(0),
             settings: RwLock::new(Settings::default()),
             logs: broadcast::channel(1024).0,
@@ -269,6 +272,15 @@ impl Daemon {
             }
             Cmd::Pause => done(self.pause(&id).await?),
             Cmd::Resume => done(self.resume(&id)?),
+            Cmd::PauseAll => {
+                self.pause_all().await?;
+                Response::ok()
+            }
+            Cmd::ResumeAll => {
+                self.resume_all()?;
+                Response::ok()
+            }
+            Cmd::Seen => done(self.seen(&id)?),
             Cmd::Retry => done(self.retry(&id).await?),
             Cmd::Cancel => done(self.cancel(&id).await?),
             Cmd::Remove => done(self.remove(&id, req.purge).await?),
@@ -326,6 +338,11 @@ impl Daemon {
         {
             (v.upload_bps, v.ratio) = *s.stats.lock().unwrap();
         }
+        if v.job.status == JobStatus::Failed
+            && let Some(at) = self.retrying.lock().unwrap().get(&v.job.id)
+        {
+            v.retry_in = at.saturating_duration_since(Instant::now()).as_secs() + 1;
+        }
         v
     }
 
@@ -373,7 +390,7 @@ fn view(mut job: Job, rt: Option<&Runtime>) -> JobView {
             eta_seconds = ((job.bytes_total - job.bytes_done) as f64 / speed_bps) as i64;
         }
     }
-    JobView { job, speed_bps, eta_seconds, upload_bps: 0.0, ratio: 0.0, phase }
+    JobView { job, speed_bps, eta_seconds, upload_bps: 0.0, ratio: 0.0, phase, retry_in: 0 }
 }
 
 fn encode(r: &Response) -> Result<Vec<u8>> {

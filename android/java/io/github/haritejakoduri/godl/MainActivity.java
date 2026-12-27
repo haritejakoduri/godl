@@ -36,6 +36,9 @@ import org.json.JSONObject;
 
 /** A window on godl's web interface. */
 public final class MainActivity extends Activity {
+    /** What a message's button asks of the page, and of which download. */
+    static final String ADD = "godlAdd", WATCH = "godlWatch", OPEN = "godlOpen", SHOW = "godlShow", JOB = "job";
+
     private static final int PICK_FILE = 1;
 
     private Frame root;
@@ -46,8 +49,8 @@ public final class MainActivity extends Activity {
     /** "http://127.0.0.1:8787", say. */
     private String origin = "";
     private String username, password;
-    /** What another app shared, until the page is there to take it. */
-    private String shared;
+    /** What to ask of the page, in its own words, once it's there: what another app shared, or a message's button. */
+    private String wish;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -138,6 +141,7 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         DaemonService.visible = true;
+        DaemonService.quiet(this);
         startForegroundService(new Intent(this, DaemonService.class));
     }
 
@@ -192,26 +196,39 @@ public final class MainActivity extends Activity {
     }
 
     private void take(Intent i) {
-        String text = Intent.ACTION_SEND.equals(i.getAction())
-                ? i.getStringExtra(Intent.EXTRA_TEXT)
-                : Intent.ACTION_VIEW.equals(i.getAction()) ? i.getDataString() : null;
+        String action = String.valueOf(i.getAction()), text = null;
+        switch (action) {
+            case ADD:
+            case WATCH:
+            case OPEN:
+            case SHOW:
+                wish = action + "(" + JSONObject.quote(i.getStringExtra(JOB)) + ")";
+                break;
+            case Intent.ACTION_SEND:
+                text = i.getStringExtra(Intent.EXTRA_TEXT);
+                break;
+            case Intent.ACTION_VIEW:
+                text = i.getDataString();
+                break;
+            default:
+        }
         if (text == null) {
             return;
         }
         // Apps like to put a title in front of the link.
         for (String word : text.split("\\s+")) {
             if (word.matches("(?i)(https?://|magnet:\\?).+")) {
-                shared = word;
+                // Only fills in the page's form. Starting the download is left to the user.
+                wish = "godlShare(" + JSONObject.quote(word) + ")";
                 return;
             }
         }
     }
 
-    /** Fills in the page's form. Starting the download is left to the user. */
     private void hand() {
-        if (shared != null && isOurs(Uri.parse(String.valueOf(web.getUrl())))) {
-            web.evaluateJavascript("window.godlShare && godlShare(" + JSONObject.quote(shared) + ")", null);
-            shared = null;
+        if (wish != null && isOurs(Uri.parse(String.valueOf(web.getUrl())))) {
+            web.evaluateJavascript(wish, null);
+            wish = null;
         }
     }
 

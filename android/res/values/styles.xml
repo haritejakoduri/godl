@@ -4,6 +4,8 @@
     <color name="bar">#ffffff</color>
     <color name="page">#ffffff</color>
     <bool name="dark">false</bool>
+    <!-- Beside godl's name in the messages. -->
+    <color name="water">#0e57d6</color>
     <style name="App" parent="android:Theme.DeviceDefault.Light.NoActionBar">
         <item name="android:windowBackground">@color/page</item>
         <item name="android:statusBarColor">@color/header</item>

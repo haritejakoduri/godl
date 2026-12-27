@@ -33,9 +33,12 @@ final class Native {
 
     private static native String start(Context app);
 
-    /** How many downloads aren't finished, or -1 if that's unknown. */
-    static native int active();
+    /** What the message says that stays while there's something to do, as JSON. Empty if godl can't say. */
+    static native String status();
 
-    /** The files finished since the last call, each on a line of its own. */
+    /** Resumes, or pauses, every download. */
+    static native void all(boolean go);
+
+    /** The downloads finished since the last call, as JSON. */
     static native String finished();
 }

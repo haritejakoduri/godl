@@ -119,6 +119,7 @@ async fn downloading_and_playing_from_the_page() {
 
     let payload = String::from_utf8(rig.web_payload()).unwrap();
     assert!(payload.contains(r#""status":"completed""#) && payload.contains(r#""share":null"#), "{payload}");
+    assert!(payload.contains(r#""fresh":true"#) && !payload.contains("watched") && !payload.contains("retry"), "{payload}");
     assert!(!payload.contains("topsecret") && !payload.contains("a=b") && !payload.contains('\n'));
 
     let files = format!("/api/jobs/{id}/files");
@@ -128,15 +129,41 @@ async fn downloading_and_playing_from_the_page() {
     let play = async |v| rig.resolve_media(serde_json::from_value(v).unwrap()).await;
     let src = play(json!({ "kind": "job", "job": id })).await.unwrap();
     assert!(src.name == "clip.mp4" && format!("{src:?}").contains(&format!("{out:?}")), "{src:?}");
+    let place = src.place.unwrap();
+    assert_eq!((place.job.as_str(), place.number, place.file.as_str(), place.at), (&id[..], 1, "clip.mp4", 0.0));
+    rig.store.modify_job(&id, |j| j.options.leave("clip.mp4", 90.0, 200.0)).unwrap();
+    let payload = String::from_utf8(rig.web_payload()).unwrap();
+    assert!(!payload.contains("fresh") && payload.contains(r#""watched":{"at":90.0,"file":"clip.mp4","length":200.0}"#), "{payload}");
+    assert_eq!(play(json!({ "kind": "job", "job": id })).await.unwrap().place.unwrap().at, 90.0);
     assert!(play(json!({ "kind": "job", "job": id, "file": 2 })).await.is_err());
     assert!(play(json!({ "kind": "disk", "path": "/etc/passwd" })).await.is_err());
 
     let act = |action: &str| json!({ "ids": [id, "nope"], "action": action, "purge": true });
+    for all in ["pause-all", "resume-all"] {
+        assert_eq!(b.call("POST", "/api/jobs/action", act(all)).await, (200, json!({ "ok": 0, "failed": [] })));
+    }
+    assert_eq!(b.call("POST", "/api/jobs/action", act("seen")).await.1["ok"], 1);
     let (_, r) = b.call("POST", "/api/jobs/action", act("remove")).await;
     assert!(r["ok"] == 1 && r["failed"][0]["source"] == "nope", "{r}");
     assert!(!rig.out("clip.mp4").exists());
     assert_eq!(b.call("POST", "/api/jobs/action", act("explode")).await.0, 400);
     assert_eq!(b.call("GET", &files, Value::Null).await.0, 409);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_seen_before_it_is_downloaded() {
+    let (rig, srv) = (rig().await, file_server(body(5000)).await);
+    let b = web(&rig).await;
+    let look = async |link: &str| b.call("POST", "/api/preview", json!({ "type": "url", "links": [link] })).await;
+    let link = srv.url("/get/My%20file");
+    assert_eq!(look(&link).await, (200, json!({ "name": "My file", "size": 5000, "page": false })));
+    assert_eq!(look("magnet:?x").await.0, 400);
+    assert_eq!(look("http://127.0.0.1:1/x").await.0, 502);
+    // What it was called then is what it's called now.
+    let form = json!({ "type": "url", "links": [link], "output": paths::to_string(&rig.out("")), "title": "../My file.zip" });
+    let (_, r) = b.call("POST", "/api/jobs", form).await;
+    rig.completed(r["started"][0].as_str().unwrap()).await;
+    assert!(rig.out("My file.zip").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -169,7 +196,30 @@ async fn sharing_a_folder_from_the_page() {
     let b = web(&rig).await;
     let form = |host: &str| json!({ "dir": paths::to_string(&rig.out("")), "host": host, "port": free_port() });
     let (status, r) = b.call("POST", "/api/share", form("")).await;
-    assert!(status == 400 && r["error"].as_str().unwrap().contains("without a username and password"), "{r}");
+    assert!(status == 400 && r["error"].as_str().unwrap().contains("without a password"), "{r}");
+    assert_eq!(b.call("GET", "/api/share/password", Value::Null).await.0, 404);
+    let mut protected = form("127.0.0.1");
+    protected["password"] = "let me in".into();
+    let (_, r) = b.call("POST", "/api/share", protected).await;
+    let url = r["urls"][0].as_str().unwrap().to_string();
+    assert_eq!(reqwest::get(&url).await.unwrap().status(), 401);
+    let feed = String::from_utf8(rig.web_payload()).unwrap();
+    assert!(r["protected"] == true && !feed.contains("let me in"), "{feed}");
+    assert_eq!(b.call("GET", "/api/share/password", Value::Null).await.1["password"], "let me in");
+    // Changed while it's open, which nobody using it notices.
+    assert!(!rig.of_share(|s| s.allows_write()).unwrap());
+    let (_, changed) = b.call("PUT", "/api/share", json!({ "allow_write": true })).await;
+    assert!(changed["allow_write"] == true && changed["urls"] == r["urls"] && rig.of_share(|s| s.allows_write()).unwrap());
+    let code = async |i: usize| {
+        let r = reqwest::Client::new().get(format!("{}/api/share/qr?i={i}", b.base)).header("cookie", &b.cookie).send().await.unwrap();
+        (r.headers()["content-type"].to_str().unwrap().to_string(), r.text().await.unwrap())
+    };
+    let (kind, svg) = code(0).await;
+    assert!(kind == "image/svg+xml" && Some(svg) == crate::qr::svg(&rig.of_share(|s| s.link(&url)).unwrap()));
+    assert!(code(9).await.1.contains("no such address"));
+    b.call("DELETE", "/api/share", Value::Null).await;
+    assert_eq!(b.call("PUT", "/api/share", json!({ "allow_write": true })).await.0, 404);
+
     let (_, r) = b.call("POST", "/api/share", form("127.0.0.1")).await;
     let url = r["urls"][0].as_str().unwrap().to_string();
     assert_eq!(reqwest::get(&url).await.unwrap().status(), 200);
@@ -250,6 +300,9 @@ async fn the_new_download_form() {
     let o = t.requests().await.unwrap().remove(0).options;
     assert_eq!((o.torrent_files.as_str(), o.seed_ratio, o.seed_time_sec, o.via.as_str()), ("1,3-4", 1.5, 5400, "p2p"));
 
+    let known = AddForm { title: " A talk ".into(), single: true, ..form("social", &["https://a/watch?v=1&list=2"]) };
+    let o = known.requests().await.unwrap().remove(0).options;
+    assert!(o.title == "A talk" && o.single);
     let r = form("url", &["https://a/x.bin", "https://b/x.bin"]).requests().await.unwrap();
     assert_eq!(r[1].output, paths::to_string(&rig.out("new").join("x (2).bin")));
     assert_eq!(r[0].concurrency, 4);

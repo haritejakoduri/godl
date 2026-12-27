@@ -5,9 +5,13 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     io::Write,
-    net::IpAddr,
+    net::{IpAddr, UdpSocket},
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -15,29 +19,38 @@ use axum::{
     Router,
     body::Body,
     extract::{Query, Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::{Html, IntoResponse, Redirect, Response},
 };
 use bytes::Bytes;
 use dav_server::{DavHandler, localfs::LocalFs, memls::MemLs};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
-use tokio::{net::TcpListener, sync::mpsc};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, mpsc},
+};
+use url::Url;
 use zip::write::SimpleFileOptions;
 
 use crate::{
     format,
-    httpserve::{self, text},
+    httpserve::{self, random_token, same, text},
     paths, webcert,
 };
 
 /// How many ports past the one asked for are tried.
 const PORT_ATTEMPTS: u16 = 20;
 const MAX_FORM: usize = 10 << 20;
+/// A wrong password costs the one who sent it this long, and only so many
+/// are answered at a time: nobody gets to try them all.
+const WRONG_PASSWORD: Duration = Duration::from_millis(500);
+const WRONG_AT_ONCE: usize = 4;
 
 pub struct Config {
     pub root: PathBuf,
-    /// Both or neither.
+    /// Empty for any, along with a password.
     pub username: String,
+    /// Empty for none.
     pub password: String,
     pub allow_write: bool,
     pub host: String,
@@ -57,13 +70,45 @@ pub struct Share {
     /// The one actually bound.
     pub port: u16,
     pub tls: bool,
-    pub allow_write: bool,
     pub username: String,
+    pub password: String,
+    /// Lets in who has no password to type: see [`Share::link`].
+    pub(crate) key: String,
+    pub(crate) write: Arc<AtomicBool>,
     /// Unset only in tests of what's said about a share.
     pub(crate) _server: Option<httpserve::Server>,
 }
 
 impl Share {
+    pub fn allows_write(&self) -> bool {
+        self.write.load(Relaxed)
+    }
+
+    pub fn allow_write(&self, allow: bool) {
+        self.write.store(allow, Relaxed);
+    }
+
+    /// The one of [`Share::urls`] that another device is likeliest to reach,
+    /// unless none can.
+    pub fn nearby_url(&self) -> Option<String> {
+        let local = |u: &String| Url::parse(u).is_ok_and(|u| u.host_str().is_some_and(is_loopback));
+        self.urls().into_iter().find(|u| !local(u))
+    }
+
+    pub fn who_may(&self) -> String {
+        match (self.username.as_str(), self.password.as_str()) {
+            (_, "") => "No password — anyone who can reach this address can download everything above.".into(),
+            ("", _) => "Password required, with any username.".into(),
+            (u, _) => format!("Username {u:?} and its password required."),
+        }
+    }
+
+    /// One of [`Share::urls`] for a phone's camera to open: whoever is close
+    /// enough to be shown it needn't type the password.
+    pub fn link(&self, url: &str) -> String {
+        if self.password.is_empty() { url.into() } else { format!("{url}?k={}", self.key) }
+    }
+
     /// Where clients can reach it.
     pub fn urls(&self) -> Vec<String> {
         let scheme = if self.tls { "https" } else { "http" };
@@ -87,10 +132,9 @@ pub async fn start(cfg: Config) -> Result<Share> {
     if cfg.host.is_empty() {
         bail!("host is required");
     }
-    let protected = !cfg.username.is_empty() && !cfg.password.is_empty();
-    if !protected && !is_loopback(&cfg.host) && !cfg.insecure_no_auth {
+    if cfg.password.is_empty() && !is_loopback(&cfg.host) && !cfg.insecure_no_auth {
         bail!(
-            "refusing to share {} on {} without a username and password — anyone who can reach this address could download everything under it",
+            "refusing to share {} on {} without a password — anyone who can reach this address could download everything under it",
             root.display(),
             cfg.host
         );
@@ -102,6 +146,7 @@ pub async fn start(cfg: Config) -> Result<Share> {
     };
     let listener = listen(&cfg.host, cfg.port).await?;
     let port = listener.local_addr()?.port();
+    let (key, write) = (random_token(), Arc::new(AtomicBool::new(cfg.allow_write)));
     let site = Site {
         dav: DavHandler::builder()
             .filesystem(LocalFs::new(&root, true, false, false))
@@ -110,8 +155,10 @@ pub async fn start(cfg: Config) -> Result<Share> {
             .build_handler(),
         root: root.clone(),
         username: cfg.username.clone(),
-        password: cfg.password,
-        allow_write: cfg.allow_write,
+        password: cfg.password.clone(),
+        key: key.clone(),
+        write: write.clone(),
+        wrong: Semaphore::new(WRONG_AT_ONCE),
     };
     let app = Router::new().fallback(route).with_state(Arc::new(site));
     Ok(Share {
@@ -119,8 +166,10 @@ pub async fn start(cfg: Config) -> Result<Share> {
         host: cfg.host,
         port,
         tls: tls.is_some(),
-        allow_write: cfg.allow_write,
         username: cfg.username,
+        password: cfg.password,
+        key,
+        write,
         _server: Some(httpserve::Server::start(listener, tls, app)),
     })
 }
@@ -143,14 +192,40 @@ pub fn is_loopback(host: &str) -> bool {
     host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// This machine's own addresses, as other devices would type them. IPv6
-/// ones are left out: they're no use without brackets and hard to type.
+/// This machine's own addresses, as other devices would type them, the one
+/// most likely to work first. IPv6 ones are left out: they're no use without
+/// brackets and hard to type.
 pub fn reachable_ips() -> Vec<String> {
     let ifaces = if_addrs::get_if_addrs().unwrap_or_default();
     let usable = ifaces.iter().filter(|i| !i.is_loopback() && !i.is_link_local() && i.ip().is_ipv4());
-    let mut ips: Vec<String> = usable.map(|i| i.ip().to_string()).collect();
-    ips.sort();
-    ips.dedup();
+    likeliest_first(usable.map(|i| (i.name.clone(), i.ip().to_string())).collect(), main_ip())
+}
+
+/// The address used towards the rest of the world. Connecting a UDP socket
+/// only looks up the way there, and sends nothing.
+fn main_ip() -> Option<String> {
+    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    Some(s.local_addr().ok()?.ip().to_string())
+}
+
+/// `found` is each interface's name and address.
+fn likeliest_first(mut found: Vec<(String, String)>, main: Option<String>) -> Vec<String> {
+    // Virtual machines, containers, VPNs and the mobile network: devices in
+    // the same room mostly can't reach those.
+    const APART: &str = "br- ccmni cni docker dummy lxc lxd pdp podman ppp tailscale tap tun utun vboxnet veth virbr virtualbox vmnet \
+                         vmware wg zt";
+    found.sort_by_cached_key(|(name, ip)| {
+        let name = name.to_lowercase();
+        let apart = name.contains("rmnet") || APART.split_whitespace().any(|p| name.starts_with(p));
+        (apart, Some(ip) != main.as_ref(), ip.clone())
+    });
+    let mut ips: Vec<String> = vec![];
+    for (_, ip) in found {
+        if !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
     ips
 }
 
@@ -159,15 +234,45 @@ struct Site {
     root: PathBuf,
     username: String,
     password: String,
-    allow_write: bool,
+    key: String,
+    write: Arc<AtomicBool>,
+    wrong: Semaphore,
 }
 
-async fn route(State(site): State<Arc<Site>>, req: Request) -> Response {
-    let open = site.username.is_empty() && site.password.is_empty();
-    if !open && !httpserve::basic_auth(req.headers(), &site.username, &site.password) {
+/// Holds the key for who opened [`Share::link`].
+const COOKIE: &str = "godl_share";
+
+impl Site {
+    /// `None` lets a request through.
+    async fn refuse(&self, method: &Method, uri: &Uri, headers: &HeaderMap) -> Option<Response> {
+        if self.password.is_empty() || httpserve::cookie(headers, COOKIE).is_some_and(|k| same(k, &self.key)) {
+            return None;
+        }
+        let shown = || Query::<HashMap<String, String>>::try_from_uri(uri).ok()?.0.remove("k");
+        if uri.path() == "/" && *method == Method::GET && shown().is_some_and(|k| same(&k, &self.key)) {
+            // Out of the address bar, so that it isn't passed on with a link.
+            // "Lax", as a camera is no other site's page but may count as one.
+            let cookie = format!("{COOKIE}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax", self.key, 7 * 24 * 3600);
+            let headers = [(header::SET_COOKIE, cookie.as_str()), (header::LOCATION, "/"), (header::CACHE_CONTROL, "no-store")];
+            return Some((StatusCode::SEE_OTHER, headers).into_response());
+        }
+        let given = httpserve::credentials(headers);
+        if given.as_ref().is_some_and(|(u, p)| (self.username.is_empty() || same(u, &self.username)) & same(p, &self.password)) {
+            return None;
+        }
+        if given.is_some() {
+            let _turn = self.wrong.acquire().await;
+            tokio::time::sleep(WRONG_PASSWORD).await;
+        }
         let mut r = text(StatusCode::UNAUTHORIZED, "unauthorized");
-        r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"godl serve\""));
-        return r;
+        r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"godl\""));
+        Some(r)
+    }
+}
+
+async fn route(State(site): State<Arc<Site>>, method: Method, uri: Uri, headers: HeaderMap, req: Request) -> Response {
+    if let Some(refused) = site.refuse(&method, &uri, &headers).await {
+        return refused;
     }
     let reading = matches!(*req.method(), Method::GET | Method::HEAD);
     match req.uri().path() {
@@ -187,7 +292,7 @@ async fn route(State(site): State<Arc<Site>>, req: Request) -> Response {
 async fn dav(site: &Site, req: Request) -> Response {
     let method = req.method().as_str();
     // Lists what's allowed, so a method nobody thought of isn't.
-    if !site.allow_write && !matches!(method, "GET" | "HEAD" | "OPTIONS" | "PROPFIND") {
+    if !site.write.load(Relaxed) && !matches!(method, "GET" | "HEAD" | "OPTIONS" | "PROPFIND") {
         let why = "server is read-only (start godl serve with --allow-write to enable uploads/deletes)";
         return text(StatusCode::FORBIDDEN, why);
     }
@@ -455,9 +560,9 @@ mod tests {
         let d = tree();
         assert!(failed(cfg(&d.path().join("docs/a.txt"))).await.ends_with("is not a directory"));
         let open = Config { host: "0.0.0.0".into(), ..cfg(d.path()) };
-        assert!(failed(open).await.contains("without a username and password"));
+        assert!(failed(open).await.contains("without a password"));
         let half = Config { host: "0.0.0.0".into(), username: "alice".into(), ..cfg(d.path()) };
-        assert!(failed(half).await.contains("without a username and password"));
+        assert!(failed(half).await.contains("without a password"));
         assert!(is_loopback("localhost") && is_loopback("127.0.0.9") && is_loopback("::1"));
         assert!(!is_loopback("0.0.0.0") && !is_loopback("example.com"));
     }
@@ -500,8 +605,9 @@ mod tests {
     async fn writes_only_when_allowed() {
         let d = tree();
         let new = d.path().join("docs/new.txt");
+        let share = start(cfg(d.path())).await.unwrap();
         for (allow_write, want) in [(false, 403), (true, 201)] {
-            let share = start(Config { allow_write, ..cfg(d.path()) }).await.unwrap();
+            share.allow_write(allow_write);
             let url = format!("{}dav/docs/new.txt", share.urls()[0]);
             let send = async |m: &str, url: &str, to: &str| {
                 let body = if m == "PUT" { "hi" } else { "" };
@@ -539,6 +645,64 @@ mod tests {
         }
         assert_eq!(get("", Some("wrong")).await, 401);
         assert_eq!(get("", Some("secret")).await, 200);
+    }
+
+    #[tokio::test]
+    async fn a_password_alone_is_for_any_name() {
+        let d = tree();
+        let share = start(Config { password: "secret".into(), ..cfg(d.path()) }).await.unwrap();
+        let get =
+            async |name: &str, pass| http().get(&share.urls()[0]).basic_auth(name, Some(pass)).send().await.unwrap().status().as_u16();
+        assert_eq!((get("", "secret").await, get("anyone", "secret").await, get("", "Secret").await), (200, 200, 401));
+        // Wrong ones wait, a few at a time, and hold up nobody else.
+        let start = std::time::Instant::now();
+        let guesses = futures_util::future::join_all((0..WRONG_AT_ONCE * 2).map(|_| get("", "guess")));
+        let (wrong, right) = tokio::join!(guesses, async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            (get("", "secret").await, start.elapsed())
+        });
+        assert!(wrong.iter().all(|s| *s == 401) && start.elapsed() >= WRONG_PASSWORD * 2);
+        assert!(right.0 == 200 && right.1 < WRONG_PASSWORD, "{right:?}");
+    }
+
+    #[tokio::test]
+    async fn a_scanned_code_needs_no_password() {
+        let d = tree();
+        let share = start(Config { username: "alice".into(), password: "secret".into(), ..cfg(d.path()) }).await.unwrap();
+        let (base, link) = (share.urls().remove(0), share.link(&share.urls()[0]));
+        let c = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        let get = async |url: String, cookie: &str| c.get(url).header("cookie", cookie).send().await.unwrap();
+        let r = get(link.clone(), "").await;
+        assert_eq!((r.status().as_u16(), r.headers()["location"].to_str().unwrap()), (303, "/"));
+        let cookie = r.headers()["set-cookie"].to_str().unwrap();
+        assert!(cookie.contains("; HttpOnly; SameSite=Lax"), "{cookie}");
+        let cookie = format!("a=b; {}", cookie.split(';').next().unwrap());
+        for path in ["", "dav/docs/a.txt", "?dir=docs"] {
+            assert_eq!(get(format!("{base}{path}"), &cookie).await.status(), 200, "{path}");
+        }
+        assert_eq!(get(link.replace("/?k=", "/dav/?k="), "").await.status(), 401, "only the front door");
+        for bad in ["", "?k=", "?k=0123"] {
+            assert_eq!(get(format!("{base}{bad}"), "godl_share=0123").await.status(), 401, "{bad}");
+        }
+        // Another share has another key, and an open one needs none.
+        let open = start(cfg(d.path())).await.unwrap();
+        assert_eq!(open.link("http://a/"), "http://a/");
+        let other = start(Config { password: "secret".into(), ..cfg(d.path()) }).await.unwrap();
+        assert_eq!(get(other.urls().remove(0), &cookie).await.status(), 401);
+    }
+
+    #[test]
+    fn the_likeliest_address_comes_first() {
+        let found = |all: &[(&str, &str)]| all.iter().map(|(n, ip)| (n.to_string(), ip.to_string())).collect::<Vec<_>>();
+        let home = found(&[("docker0", "172.17.0.1"), ("eth0", "192.168.1.9"), ("wlan0", "192.168.1.23"), ("tun0", "10.8.0.2")]);
+        let first = likeliest_first(home, Some("192.168.1.23".into()));
+        assert_eq!(first, ["192.168.1.23", "192.168.1.9", "10.8.0.2", "172.17.0.1"]);
+        // A phone sharing its connection: the mobile network leads out, but
+        // nobody comes in by it.
+        let phone = found(&[("rmnet_data1", "10.20.30.40"), ("ap0", "192.168.43.1"), ("v4-rmnet_data1", "192.0.0.4")]);
+        assert_eq!(likeliest_first(phone, Some("10.20.30.40".into()))[0], "192.168.43.1");
+        let windows = found(&[("vEthernet (WSL)", "172.20.0.1"), ("Wi-Fi", "192.168.0.5"), ("Wi-Fi", "192.168.0.5")]);
+        assert_eq!(likeliest_first(windows, None), ["192.168.0.5", "172.20.0.1"]);
     }
 
     #[tokio::test]

@@ -13,7 +13,7 @@ use crate::{
     notify, paths,
     selfupdate::{self, Outcome},
     store::{DEFAULT_WEBUI_PORT, Settings},
-    webui,
+    summary, webui,
 };
 
 /// Starts godl if it isn't running, and turns the web interface on if it's
@@ -42,20 +42,21 @@ fn web_ui_url(s: &Settings, token: Option<&str>) -> String {
 pub async fn check_for_updates() -> Result<()> {
     let update = tokio::time::timeout(Duration::from_secs(15 * 60), selfupdate::force_update(&|_| {}));
     let mut r = update.await.context("it took too long").and_then(|r| r);
+    let (title, mut text) = said(&r);
+    // Only a restart puts the new version to work.
     if let Ok((Outcome::Updated, _)) = r
         && let Err(e) = client::restart().await
     {
-        // Only a restart puts the new version to work.
-        r = Err(e.context("it’s updated, but didn’t start again"));
+        text = "It didn’t start by itself. “Open godl” starts it.".into();
+        r = Err(e.context("starting the new version"));
     }
-    let (title, text) = said(&r);
     notify::send(&title, &text).await;
     r.map(drop)
 }
 
 fn said(r: &Result<(Outcome, String)>) -> (String, String) {
     let (title, text) = match r {
-        Err(e) => ("Updating godl didn’t work".into(), format!("{e:#}")),
+        Err(e) => ("Updating godl didn’t work".into(), summary::why(&e.root_cause().to_string())),
         Ok((Outcome::Updated, v)) => (format!("godl {v} is here"), "Your downloads go on from where they were.".into()),
         Ok((Outcome::AlreadyLatest, v)) => ("godl is up to date".into(), format!("{v} is the newest there is.")),
         Ok((Outcome::Managed, _)) => {

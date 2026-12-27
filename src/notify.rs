@@ -42,8 +42,10 @@ pub async fn send(title: &str, body: &str) {
 #[cfg(windows)]
 pub async fn send(title: &str, body: &str) {
     let (title, body) = (title.to_string(), body.to_string());
-    let shown = tokio::task::spawn_blocking(move || crate::windows::show_message(&title, &body));
-    if let Ok(Err(e)) = shown.await {
-        crate::log!("notify: {e}");
-    }
+    // It stays up for a while, and nobody has to wait for that.
+    std::thread::spawn(move || {
+        if let Err(e) = crate::windows::show_message(&title, &body) {
+            crate::log!("notify: {e}");
+        }
+    });
 }

@@ -119,7 +119,7 @@ pub fn isnt_here(job: &Job) -> (String, String) {
 }
 
 /// What went wrong, in as few words as will do.
-fn why(error: &str) -> String {
+pub fn why(error: &str) -> String {
     // yt-dlp's advice on signing in is meant for a command line.
     if ["cookies", "username", "netrc"].iter().any(|o| error.contains(&format!("Use --{o}"))) {
         return "The site wants you signed in for this".into();

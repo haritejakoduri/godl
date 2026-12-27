@@ -46,7 +46,7 @@ pub async fn check_for_updates() -> Result<()> {
         && let Err(e) = client::restart().await
     {
         // Only a restart puts the new version to work.
-        r = Err(e.context("it's updated, but didn't start again"));
+        r = Err(e.context("it’s updated, but didn’t start again"));
     }
     let (title, text) = said(&r);
     notify::send(&title, &text).await;
@@ -55,7 +55,7 @@ pub async fn check_for_updates() -> Result<()> {
 
 fn said(r: &Result<(Outcome, String)>) -> (String, String) {
     let (title, text) = match r {
-        Err(e) => ("Updating godl didn't work".into(), format!("{e:#}")),
+        Err(e) => ("Updating godl didn’t work".into(), format!("{e:#}")),
         Ok((Outcome::Updated, v)) => (format!("godl {v} is here"), "Your downloads go on from where they were.".into()),
         Ok((Outcome::AlreadyLatest, v)) => ("godl is up to date".into(), format!("{v} is the newest there is.")),
         Ok((Outcome::Managed, _)) => {
@@ -63,7 +63,7 @@ fn said(r: &Result<(Outcome, String)>) -> (String, String) {
         }
         Ok((Outcome::Unsupported, v)) => (
             format!("godl {v} is out"),
-            concat!("This one can't update itself. Get it from ", env!("CARGO_PKG_REPOSITORY"), "/releases").into(),
+            concat!("This one can’t update itself. Get it from ", env!("CARGO_PKG_REPOSITORY"), "/releases").into(),
         ),
     };
     (title, text)

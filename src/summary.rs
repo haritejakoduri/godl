@@ -53,7 +53,7 @@ impl Summary {
         let parts = [(self.active, "on the way"), (self.queued, "waiting")];
         let parts: Vec<_> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
         if !self.daemon_up {
-            "godl isn't running".into()
+            "godl isn’t running".into()
         } else if !parts.is_empty() {
             parts.join(", ")
         } else if self.seeding > 0 {
@@ -113,26 +113,27 @@ pub fn is_here(job: &Job) -> (String, String) {
     (format!("{} is here", job.name()), text)
 }
 
-/// The same of one that godl has given up on: what went wrong, and what to do.
+/// The same of one that godl has given up on: that, and what went wrong.
 pub fn isnt_here(job: &Job) -> (String, String) {
-    (format!("{} didn't get here", job.name()), format!("{}. Open godl to try again.", why(&job.error_msg)))
+    (format!("{} didn’t arrive", job.name()), why(&job.error_msg))
 }
 
-/// An error in as few words as will do.
+/// What went wrong, in as few words as will do.
 fn why(error: &str) -> String {
-    // yt-dlp's advice on this is meant for a command line.
+    // yt-dlp's advice on signing in is meant for a command line.
     if ["cookies", "username", "netrc"].iter().any(|o| error.contains(&format!("Use --{o}"))) {
         return "The site wants you signed in for this".into();
     }
     if error.starts_with("sha256 mismatch") {
-        return "It isn't what the checksum is for".into();
+        return "It isn’t what the checksum is for".into();
     }
-    let mut what = error.lines().next().unwrap_or_default();
-    // It begins with the site, and mostly what the site calls the video.
-    if let Some(e) = what.strip_prefix("yt-dlp: ") {
-        let e = e.split(" (caused by ").next().unwrap_or(e);
-        let e = e.strip_prefix('[').and_then(|e| e.split_once("] ")).map_or(e, |(_, e)| e);
-        what = e.split_once(": ").filter(|(id, _)| !id.contains(' ')).map_or(e, |(_, e)| e);
+    let what = error.lines().next().unwrap_or_default();
+    let mut what = what.split(" (auto-retry ").next().unwrap_or(what);
+    // What yt-dlp says begins with the site and its name for the video.
+    if let Some(said) = what.strip_prefix("yt-dlp: ") {
+        let said = said.split(" (caused by ").next().unwrap_or(said);
+        let said = said.strip_prefix('[').and_then(|s| s.split_once("] ")).map_or(said, |(_, s)| s);
+        what = said.split_once(": ").filter(|(id, _)| !id.contains(' ')).map_or(said, |(_, s)| s);
     }
     let mut rest = what.trim_end_matches('.').chars();
     let what = rest.next().map(|first| first.to_uppercase().chain(rest).collect::<String>());
@@ -184,7 +185,7 @@ mod tests {
             let s = Summary::of(jobs);
             assert_eq!((s.headline().as_str(), s.line().as_str()), (headline, line));
         }
-        assert_eq!(Summary::default().tooltip(), "godl isn't running");
+        assert_eq!(Summary::default().tooltip(), "godl isn’t running");
         assert_eq!(Summary::of(&all[2..]).tooltip(), "godl · 1 waiting");
     }
 
@@ -206,15 +207,15 @@ mod tests {
     #[test]
     fn says_what_isnt_here_and_why() {
         let mut j = Job::new("a".into(), JobType::Url, "https://a/b".into(), "/x/Dawn.mkv".into());
-        j.error_msg = "the server answered 404 Not Found".into();
-        let want = ("Dawn.mkv didn't get here", "The server answered 404 Not Found. Open godl to try again.");
-        assert_eq!(isnt_here(&j), (want.0.into(), want.1.into()));
+        j.error_msg = "the server answered 404 Not Found.".into();
+        assert_eq!(isnt_here(&j), ("Dawn.mkv didn’t arrive".into(), "The server answered 404 Not Found".into()));
         for (error, want) in [
+            ("no route to host (auto-retry 1/3 in 40s)", "No route to host"),
             ("yt-dlp: [youtube] a-B_1: Video unavailable. It's private.", "Video unavailable. It's private"),
             ("yt-dlp: [generic] Can't get the page: HTTP Error 404 (caused by <HTTPError 404>)", "Can't get the page: HTTP Error 404"),
             ("yt-dlp: [youtube] a: Sign in. Use --cookies-from-browser or --cookies", "The site wants you signed in for this"),
             ("yt-dlp: there's no sound in it", "There's no sound in it"),
-            ("sha256 mismatch: got 1, want 2", "It isn't what the checksum is for"),
+            ("sha256 mismatch: got 1, want 2", "It isn’t what the checksum is for"),
             ("", "It failed"),
         ] {
             assert_eq!(why(error), want);

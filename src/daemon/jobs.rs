@@ -104,23 +104,21 @@ impl Daemon {
             }
         });
         let Ok(job) = stored else { return };
+        let here = job.status == JobStatus::Completed;
         #[cfg(target_os = "android")]
-        if job.status == JobStatus::Completed {
+        if here {
             let mut files = vec![];
             disk::wait(|| super::files::roots(&job).iter().for_each(|r| super::files::walk(r, &mut files)));
             crate::android::finished(&job, files, settings.notify_on_complete);
         }
+        // One that's tried again by itself is no news yet.
         #[cfg(not(target_os = "android"))]
-        if settings.notify_on_complete {
-            let said = match job.status {
-                JobStatus::Completed => Some(summary::is_here(&job)),
-                // One that will be tried again by itself is no news yet.
-                JobStatus::Failed if retry.is_none() => Some(summary::isnt_here(&job)),
-                _ => None,
-            };
-            if let Some((title, text)) = said {
-                tokio::spawn(async move { notify::send(&title, &text).await });
+        if settings.notify_on_complete && (here || (job.status == JobStatus::Failed && retry.is_none())) {
+            let (title, mut text) = if here { summary::is_here(&job) } else { summary::isnt_here(&job) };
+            if !here {
+                text += ". Open godl to try again.";
             }
+            tokio::spawn(async move { notify::send(&title, &text).await });
         }
         if let Some(delay) = retry {
             let (d, id, at) = (self.clone(), job.id.clone(), Instant::now() + delay);

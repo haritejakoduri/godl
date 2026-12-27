@@ -123,8 +123,8 @@ pub fn banner(s: &Share, self_signed: bool, ips: &[String]) -> String {
         line(format!("  WebDAV:  {example}dav/"));
     }
     line(match s.allows_write() {
-        true => "  Read-write — uploads and deletes over WebDAV are allowed.".into(),
-        false => "  Read-only — pass --allow-write to enable uploads/deletes.".into(),
+        true => "  Others can add files and delete them, on that page and over WebDAV.".into(),
+        false => "  Read-only — pass --allow-write to let others add files and delete them.".into(),
     });
     line(format!("  {}", s.who_may()));
     if self_signed {

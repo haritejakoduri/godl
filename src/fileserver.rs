@@ -98,6 +98,7 @@ impl Share {
 
     pub fn who_may(&self) -> String {
         match (self.username.as_str(), self.password.as_str()) {
+            (_, "") if is_loopback(&self.host) => "No password — but only this computer can open it.".into(),
             (_, "") => "No password — anyone who can reach this address can download everything above.".into(),
             ("", _) => "Password required, with any username.".into(),
             (u, _) => format!("Username {u:?} and its password required."),

@@ -36,7 +36,8 @@ kbd { display: inline-block; min-width: 26px; padding: 1px 7px 2px; border-radiu
 .toc ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 8px; }
 .toc a { display: flex; align-items: center; min-height: 44px; padding: 4px 8px; border-radius: 16px; font-weight: 600; line-height: 1.2; }
 .up { position: -webkit-sticky; position: sticky; z-index: 20; bottom: var(--foot); display: flex; justify-content: center; margin-top: 20px; pointer-events: none; }
-.up .chip { background: var(--thick); pointer-events: auto; }
+.up .chip { background: var(--thick); pointer-events: auto; transition: opacity 0.2s, visibility 0.2s; }
+.up.off .chip { opacity: 0; visibility: hidden; }
 
 /* What there is to do, each a way to its part. */
 .ways { margin: 18px -8px 0 !important; }
@@ -608,12 +609,15 @@ async function copy(text, b, shown) {
 
 // Beside the text, the contents show which part this is.
 const links = [...document.querySelectorAll('.toc a')], parts = links.map((a) => document.querySelector(a.hash));
+const contents = document.getElementById('contents'), up = document.querySelector('.up');
 let due = 0;
 function where() {
   due = 0;
   let at = parts.findIndex((p) => p.getBoundingClientRect().bottom > 140);
   if (at < 0 || scrollY + innerHeight > document.documentElement.scrollHeight - 4) at = parts.length - 1;
   links.forEach((a, i) => (i === at ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current')));
+  // No way back to them is needed while they're in sight.
+  up.classList.toggle('off', contents.getBoundingClientRect().bottom > 80);
 }
 addEventListener('scroll', () => { due = due || requestAnimationFrame(where); }, { passive: true });
 addEventListener('resize', where);

@@ -5,12 +5,15 @@
 [![Rust version](https://img.shields.io/badge/rust-1.89%2B-orange)](Cargo.toml)
 [![License: MIT](https://img.shields.io/github/license/haritejakoduri/godl)](LICENSE)
 
-A terminal download manager for direct HTTP(S) links, BitTorrent,
+A download manager for direct HTTP(S) links, BitTorrent,
 yt-dlp-supported social/media sites, and WebDAV servers — and it can
 also serve a local folder the same way (`godl serve`), for other
 devices to browse and download from. Downloads run in a background
-daemon, so they keep going after you close the terminal, and a
-full-screen TUI dashboard shows live progress across all of them.
+daemon, so they keep going after you close the terminal. Follow them in
+a full-screen dashboard there, or in a window of its own (`godl web`),
+which is the same on a computer, on a phone and in the Android app.
+
+![godl's Downloads on a computer by day, and on a phone by night](docs/godl.webp)
 
 ## Demo
 

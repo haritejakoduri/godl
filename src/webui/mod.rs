@@ -189,6 +189,11 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
 pub const PUBLIC_PATHS: &[&str] =
     &["/manifest.webmanifest", "/favicon.ico", "/icon-180.png", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png"];
 
+/// One of the page's files and its kind, for another page that looks like it.
+pub fn asset(name: &str) -> Option<(&'static str, &'static [u8])> {
+    STATIC.iter().find(|(n, ..)| *n == name).map(|(_, kind, data)| (*kind, *data))
+}
+
 /// Serves the page's own files, as a router's fallback.
 pub async fn static_files(req: Request) -> Response {
     if !matches!(*req.method(), Method::GET | Method::HEAD) {
@@ -198,9 +203,9 @@ pub async fn static_files(req: Request) -> Response {
         "" => "index.html",
         n => n,
     };
-    match STATIC.iter().find(|(n, ..)| *n == name) {
+    match asset(name) {
         // Checked on every load: an old script against a new godl breaks.
-        Some((_, kind, data)) => ([(header::CONTENT_TYPE, *kind), (header::CACHE_CONTROL, "no-cache")], *data).into_response(),
+        Some((kind, data)) => ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache")], data).into_response(),
         None => text(StatusCode::NOT_FOUND, "not found"),
     }
 }

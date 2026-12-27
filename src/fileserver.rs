@@ -1,6 +1,8 @@
 //! Shares a folder over HTTP(S): WebDAV at /dav/, a page to browse it
 //! at /, and several files at once as a zip.
 
+mod page;
+
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
@@ -20,11 +22,11 @@ use axum::{
     body::Body,
     extract::{Query, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{IntoResponse, Redirect, Response},
 };
 use bytes::Bytes;
 use dav_server::{DavHandler, localfs::LocalFs, memls::MemLs};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use tokio::{
     net::TcpListener,
     sync::{Semaphore, mpsc},
@@ -33,7 +35,6 @@ use url::Url;
 use zip::write::SimpleFileOptions;
 
 use crate::{
-    format,
     httpserve::{self, random_token, same, text},
     paths, webcert,
 };
@@ -264,7 +265,8 @@ impl Site {
             let _turn = self.wrong.acquire().await;
             tokio::time::sleep(WRONG_PASSWORD).await;
         }
-        let mut r = text(StatusCode::UNAUTHORIZED, "unauthorized");
+        let mut r =
+            text(StatusCode::UNAUTHORIZED, "This folder needs its password: reload the page to type it in, or scan the code again.");
         r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"godl\""));
         Some(r)
     }
@@ -277,14 +279,15 @@ async fn route(State(site): State<Arc<Site>>, method: Method, uri: Uri, headers:
     let reading = matches!(*req.method(), Method::GET | Method::HEAD);
     match req.uri().path() {
         "/" if reading => {
-            let dir = Query::<HashMap<String, String>>::try_from_uri(req.uri()).ok().and_then(|mut q| q.remove("dir"));
-            let page = tokio::task::spawn_blocking(move || browse(&site.root, dir.unwrap_or_default().trim_matches('/'))).await;
-            page.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+            let dir = Query::<HashMap<String, String>>::try_from_uri(req.uri()).ok().and_then(|mut q| q.remove("dir")).unwrap_or_default();
+            let page = move || page::show(&site.root, dir.trim_matches('/'), site.write.load(Relaxed));
+            tokio::task::spawn_blocking(page).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
         "/zip" if req.method() == Method::POST => zip(&site.root, req.into_body()).await,
         "/" | "/zip" => text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
         "/dav" => Redirect::permanent("/dav/").into_response(),
         p if p.starts_with("/dav/") => dav(&site, req).await,
+        p if reading && p.starts_with(page::FILES) => page::file(&p[page::FILES.len()..]),
         _ => text(StatusCode::NOT_FOUND, "not found"),
     }
 }
@@ -348,108 +351,59 @@ fn special(name: &str) -> bool {
         || numbered("LPT")
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
-}
-
-const IN_PATH: &AsciiSet = &NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'.').remove(b'_').remove(b'~');
-
-fn encode(path: &str) -> impl std::fmt::Display {
-    utf8_percent_encode(path, IN_PATH)
-}
-
-fn browse(root: &Path, dir: &str) -> Response {
-    let Some(abs) = resolve(root, dir) else {
-        return text(StatusCode::BAD_REQUEST, "path escapes served directory");
-    };
-    let entries = match fs::read_dir(abs) {
-        Ok(e) => e,
-        Err(e) => return text(StatusCode::NOT_FOUND, &e.to_string()),
-    };
-    let entry = |e: fs::DirEntry| {
-        let m = fs::metadata(e.path()).or_else(|_| e.metadata()).ok();
-        let is_dir = m.as_ref().is_some_and(|m| m.is_dir());
-        (!is_dir, e.file_name().to_string_lossy().into_owned(), m.map_or(0, |m| m.len()))
-    };
-    let mut entries: Vec<_> = entries.flatten().map(entry).collect();
-    entries.sort();
-
-    let mut crumbs = String::new();
-    let mut rows = String::new();
-    if !dir.is_empty() {
-        for (i, name) in dir.split('/').enumerate() {
-            let path = dir.split('/').take(i + 1).collect::<Vec<_>>().join("/");
-            crumbs += &format!(" / <a href=\"/?dir={}\">{}</a>", encode(&path), escape(name));
-        }
-        let parent = dir.rsplit_once('/').map_or("", |(p, _)| p);
-        rows += &format!("<tr><td></td><td><a href=\"/?dir={}\">../</a></td><td></td></tr>\n", encode(parent));
-    }
-    for (is_file, name, size) in entries {
-        let path = if dir.is_empty() { name.clone() } else { format!("{dir}/{name}") };
-        let (value, name, link) = (escape(&path), escape(&name), encode(&path));
-        let (link, size) = if is_file {
-            (format!("<a href=\"/dav/{link}\">{name}</a>"), format::bytes(size as i64))
-        } else {
-            (format!("<a href=\"/?dir={link}\">{name}/</a>"), "-".into())
-        };
-        rows += &format!(
-            "<tr><td><input type=\"checkbox\" name=\"f\" value=\"{value}\"></td><td>{link}</td><td class=\"size\">{size}</td></tr>\n"
-        );
-    }
-    let title = format!("godl — /{}", escape(dir));
-    Html(PAGE.replace("{title}", &title).replace("{crumbs}", &crumbs).replacen("{rows}", &rows, 1)).into_response()
-}
-
-const PAGE: &str = r#"<!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{title}</title>
-<style>
-  body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; color: #1a1a1a; }
-  h2 { font-size: 1.1rem; font-weight: 600; }
-  table { border-collapse: collapse; width: 100%; max-width: 760px; }
-  td, th { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid #eee; }
-  th { font-size: 0.8rem; color: #666; text-transform: uppercase; }
-  a { color: #0969da; text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  .size { color: #666; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .crumbs { color: #666; margin-bottom: 1rem; }
-  .actions { margin-top: 1rem; }
-  button { padding: 0.5rem 1rem; font-size: 0.9rem; cursor: pointer; }
-</style></head>
-<body>
-<h2>{title}</h2>
-<p class="crumbs"><a href="/">root</a>{crumbs}</p>
-<form method="post" action="/zip">
-<table>
-<tr><th></th><th>Name</th><th>Size</th></tr>
-{rows}</table>
-<div class="actions">
-<button type="button" onclick="document.querySelectorAll('input[type=checkbox]').forEach(c=>c.checked=true)">Select all</button>
-<button type="submit">Download selected (.zip)</button>
-</div>
-</form>
-</body></html>"#;
-
-/// Streams the chosen files and folders as a zip, staging nothing on disk.
+/// Streams the chosen files and folders as a zip, staging nothing on disk:
+/// each `f` of the form, or everything in its `dir`. One file by itself is
+/// sent as it is.
 async fn zip(root: &Path, body: Body) -> Response {
     let Ok(form) = axum::body::to_bytes(body, MAX_FORM).await else {
         return text(StatusCode::BAD_REQUEST, "bad form");
     };
-    let chosen = url::form_urlencoded::parse(&form).filter(|(k, _)| k == "f");
-    let chosen: Vec<_> = chosen.map(|(_, v)| v.trim_matches('/').to_string()).collect();
-    if chosen.is_empty() {
+    let (mut chosen, mut dir) = (vec![], None);
+    for (k, v) in url::form_urlencoded::parse(&form) {
+        match &*k {
+            "f" => chosen.push(v.trim_matches('/').to_string()),
+            "dir" => dir = Some(v.trim_matches('/').to_string()),
+            _ => {}
+        }
+    }
+    if chosen.is_empty() && dir.is_none() {
         return text(StatusCode::BAD_REQUEST, "no files selected");
     }
+    let last = |path: &str| path.rsplit('/').next().filter(|n| !n.is_empty()).map_or_else(|| page::name(root), String::from);
+    if let [one] = &chosen[..]
+        && let Some(path) = resolve(root, one)
+        && tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file())
+    {
+        let mut r = httpserve::file(&Method::GET, &HeaderMap::new(), &path).await;
+        r.headers_mut().insert(header::CONTENT_DISPOSITION, attachment(&last(one)));
+        return r;
+    }
+    let name = match (&chosen[..], &dir) {
+        ([one], _) => last(one),
+        (_, Some(dir)) => last(dir),
+        _ => "godl-download".into(),
+    };
     let (tx, mut rx) = mpsc::channel(4);
     let root = root.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        if let Err(e) = write_zip(&root, &chosen, Pipe(tx.clone())) {
+        if let Err(e) = write_zip(&root, &chosen, dir.as_deref(), Pipe(tx.clone())) {
             // Cuts the response short, so it doesn't pass for a whole one.
             let _ = tx.blocking_send(Err(io::Error::other(e)));
         }
     });
-    let headers = [(header::CONTENT_TYPE, "application/zip"), (header::CONTENT_DISPOSITION, "attachment; filename=\"godl-download.zip\"")];
-    let body = Body::from_stream(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)));
-    (HeaderMap::from_iter(headers.map(|(k, v)| (k, HeaderValue::from_static(v)))), body).into_response()
+    let headers = [
+        (header::CONTENT_TYPE, HeaderValue::from_static("application/zip")),
+        (header::CONTENT_DISPOSITION, attachment(&format!("{name}.zip"))),
+    ];
+    (headers, Body::from_stream(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)))).into_response()
+}
+
+/// Has a browser save what it's sent, under this name.
+fn attachment(name: &str) -> HeaderValue {
+    let plain = |c: char| if c == ' ' || c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '%') { c } else { '_' };
+    let plain: String = name.chars().map(plain).collect();
+    let v = format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{}", utf8_percent_encode(name, NON_ALPHANUMERIC));
+    HeaderValue::from_str(&v).expect("nothing but plain characters")
 }
 
 struct Pipe(mpsc::Sender<io::Result<Bytes>>);
@@ -464,29 +418,52 @@ impl Write for Pipe {
     }
 }
 
-fn write_zip(root: &Path, chosen: &[String], out: Pipe) -> Result<()> {
+fn write_zip(root: &Path, chosen: &[String], dir: Option<&str>, out: Pipe) -> Result<()> {
     let mut zip = zip::ZipWriter::new_stream(io::BufWriter::with_capacity(128 * 1024, out));
     let mut added = HashSet::new();
-    for path in chosen.iter().filter_map(|rel| resolve(root, rel)) {
-        add_to_zip(&mut zip, root, &path, &mut added)?;
+    let paths = match dir.filter(|_| chosen.is_empty()) {
+        Some(dir) => resolve(root, dir).map_or(Ok(vec![]), |d| inside(&d))?,
+        None => chosen.iter().filter_map(|rel| resolve(root, rel)).collect(),
+    };
+    for path in paths {
+        add_to_zip(&mut zip, root, &path, true, &mut added)?;
     }
     zip.finish()?;
     Ok(())
+}
+
+fn inside(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut paths: Vec<_> = fs::read_dir(dir)?.map(|e| Ok(e?.path())).collect::<io::Result<_>>()?;
+    paths.sort();
+    Ok(paths)
+}
+
+/// Whether this is a link to a folder that all of `root` is in.
+fn leads_up(path: &Path, root: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+        && matches!((path.canonicalize(), root.canonicalize()), (Ok(to), Ok(root)) if root.starts_with(&to))
 }
 
 fn add_to_zip<W: Write>(
     zip: &mut zip::ZipWriter<zip::write::StreamWriter<W>>,
     root: &Path,
     path: &Path,
+    chosen: bool,
     added: &mut HashSet<String>,
 ) -> Result<()> {
-    // A linked folder is left out: it can lead back to itself.
-    if fs::symlink_metadata(path)?.is_dir() {
-        let mut inside: Vec<_> = fs::read_dir(path)?.collect::<io::Result<_>>()?;
-        inside.sort_by_key(|e| e.file_name());
-        return inside.iter().try_for_each(|e| add_to_zip(zip, root, &e.path(), added));
+    let link = fs::symlink_metadata(path)?.is_symlink();
+    let Ok(m) = fs::metadata(path) else { return Ok(()) };
+    if m.is_dir() {
+        // A linked folder can lead back to itself, so further down than
+        // what was chosen it's left out.
+        if link && (!chosen || leads_up(path, root)) {
+            return Ok(());
+        }
+        return inside(path)?.iter().try_for_each(|p| add_to_zip(zip, root, p, false, added));
     }
-    let Some(m) = fs::metadata(path).ok().filter(|m| m.is_file()) else { return Ok(()) };
+    if !m.is_file() {
+        return Ok(());
+    }
     let name = path.strip_prefix(root)?.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     if !added.insert(name.clone()) {
         return Ok(());
@@ -714,13 +691,58 @@ mod tests {
             (r.status().as_u16(), r.text().await.unwrap())
         };
         let (_, page) = get("").await;
-        assert!(page.find("docs/</a>").unwrap() < page.find(&format!("{}</a>", IN_HTML[1])).unwrap(), "folders first, names escaped");
+        assert!(page.find("<b>docs</b>").unwrap() < page.find(&format!("<b>{}</b>", IN_HTML[1])).unwrap(), "folders first, names escaped");
+        assert!(!page.contains("Up one folder"));
         let (_, page) = get("?dir=docs").await;
-        assert!(page.contains(&format!("href=\"/dav/docs/{}\"", IN_URL[1])) && page.contains("../"));
+        assert!(page.contains(&format!("href=\"/dav/docs/{}\"", IN_URL[1])));
+        assert!(page.contains("href=\"/?dir=\" aria-label=\"Up one folder\""));
         let (_, page) = get("?dir=photos/vacation").await;
         assert!(page.contains("img.jpg") && page.contains("<a href=\"/?dir=photos\">photos</a>"));
+        assert!(page.contains("href=\"/?dir=photos\" aria-label=\"Up one folder\""));
         assert_eq!(get("?dir=../../../etc").await.0, 400);
-        assert_eq!(get("?dir=missing").await.0, 404);
+        let (status, page) = get("?dir=missing").await;
+        assert!(status == 404 && page.contains("This folder isn’t here"));
+    }
+
+    /// Its page has nothing inline, as its own policy would block that, and
+    /// what it loads comes from the same share, behind the same password.
+    #[tokio::test]
+    async fn the_page_brings_all_it_needs() {
+        let d = tree();
+        let share = start(Config { password: "secret".into(), ..cfg(d.path()) }).await.unwrap();
+        let get = async |path: &str| {
+            let r = http().get(format!("{}{path}", share.urls()[0])).basic_auth("", Some("secret")).send().await.unwrap();
+            assert_eq!(http().get(r.url().clone()).send().await.unwrap().status(), 401, "{path}");
+            r
+        };
+        let page = get("").await;
+        let policy = page.headers()["content-security-policy"].to_str().unwrap().to_string();
+        assert!(policy.starts_with("default-src 'none'; ") && !policy.contains("unsafe"), "{policy}");
+        let page = page.text().await.unwrap();
+        for bad in ["<script>", "<style", " style=", " onclick=", "href=\"http", "src=\"http"] {
+            assert!(!page.contains(bad), "{bad}");
+        }
+        let mut files: Vec<_> = regex::Regex::new("\"/-/([^\"]+)\"").unwrap().captures_iter(&page).map(|c| c[1].to_string()).collect();
+        assert!(files.len() == 4, "{files:?}");
+        files.extend(["font.woff2", "font-ext.woff2", "font-vi.woff2"].map(String::from));
+        for f in files {
+            let r = get(&format!("-/{f}")).await;
+            assert_eq!((r.status().as_u16(), r.headers()["x-content-type-options"].as_bytes()), (200, &b"nosniff"[..]), "{f}");
+        }
+        for path in ["-/", "-/page.html", "-/../docs/a.txt", "docs/a.txt"] {
+            assert_eq!(get(path).await.status(), 404, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_page_offers_to_change_things_only_where_thats_allowed() {
+        let d = tree();
+        let share = start(cfg(d.path())).await.unwrap();
+        for write in [false, true] {
+            share.allow_write(write);
+            let page = http().get(&share.urls()[0]).send().await.unwrap().text().await.unwrap();
+            assert_eq!((page.contains("id=\"add\""), page.contains("id=\"delete\"")), (write, write));
+        }
     }
 
     #[test]
@@ -762,6 +784,41 @@ mod tests {
         let part = start(cfg(&d.path().join("docs"))).await.unwrap();
         let r = http().post(format!("{}zip", part.urls()[0])).body("f=../photos").send().await.unwrap();
         assert!(zip::ZipArchive::new(io::Cursor::new(r.bytes().await.unwrap())).unwrap().is_empty());
+    }
+
+    /// With nothing chosen, all of a folder, linked ones in it too; and one
+    /// file by itself isn't zipped.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_whole_folder_or_one_file() {
+        let (d, other) = (tree(), tree());
+        #[cfg(unix)]
+        for (to, link) in [(other.path().join("docs"), "photos/linked"), ("..".into(), "photos/loop")] {
+            std::os::unix::fs::symlink(to, d.path().join(link)).unwrap();
+        }
+        let share = start(cfg(d.path())).await.unwrap();
+        let post = async |form: &str| {
+            let r = http().post(format!("{}zip", share.urls()[0])).body(form.to_string()).send().await.unwrap();
+            (r.headers()["content-disposition"].to_str().unwrap().to_string(), r.bytes().await.unwrap())
+        };
+        let (name, body) = post("dir=photos").await;
+        assert_eq!(name, "attachment; filename=\"photos.zip\"; filename*=UTF-8''photos%2Ezip");
+        let z = zip::ZipArchive::new(io::Cursor::new(body)).unwrap();
+        let mut got: Vec<_> = z.file_names().map(String::from).collect();
+        got.sort();
+        let linked = [format!("photos/linked/{}", "a.txt"), format!("photos/linked/{}", IN_URL[0])];
+        let mut want = if cfg!(unix) { linked.to_vec() } else { vec![] };
+        want.push("photos/vacation/img.jpg".into());
+        assert_eq!(got, want);
+        for whole in ["dir=", "dir=/", "dir=&x=y"] {
+            let (name, body) = post(whole).await;
+            assert!(name.contains(&format!("filename*=UTF-8''{}", utf8_percent_encode(&page::name(d.path()), NON_ALPHANUMERIC))), "{name}");
+            assert!(zip::ZipArchive::new(io::Cursor::new(body)).unwrap().len() >= 4);
+        }
+        assert_eq!(
+            post("f=docs/a.txt&dir=docs").await,
+            ("attachment; filename=\"a.txt\"; filename*=UTF-8''a%2Etxt".into(), "hello a".into())
+        );
+        assert_eq!(attachment("a \"b\"\\ 100%\n é.txt").to_str().unwrap().split(';').nth(1).unwrap(), " filename=\"a _b__ 100__ _.txt\"");
     }
 
     #[tokio::test]

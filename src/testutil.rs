@@ -1,4 +1,4 @@
-//! A small scripted HTTP server for tests.
+//! What tests share, above all a small scripted HTTP server.
 
 use std::{sync::Arc, time::Duration};
 
@@ -123,4 +123,31 @@ pub async fn closed(addr: &str) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("{addr} is still open");
+}
+
+/// Android phones that no longer get updates have a web view from 2020
+/// (Chrome 83). It skips what it doesn't know without a word, so a page
+/// that uses these falls apart there, or its script never runs.
+#[track_caller]
+pub fn works_in_old_browsers(css: &str, js: &str) {
+    let newer_css = [
+        r"\binset:",
+        r"(margin|padding|border|inset)-(inline|block)",
+        r":(is|where|has)\(",
+        "aspect-ratio",
+        r"color-mix\(",
+        r"\d[sdl]v[hw]\b",
+        "@(container|layer)",
+    ];
+    let newer_js = [r"(\?\?|\|\||&&)=", r"\.(at|replaceAll|findLast|toSorted|toReversed|hasOwn)\(", "structuredClone", "randomUUID"];
+    let find = |re: &str, text: &str| regex::Regex::new(re).unwrap().find(text).map(|m| m.as_str().to_string());
+    for re in newer_css {
+        assert_eq!(find(re, css), None);
+    }
+    for re in newer_js {
+        assert_eq!(find(re, js), None);
+    }
+    // Only grids had one yet.
+    let gap = regex::Regex::new(r"\{[^{}]*[;{\s]gap:[^{}]*").unwrap();
+    assert!(gap.find_iter(css).all(|m| m.as_str().contains("grid")));
 }

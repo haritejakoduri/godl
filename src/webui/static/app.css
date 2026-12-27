@@ -37,6 +37,7 @@
   --far: #8ccfff;
   --crest: rgba(255, 255, 255, 0.9);
   --deep: 11, 76, 200;
+  --mist: 233, 246, 255;
   --ray: 0.15;
 
   --glass: radial-gradient(120% 90px at 12% 0, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0)), linear-gradient(150deg, rgba(238, 249, 255, 0.8), rgba(222, 242, 255, 0.64));
@@ -82,6 +83,7 @@
     --far: #0e3f88;
     --crest: rgba(169, 219, 255, 0.8);
     --deep: 5, 31, 86;
+    --mist: 10, 30, 64;
     --ray: 0.06;
 
     --glass: radial-gradient(120% 70px at 12% 0, rgba(190, 222, 255, 0.16), rgba(190, 222, 255, 0)), linear-gradient(150deg, rgba(120, 170, 240, 0.17), rgba(90, 140, 220, 0.1));
@@ -133,8 +135,14 @@
 
 :root {
   --side: 16px;
-  --top: calc(14px + env(safe-area-inset-top, 0px));
-  --foot: calc(18px + env(safe-area-inset-bottom, 0px));
+  /* As much of each edge as the clock, the phone's own buttons and a camera
+     lie over. The Android app says it itself: not every web view knows. */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --top: calc(14px + var(--safe-t));
+  --foot: calc(18px + var(--safe-b));
   /* How far down the water's surface is. Each section sets its own. */
   --level: calc(var(--top) + 192px);
   --under: calc(var(--foot) + 92px);
@@ -146,6 +154,7 @@ body {
   position: relative;
   z-index: 0;
   margin: 0;
+  padding: 0 var(--safe-r) 0 var(--safe-l);
   min-height: 100vh;
   color: var(--ink);
   font: 400 16px/1.35 "Google Sans Flex", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -215,6 +224,9 @@ option { color: #05234d; background: #fff; }
 .rays { position: absolute; left: 0; top: 0; width: 100%; height: 560px; opacity: var(--ray); }
 /* The list sinks into deep water under what floats at the foot. */
 .veil { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; height: calc(var(--foot) + 104px); background: linear-gradient(180deg, rgba(var(--deep), 0), rgba(var(--deep), 0.16) 22%, rgba(var(--deep), 0.92) 46%, rgb(var(--deep))); pointer-events: none; }
+/* And what's been scrolled up is lost in haze behind the clock. */
+.haze { position: fixed; z-index: 10; left: 0; right: 0; top: 0; height: calc(var(--safe-t) * 1.4); background: linear-gradient(180deg, rgba(var(--mist), 0.96), rgba(var(--mist), 0.86) 60%, rgba(var(--mist), 0)); opacity: 0; transition: opacity 0.2s; pointer-events: none; }
+.scrolled .haze { opacity: 1; }
 
 /* ---------- glass ---------- */
 
@@ -322,7 +334,7 @@ details > summary .i { transition: transform 0.25s; }
 main { padding: 0 var(--side) var(--under); }
 
 /* The sections, the same everywhere. */
-.nav { position: fixed; z-index: 20; left: var(--side); right: var(--side); bottom: var(--foot); display: flex; }
+.nav { position: fixed; z-index: 20; left: calc(var(--side) + var(--safe-l)); right: calc(var(--side) + var(--safe-r)); bottom: var(--foot); display: flex; }
 .nav::after, .brand, .nav .tip, .add span { display: none; }
 .nav .add { order: 1; margin-left: 10px; }
 .tabs { display: flex; flex: 1; min-width: 0; height: 66px; padding: 5px; border-radius: 33px; }
@@ -426,7 +438,8 @@ main { padding: 0 var(--side) var(--under); }
 
 /* ---------- the first time ---------- */
 
-.start { display: flex; flex-direction: column; min-height: calc(100vh - var(--under)); padding: calc(var(--top) + 40px) 12px 0; }
+/* From edge to edge, or its rings would make the page wider than a phone. */
+.start { display: flex; flex-direction: column; min-height: calc(100vh - var(--under)); margin: 0 calc(var(--side) * -1); padding: calc(var(--top) + 40px) calc(12px + var(--side)) 0; overflow: hidden; }
 .logo { display: flex; align-items: center; font-size: 22px; font-weight: 700; }
 .logo .i { width: 34px; height: 34px; margin-right: 10px; color: var(--go); }
 .start h2 { max-width: 9.2em; margin-top: 26px; font-size: 43px; font-size: min(43px, 11vw); line-height: 1.02; font-weight: 700; letter-spacing: -0.02em; font-variation-settings: "ROND" 100; }
@@ -444,7 +457,7 @@ main { padding: 0 var(--side) var(--under); }
 .d-head h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 20px; line-height: 1.2; font-weight: 700; overflow-wrap: anywhere; }
 .d-head p { font-size: 14px; color: var(--soft); }
 #d-close { display: none; }
-.vessel { position: relative; height: 270px; margin: 0 calc(var(--side) * -1); }
+.vessel { position: relative; height: 270px; margin: 0 calc((var(--side) + var(--safe-r)) * -1) 0 calc((var(--side) + var(--safe-l)) * -1); }
 #d-water, #d-front { position: absolute; left: 0; top: -44px; width: 100%; height: 314px; }
 .d-num { font-weight: 780; font-variation-settings: "ROND" 100; font-variant-numeric: tabular-nums; text-anchor: middle; fill: var(--ink); }
 .d-num.wet { fill: #fff; }
@@ -545,7 +558,7 @@ main { padding: 0 var(--side) var(--under); }
 #browse-msg:empty { display: none; }
 
 /* What's fixed at the foot in place of the sections. */
-.dock { position: fixed; z-index: 21; left: var(--side); right: var(--side); bottom: var(--foot); display: flex; align-items: center; min-height: 66px; padding: 5px 5px 5px 22px; border-radius: 33px; }
+.dock { position: fixed; z-index: 21; left: calc(var(--side) + var(--safe-l)); right: calc(var(--side) + var(--safe-r)); bottom: var(--foot); display: flex; align-items: center; min-height: 66px; padding: 5px 5px 5px 22px; border-radius: 33px; }
 #browse-dock { padding-left: 11px; }
 #browse-to { flex: 1; min-width: 0; min-height: 44px; text-align: left; line-height: 1.2; }
 .dock b { display: block; font-weight: 680; }
@@ -611,9 +624,9 @@ main { padding: 0 var(--side) var(--under); }
 .menu .i { width: 22px; height: 22px; }
 .menu button > .i:first-child { margin-right: 12px; }
 .menu hr { height: 1px; margin: 6px 14px; border: 0; background: var(--hair); }
-.toasts { position: fixed; z-index: 60; left: var(--side); right: var(--side); bottom: calc(var(--foot) + 80px); display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+.toasts { position: fixed; z-index: 60; left: calc(var(--side) + var(--safe-l)); right: calc(var(--side) + var(--safe-r)); bottom: calc(var(--foot) + 80px); display: flex; flex-direction: column; align-items: center; pointer-events: none; }
 /* Here the button to press is at the bottom. */
-body[data-view=new] .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bottom: auto; }
+body[data-view=new] .toasts { top: calc(8px + var(--safe-t)); bottom: auto; }
 .toast { display: flex; align-items: center; max-width: 520px; min-height: 48px; margin-top: 8px; padding: 10px 20px 10px 14px; border-radius: 24px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; pointer-events: auto; animation: arrive 0.35s cubic-bezier(0.3, 1.3, 0.4, 1); }
 .toast .i { margin-right: 10px; color: var(--ok); }
 .toast.err .i { color: var(--bad); }
@@ -649,8 +662,8 @@ body[data-view=new] .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bo
   --go: #a9d4ff;
   --bad: #ffc4bf;
   --ok: #7ce6a4;
-  --l: calc(16px + env(safe-area-inset-left, 0px));
-  --r: calc(16px + env(safe-area-inset-right, 0px));
+  --l: calc(16px + var(--safe-l));
+  --r: calc(16px + var(--safe-r));
   position: fixed;
   z-index: 50;
   left: 0; top: 0; right: 0; bottom: 0;
@@ -666,7 +679,7 @@ body[data-view=new] .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bo
 .p-cover .i { width: 180px; height: 180px; color: #6cb8ff; opacity: 0.5; }
 .music .p-cover { display: flex; }
 .p-head, .p-keys, .p-bar { transition: opacity 0.3s; }
-.p-head { position: absolute; left: var(--l); right: var(--r); top: calc(14px + env(safe-area-inset-top, 0px)); display: flex; align-items: center; }
+.p-head { position: absolute; left: var(--l); right: var(--r); top: calc(14px + var(--safe-t)); display: flex; align-items: center; }
 .p-head > * + * { margin-left: 10px; }
 .p-head .gap { flex: 1 0 0; margin-left: 0; }
 .p-name { flex: 0 1 auto; min-width: 0; padding: 11px 20px; border-radius: 22px; overflow: hidden; font-weight: 660; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
@@ -681,7 +694,7 @@ body[data-view=new] .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bo
 .waiting #p-play::before { content: ""; position: absolute; left: 7px; top: 7px; right: 7px; bottom: 7px; border: 4px solid rgba(255, 255, 255, 0.2); border-top-color: #fff; border-radius: 50%; animation: turn 1s linear infinite; }
 .waiting #p-play .i { opacity: 0; }
 @keyframes turn { to { transform: rotate(1turn); } }
-.p-bar { position: absolute; left: var(--l); right: var(--r); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); display: flex; align-items: center; height: 62px; padding: 0 9px 0 20px; border-radius: 31px; }
+.p-bar { position: absolute; left: var(--l); right: var(--r); bottom: calc(16px + var(--safe-b)); display: flex; align-items: center; height: 62px; padding: 0 9px 0 20px; border-radius: 31px; }
 .p-bar::before { content: ""; position: absolute; z-index: -1; left: -40px; right: -40px; bottom: -40px; height: 190px; background: linear-gradient(180deg, rgba(5, 12, 40, 0), rgba(5, 12, 40, 0.55)); pointer-events: none; }
 .p-bar > span { flex: none; min-width: 46px; font-weight: 640; }
 .p-bar .tube { flex: 1; height: 30px; margin: 0 14px 0 10px; }
@@ -692,12 +705,12 @@ body[data-view=new] .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bo
 .p-bar .tube input::-moz-range-thumb { width: 30px; height: 30px; }
 .hushed { cursor: none; }
 .player.hushed .p-head, .player.hushed .p-keys, .player.hushed .p-bar { opacity: 0; pointer-events: none; }
-.p-cues { position: absolute; left: 6%; right: 6%; bottom: calc(100px + env(safe-area-inset-bottom, 0px)); font-size: 22px; font-size: max(18px, min(4.6vmin, 38px)); font-weight: 600; line-height: 1.35; text-align: center; pointer-events: none; }
+.p-cues { position: absolute; left: 6%; right: 6%; bottom: calc(100px + var(--safe-b)); font-size: 22px; font-size: max(18px, min(4.6vmin, 38px)); font-weight: 600; line-height: 1.35; text-align: center; pointer-events: none; }
 .p-cues, .p-head { z-index: 2; }
 .player.hushed .p-cues { bottom: max(24px, var(--below, 0px)); }
 .p-cues span { white-space: pre-line; }
 .p-cues p > span { padding: 2px 8px; border-radius: 8px; background: rgba(3, 12, 34, 0.74); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-.p-sheet { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; padding: calc(80px + env(safe-area-inset-top, 0px)) var(--r) 24px var(--l); overflow-y: auto; background: linear-gradient(180deg, #17407f 0, #071833 60%); }
+.p-sheet { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; padding: calc(80px + var(--safe-t)) var(--r) 24px var(--l); overflow-y: auto; background: linear-gradient(180deg, #17407f 0, #071833 60%); }
 .p-sheet > div { width: 100%; max-width: 560px; margin: auto; padding: 24px 20px 20px; border-radius: 36px; }
 .p-sheet h2 { font-size: 24px; line-height: 1.2; font-weight: 700; }
 .p-sheet p { margin-top: 10px; color: var(--soft); }
@@ -726,7 +739,7 @@ body[data-view=remote] .top, body[data-view=new] .top, .fresh-start .top, .shari
 /* While adding on a phone, there's only that. */
 @media (max-width: 699px) {
   body[data-view=new] .nav, body[data-view=new] .veil { display: none; }
-  body[data-view=new] main { padding-left: 8px; padding-right: 8px; padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+  body[data-view=new] main { padding-left: 8px; padding-right: 8px; padding-bottom: calc(8px + var(--safe-b)); }
 }
 /* So that the last of a list can come out from under the bar. */
 .has-dock main, .selecting main { padding-bottom: 170px; }
@@ -753,7 +766,7 @@ body[data-view=remote] .top, body[data-view=new] .top, .fresh-start .top, .shari
   .detail { max-width: 720px; margin: 0 auto; }
   .detail .vessel { margin: 0; }
   /* The water goes from edge to edge. */
-  #d-water, #d-front { left: 50%; width: 100vw; margin-left: -50vw; }
+  #d-water, #d-front { left: 50%; width: 100vw; margin-left: calc(-50vw - (var(--safe-l) - var(--safe-r)) / 2); }
   .start { width: 100%; max-width: 608px; margin: 0 auto; padding-left: 24px; padding-right: 24px; }
   #share-running { max-width: 640px; margin: 0 auto; }
   .start h2 { font-size: 56px; }
@@ -866,7 +879,7 @@ body[data-view=remote] .top, body[data-view=new] .top, .fresh-start .top, .shari
 
 /* A phone on its side: less sky, and the sections in one line. */
 @media (max-height: 480px) and (max-width: 1099px) {
-  :root { --foot: calc(10px + env(safe-area-inset-bottom, 0px)); --level: calc(var(--top) + 100px); --under: calc(var(--foot) + 72px); }
+  :root { --foot: calc(10px + var(--safe-b)); --level: calc(var(--top) + 100px); --under: calc(var(--foot) + 72px); }
   .big strong { font-size: 72px; }
   .speed { height: 92px; margin-top: 4px; }
   .cap { margin-top: 8px; font-size: 16px; }
@@ -874,6 +887,7 @@ body[data-view=remote] .top, body[data-view=new] .top, .fresh-start .top, .shari
   .tabs { height: 52px; padding: 4px; }
   .tabs a { flex-direction: row; font-size: 13px; }
   .tabs .i { width: 22px; height: 22px; margin: 0 6px 0 0; }
+  .tabs .new { position: static; margin: 0 -6px 0 6px; }
   .nav .add { width: 52px; height: 52px; }
   .veil { height: 76px; }
   .p-keys .rb { width: 58px; height: 58px; }

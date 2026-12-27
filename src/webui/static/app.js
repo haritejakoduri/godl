@@ -388,6 +388,7 @@ function show() {
   if (!still) window.scrollTo(0, scrolls.get(here.hash) || 0);
 }
 window.addEventListener('hashchange', show);
+window.addEventListener('scroll', () => page.classList.toggle('scrolled', window.scrollY > 6), { passive: true });
 beside.addListener(() => { settle(true); renderHead(); });
 
 // How high the water stands depends on what there is to show. On its own,
@@ -764,7 +765,14 @@ function phoneFile(j) {
   if (!state.info.android || j.status !== 'completed') return '';
   return j.type === 'url' ? j.output : typeOf(jobName(j)) ? j.output + '/' + jobName(j) : '';
 }
+// All of its files, if they're as many as anyone means to send at once. Of
+// more than one that's only known of the download that's opened.
+function phoneFiles(j) {
+  const one = phoneFile(j), all = state.info.android && j.status === 'completed' && D.id === j.id && D.data ? D.data.files : [];
+  return one ? [one] : all.length <= 50 ? all.map((f) => j.output + '/' + f.path) : [];
+}
 const openFile = (path) => (location.href = 'godl-open:' + encodeURIComponent(path));
+const shareFiles = (paths) => (location.href = 'godl-share:' + paths.map(encodeURIComponent).join());
 
 // What a running one is busy with, if it isn't downloading yet.
 function busy(j) {
@@ -1199,14 +1207,33 @@ async function jobAction(ids, action) {
   } catch (err) { sorry(err); return false; }
 }
 
-// The Android app's messages open these.
-const byMessage = (what) => (id) => {
-  const j = state.jobs.get(id);
-  if (j) what(j); else if (!state.loaded) setTimeout(() => byMessage(what)(id), 200);
+// ---------- what the Android app asks for ----------
+//
+// Its messages lead to a download, and other apps hand links to it. The
+// page may be only just starting then, or have been out of sight for long;
+// what covers it makes way.
+
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+const fromApp = (what) => async (...given) => {
+  while (!state.loaded) await pause(100);
+  while (layers.length) await closeLayer();
+  what(...given);
 };
-window.godlShow = byMessage((j) => go(address('downloads', j.id)));
-window.godlWatch = byMessage(play);
-window.godlOpen = byMessage((j) => { seen(j); if (phoneFile(j)) openFile(phoneFile(j)); else go(address('downloads', j.id)); });
+const withJob = (what) => fromApp(async (id) => {
+  // Told of a moment ago, it may not be known here as finished yet.
+  for (let n = 0; n < 30 && !ready(state.jobs.get(id) || {}); n++) await pause(100);
+  const j = state.jobs.get(id);
+  if (j) what(j);
+});
+window.godlShow = fromApp((id) => go(address('downloads', id)));
+window.godlWatch = withJob(play);
+window.godlOpen = withJob((j) => { seen(j); if (phoneFile(j)) openFile(phoneFile(j)); else go(address('downloads', j.id)); });
+window.godlAdd = fromApp(() => go('#new'));
+window.godlShare = fromApp(takeLinks);
+window.godlTorrent = fromApp((name, data) => takeTorrent(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name)));
+window.godlSay = (text) => toast(text, true);
+// Whether what's behind the clock is dark even by day.
+window.godlDark = () => !$('player').hidden;
 
 // ---------- a download, opened ----------
 //
@@ -1291,11 +1318,12 @@ function renderDetail() {
   set(D, 'line', line, (v) => ($('d-line').textContent = v));
   set(D, 'error', j.status === 'failed' ? whyFailed(j) : '', (v) => { $('d-error').textContent = v; $('d-error').hidden = !v; });
 
-  const step = nextStep(j), opens = phoneFile(j), plays = playable(j, D.data && D.data.files);
-  set(D, 'acts', [j.status, step && step.join(), opens, plays, unseen(j) > 0].join('|'), () => {
+  const step = nextStep(j), opens = phoneFile(j), shares = phoneFiles(j).length > 0, plays = playable(j, D.data && D.data.files);
+  set(D, 'acts', [j.status, step && step.join(), opens, shares, plays, unseen(j) > 0].join('|'), () => {
     const acts = [];
     if (plays) acts.push(act(unseen(j) ? 'Go on' : kind === 'note' ? 'Play' : ready(j) ? 'Watch' : 'Watch now', 'play', () => play(now())));
     if (opens) acts.push(act('Open', 'open', () => openFile(phoneFile(now()))));
+    if (shares) acts.push(act('Share', 'share', () => shareFiles(phoneFiles(now()))));
     if (step && j.status !== 'canceled') acts.push(act(step[1], step[2] === 'play' && plays ? 'download' : step[2], () => jobAction([id], step[0])));
     if (j.status === 'canceled' || (j.status === 'completed' && acts.length < 2)) acts.push(act('Download again', 'retry', () => jobAction([id], 'retry')));
     acts.push(act('Remove', 'trash', () => jobAction([id], 'remove')));
@@ -1869,8 +1897,7 @@ function openNew() {
 }
 $('new-close').addEventListener('click', goBack);
 
-// Puts links into the form, leaving what's there. The Android app calls
-// this with what another app shared.
+// Puts links into the form, leaving what's there.
 function takeLinks(text) {
   const box = $('new-links'), have = lines(box.value), found = linksIn(text);
   if (!newLinks().length) kindChosen = false;
@@ -1878,8 +1905,6 @@ function takeLinks(text) {
   go('#new');
   linksChanged();
 }
-window.godlShare = takeLinks;
-window.godlAdd = () => go('#new');
 
 async function takeTorrent(file) {
   go('#new');

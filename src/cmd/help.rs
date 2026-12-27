@@ -162,15 +162,16 @@ pub const SERVE: &str = r#"Serves a local directory over HTTP(S): a full WebDAV 
 /dav/ (so Windows Explorer, macOS Finder, Linux's file manager, rclone,
 or godl's own "godl connection add" + TUI browser can mount or browse
 it — including bulk multi-file download the same way as any other
-WebDAV connection), plus a plain browser page at / for anyone who'd
-rather just click links, with a "download selected as .zip" button for
-grabbing several files or folders at once without mounting anything.
+WebDAV connection), plus a page at / for any browser: to look through
+the folder, play what's in it, and download all of it or only what's
+ticked as one zip, without mounting anything. In a terminal it also
+shows a code that opens this page on another phone, password and all.
 
-Read-only by default — pass --allow-write to also accept uploads/
-deletes over WebDAV. Refuses to start on a non-loopback address
-without either --username/--password or an explicit --insecure-no-auth,
-since anyone who can reach the address can otherwise download
-everything under <dir>.
+Read-only by default — pass --allow-write to let others add files and
+delete them, on that page or over WebDAV. Refuses to start on a
+non-loopback address without a password (any username will do, unless
+you give one) or an explicit --insecure-no-auth, since anyone who can
+reach the address can otherwise download everything under <dir>.
 
   godl serve ~/Public -p 8080 --username alice
   godl serve ~/Public --self-signed --username alice   # https://, untrusted cert

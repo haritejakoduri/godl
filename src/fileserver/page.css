@@ -49,9 +49,11 @@ h1.long { font-size: 28px; letter-spacing: -0.01em; }
 .none p { margin-top: 6px; color: var(--soft); overflow-wrap: anywhere; }
 .none .chip { display: inline-flex; margin-top: 16px; }
 /* Hundreds are drawn more plainly, and those out of sight not at all. */
-.many .rows { box-shadow: none; }
+.many .rows { background: rgba(228, 244, 255, 0.72); box-shadow: none; }
 .many .rows::after { display: none; }
 .many .row { content-visibility: auto; contain-intrinsic-size: 68px; }
+
+@media (prefers-color-scheme: dark) { .many .rows { background: rgba(105, 155, 230, 0.14); } }
 
 /* ---------- at the foot ---------- */
 

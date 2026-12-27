@@ -228,6 +228,12 @@ fn fits_small_screens_and_keeps_help_and_quit() {
         ui.press("x");
         ui.lacks("Pause all");
     }
+    // No key runs into what it does.
+    let mut ui = Ui::many(1);
+    ui.press("a\x1b?");
+    for want in ["enter       Change it", "left right  Go through"] {
+        assert!(ui.screen().contains(want), "{}", ui.screen());
+    }
     // The digits are the first to go, then the waves, then all but a line
     // of each download.
     let looks = |w, h, n| {

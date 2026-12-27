@@ -214,7 +214,7 @@ pub const TRAY: &str = r#"Show a system tray icon for godl's background daemon.
 
 The daemon already does this for itself: it puts an icon up when it
 starts, so you normally never need this command. Turn that off in
-Settings ("Show tray icon") if you would rather it didn't.
+Settings ("Show godl beside the clock") if you would rather it didn't.
 
 Run by hand, this shows an icon that outlives the daemon, and "Open
 godl" in its menu starts it again — useful if you turned the automatic

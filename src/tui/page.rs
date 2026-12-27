@@ -532,8 +532,9 @@ impl Page {
         }
         if !sheet.keys.is_empty() {
             lines.push(Line::default());
+            let widest = sheet.keys.iter().map(|(key, _)| key.width()).max().unwrap_or(0);
             for (key, does) in &sheet.keys {
-                lines.push(vec![Span::styled(format!("{key:7}"), strong), Span::styled(*does, ink)].into());
+                lines.push(vec![Span::styled(format!("{key:w$}", w = widest + 2), strong), Span::styled(*does, ink)].into());
             }
         }
         lines.truncate(self.height.saturating_sub(2));

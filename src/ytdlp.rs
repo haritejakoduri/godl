@@ -25,6 +25,8 @@ fn asset() -> Result<&'static str> {
         ("linux", "x86_64") => "yt-dlp_linux",
         ("macos", _) => "yt-dlp_macos",
         ("windows", _) => "yt-dlp.exe",
+        // For any system with Python, as our app brings one.
+        ("android", _) => "yt-dlp",
         _ => bail!("no prebuilt yt-dlp binary for {}", ghrelease::platform()),
     })
 }
@@ -34,7 +36,17 @@ type Look<'a> = &'a (dyn Fn(&str) -> Option<PathBuf> + Sync);
 /// The path of a yt-dlp to run, installing or updating godl's copy as
 /// needed.
 pub async fn ensure(emit: Emit<'_>) -> Result<PathBuf> {
-    ensure_in(&ghrelease::bin_dir()?, asset(), &paths::look_path, emit).await
+    let found = ensure_in(&ghrelease::bin_dir()?, asset(), &paths::look_path, emit).await?;
+    // Android lets an app run only what came with it. That's a program
+    // which reads what was found: android/ytdlp.rs.
+    if cfg!(target_os = "android") { paths::app_program("ytdlp") } else { Ok(found) }
+}
+
+async fn latest_digest(asset: &str) -> Result<String> {
+    match ghrelease::asset_digest(RELEASE_API, asset).await {
+        Err(e) => ghrelease::listed_digest(&format!("{RELEASE_BASE}SHA2-256SUMS"), asset).await.map_err(|_| e),
+        found => found,
+    }
 }
 
 async fn ensure_in(bin: &Path, asset: Result<&str>, look: Look<'_>, emit: Emit<'_>) -> Result<PathBuf> {
@@ -60,9 +72,7 @@ async fn ensure_in(bin: &Path, asset: Result<&str>, look: Look<'_>, emit: Emit<'
         }
     };
     emit("fetching yt-dlp release checksum...");
-    let want = ghrelease::asset_digest(RELEASE_API, asset)
-        .await
-        .context("looking up yt-dlp's published checksum (refusing to download unverified)")?;
+    let want = latest_digest(asset).await.context("looking up yt-dlp's published checksum (refusing to download unverified)")?;
     let url = format!("{RELEASE_BASE}{asset}");
     emit(&format!("yt-dlp not found; downloading a standalone copy from {url}"));
     ghrelease::download_verified(&url, &local, ".part", &want, "  yt-dlp", emit).await.context("downloading yt-dlp")?;
@@ -74,7 +84,7 @@ async fn ensure_in(bin: &Path, asset: Result<&str>, look: Look<'_>, emit: Emit<'
 /// Replaces the installed copy if its digest isn't the latest release's.
 async fn check_and_update(local: &Path, emit: Emit<'_>) -> Result<bool> {
     let asset = asset()?;
-    let latest = ghrelease::asset_digest(RELEASE_API, asset).await?;
+    let latest = latest_digest(asset).await?;
     let path = local.to_path_buf();
     let current = tokio::task::spawn_blocking(move || ghrelease::hash_file(&path)).await?;
     if current.is_ok_and(|c| c.eq_ignore_ascii_case(&latest)) {

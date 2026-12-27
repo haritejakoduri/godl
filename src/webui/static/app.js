@@ -1095,9 +1095,18 @@ const KINDS = {
   torrent: { hint: 'A magnet link, or a .torrent file or a link to one.', links: 'Links, one per line', output: 'Save to folder', submit: 'Start download' },
   watch: { hint: 'Plays here in the page, without saving it.', links: 'Link', submit: 'Watch' },
 };
-const VIDEO_SITES = /^https?:\/\/([\w-]+\.)*(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|twitch\.tv|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|twitter\.com|x\.com|reddit\.com|soundcloud\.com|bandcamp\.com|mixcloud\.com|bilibili\.com|rumble\.com|odysee\.com|streamable\.com|ted\.com)(\/|$)/i;
+// Sites whose links are to pages with a video, as each site's own Share
+// gives them. For others there's the choice.
+const VIDEO_SITES = ('youtube.com youtu.be vimeo.com dailymotion.com dai.ly twitch.tv kick.com tiktok.com instagram.com facebook.com fb.watch '
+  + 'twitter.com x.com bsky.app reddit.com redd.it pinterest.com pin.it snapchat.com linkedin.com 9gag.com vk.com vkvideo.ru '
+  + 'ok.ru weibo.com douyin.com xiaohongshu.com likee.video soundcloud.com bandcamp.com mixcloud.com jiosaavn.com bilibili.com '
+  + 'b23.tv nicovideo.jp rumble.com odysee.com bitchute.com streamable.com loom.com ted.com').split(' ');
+function isVideo(link) {
+  const [, host, path] = /^https?:\/\/([\w.-]+)([^?#]*)/i.exec(link) || [];
+  return !!host && VIDEO_SITES.some((s) => ('.' + host.toLowerCase()).endsWith('.' + s)) && !/\.(jpe?g|png|gif|webp)$/i.test(path);
+}
 const isTorrent = (s) => /^magnet:|\.torrent([?#]|$)/i.test(s);
-const kindOf = (link) => (isTorrent(link) ? 'torrent' : VIDEO_SITES.test(link) && !state.info.android ? 'social' : 'url');
+const kindOf = (link) => (isTorrent(link) ? 'torrent' : isVideo(link) ? 'social' : 'url');
 
 let kind = 'url';
 let kindChosen = false;   // by hand; until then the links decide
@@ -1150,9 +1159,7 @@ function setKind(k) {
   const t = KINDS[k], links = newLinks();
   document.querySelectorAll('#new-kind button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.kind === k)));
   const mixed = !kindChosen && new Set(links.map(kindOf)).size > 1;
-  const page = state.info.android && k === 'url' && links.some((l) => VIDEO_SITES.test(l));
-  $('new-hint').textContent = mixed ? 'Files, videos and torrents together: each is fetched its own way.'
-    : page ? 'The Android app can’t get videos out of sites like this one yet. It would save the web page itself.' : t.hint;
+  $('new-hint').textContent = mixed ? 'Files, videos and torrents together: each is fetched its own way.' : t.hint;
   $('links-label').textContent = t.links;
   $('output-label').textContent = t.output || '';
   $('f-quality').hidden = !(k === 'social' || k === 'watch');

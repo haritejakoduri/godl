@@ -43,8 +43,12 @@ fn system_dir(look: Look) -> Option<PathBuf> {
 }
 
 /// A directory holding ffmpeg and ffprobe, installing or updating godl's
-/// copy as needed.
+/// copy as needed. In the Android app, which comes with them under names of
+/// their own, it's ffmpeg's path; yt-dlp finds the other one by it.
 pub async fn ensure(emit: Emit<'_>) -> Result<PathBuf> {
+    if cfg!(target_os = "android") {
+        return paths::app_program("ffmpeg");
+    }
     ensure_in(&ghrelease::bin_dir()?, asset(), &paths::look_path, emit).await
 }
 

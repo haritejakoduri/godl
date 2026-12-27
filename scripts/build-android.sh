@@ -49,6 +49,10 @@ for abi in ${ABIS:-arm64-v8a}; do
 	ANDROID_NDK_HOME="$NDK" ANDROID_NDK_ROOT="$NDK" cargo rustc --release --locked --lib --crate-type cdylib --target "$target"
 	mkdir -p "$WORK/apk/lib/$abi"
 	"$BIN/llvm-strip" -o "$WORK/apk/lib/$abi/libgodl.so" "target/$target/release/libgodl.so"
+	echo "Building what video sites need for $abi..."
+	scripts/android-parts.sh "$abi" "$BIN" "$MIN_SDK"
+	cp "$WORK/parts/$abi/lib/"*.so "$WORK/apk/lib/$abi/"
+	cp -r "$WORK/parts/$abi/assets" "$WORK/apk/"
 done
 
 echo "Building the app..."
@@ -64,7 +68,7 @@ find "$SRC/java" gen -name '*.java' >sources
 javac -nowarn -Xlint:-options --release 11 -cp "$PLATFORM" -d classes @sources
 "$TOOLS/d8" --release --min-api $MIN_SDK --lib "$PLATFORM" --output . $(find classes -name '*.class')
 zip -q app.apk classes.dex
-zip -qr app.apk lib
+zip -qr app.apk lib assets
 "$TOOLS/zipalign" -P 16 -f 4 app.apk aligned.apk
 
 if [ -n "${ANDROID_KEYSTORE:-}" ]; then

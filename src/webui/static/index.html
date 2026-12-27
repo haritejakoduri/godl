@@ -178,7 +178,7 @@
 
     <div class="kinds" id="new-kind" role="radiogroup" aria-label="What to get">
       <button type="button" role="radio" data-kind="url"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg>File</button>
-      <button type="button" role="radio" data-kind="social" class="not-app"><svg class="i" aria-hidden="true"><use href="#i-film"/></svg>Video</button>
+      <button type="button" role="radio" data-kind="social"><svg class="i" aria-hidden="true"><use href="#i-film"/></svg>Video</button>
       <button type="button" role="radio" data-kind="torrent"><svg class="i" aria-hidden="true"><use href="#i-torrent"/></svg>Torrent</button>
       <button type="button" role="radio" data-kind="watch" class="not-app"><svg class="i" aria-hidden="true"><use href="#i-watch"/></svg>Just watch</button>
     </div>
@@ -226,7 +226,7 @@
         </div>
         <div class="kind-social">
           <label class="field"><span>yt-dlp format</span><input type="text" id="new-format" spellcheck="false" autocapitalize="off"><small>Used instead of a quality.</small></label>
-          <label class="field short"><span>Use cookies from browser</span><input type="text" id="new-browser" placeholder="firefox, chrome, …" spellcheck="false" autocapitalize="off"></label>
+          <label class="field short not-app"><span>Use cookies from browser</span><input type="text" id="new-browser" placeholder="firefox, chrome, …" spellcheck="false" autocapitalize="off"></label>
         </div>
         <div class="kind-url kind-social">
           <label class="field"><span>Extra headers, one per line</span><textarea id="new-headers" rows="2" spellcheck="false" autocapitalize="off" placeholder="Authorization: Bearer abc"></textarea></label>

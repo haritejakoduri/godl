@@ -64,6 +64,19 @@ pub async fn asset_digest(api: &str, asset: &str) -> Result<String> {
     }
 }
 
+/// The same from a release's own list of checksums at `url`. GitHub's API
+/// answers only 60 questions an hour from one address, and on a mobile
+/// network many phones share one. Files have no such limit.
+pub async fn listed_digest(url: &str, asset: &str) -> Result<String> {
+    let resp = httpx::client(httpx::METADATA_TIMEOUT)?.get(url).send().await.map_err(httpx::plain).context("fetching the checksums")?;
+    if resp.status() != 200 {
+        bail!("fetching the checksums: {}", httpx::refused(resp.status()));
+    }
+    let list = resp.text().await.context("reading the checksums")?;
+    let found = list.lines().filter_map(|l| l.split_once("  ")).find(|(hash, name)| hash.len() == 64 && *name == asset);
+    Ok(found.with_context(|| format!("{asset} isn't among the checksums"))?.0.to_string())
+}
+
 /// The release's git tag, such as "v0.9.7".
 pub async fn tag_name(api: &str) -> Result<String> {
     let r = release(api).await?;
@@ -207,6 +220,16 @@ mod tests {
         assert!(asset_digest(&srv.url("/r"), "c").await.is_err());
         assert_eq!(tag_name(&srv.url("/r")).await.unwrap(), "v1.2");
         assert!(tag_name(&srv.url("/none")).await.unwrap_err().to_string().contains("404 Not Found"));
+    }
+
+    #[tokio::test]
+    async fn digests_come_from_a_list_too() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let list = format!("{a}  tool.exe\n{b}  tool\n");
+        let srv = serve(move |r| if r.path == "/none" { Reply::status(404) } else { Reply::ok(list.clone()) }).await;
+        assert_eq!(listed_digest(&srv.url("/s"), "tool").await.unwrap(), b);
+        assert!(listed_digest(&srv.url("/s"), "too").await.unwrap_err().to_string().contains("isn't among"));
+        assert!(listed_digest(&srv.url("/none"), "tool").await.unwrap_err().to_string().contains("404 Not Found"));
     }
 
     #[test]

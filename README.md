@@ -35,10 +35,9 @@ on ARM machine. They also run on Android under
 
 **Android** has an app, `godl-<v>-android.apk`, for Android 8 and later
 on arm64: godl's own web interface around a godl running on the phone
-itself. Share a link to it from any other app, or open a magnet link;
-downloads go to `Download/godl`, carry on when you leave the app, and
-open in the phone's own apps. Downloads from video sites aren't
-available in it, as there's no yt-dlp for Android.
+itself. Share a link to it from any other app, YouTube or TikTok
+included, or open a magnet link; downloads go to `Download/godl`, carry
+on when you leave the app, and open in the phone's own apps.
 
 You can also use the web interface of a godl running on a computer or
 NAS (see [`godl web`](#godl-web--the-web-interface)), which is the way
@@ -75,7 +74,8 @@ To uninstall: **Settings → Apps → godl → Uninstall**.
 Download `godl-<version>-android.apk` on the phone and open it. Android
 asks once whether the browser or file manager you opened it with may
 install apps. A newer version installs over the old one and keeps your
-downloads and settings.
+downloads and settings. The app isn't on Google Play, which doesn't allow
+apps that download from YouTube.
 
 ### Linux (Debian/Ubuntu)
 
@@ -263,7 +263,8 @@ godl social <link> -p audio        # audio only, best available quality
 YouTube now hides its streams behind a small script the client has to
 run, so yt-dlp needs a JavaScript runtime: godl hands it deno, node or
 bun if one is installed, and otherwise downloads and verifies its own
-copy of deno the first time it's needed.
+copy of deno the first time it's needed. (The Android app comes with
+QuickJS.)
 
 `godl social --list-presets` prints the full list. For full control,
 `-f`/`--format` instead passes a selector straight through to yt-dlp
@@ -315,8 +316,9 @@ Where they don't exist, godl uses one you have installed instead.
 That covers more machines than it sounds: yt-dlp publishes standalone
 builds for Linux, macOS and Windows but not Android, and the ffmpeg
 builds godl manages are **x86-64 Linux and Windows only** — so on a
-Mac, a Raspberry Pi, an ARM server or a phone, ffmpeg has to come from
+Mac, a Raspberry Pi, an ARM server or in Termux, ffmpeg has to come from
 you (`brew install ffmpeg`, `apt install ffmpeg`, `pkg install ffmpeg`).
+The Android app has its own.
 godl says which it used. If neither exists, it says that too, rather
 than reporting it as "not found on `PATH`" without having looked.
 
@@ -897,6 +899,7 @@ src/
                    stats, readers for streaming
   ytdlp ffmpeg     the yt-dlp and ffmpeg binaries godl manages, or
                    finds installed where it has none to manage
+  android          what the Android app (android/) calls
   webdav/          WebDAV client: PROPFIND, recursive walk, download
   fileserver       `godl serve` — the other direction: serve a local
                    directory over HTTP(S) and WebDAV
@@ -968,6 +971,15 @@ a service (`DaemonService`) that keeps the process alive while there are
 downloads. godl itself is a library in it, entered through
 `src/android.rs`. It's built with the SDK's own tools, without Gradle.
 
+For video sites it also needs Python, ffmpeg and a JavaScript engine, as
+Android has none and runs only programs that came with an app.
+`scripts/android-parts.sh` fetches their sources, or for Python a build
+for Android, checks them against the checksums in it, and builds what the
+app uses of them. yt-dlp itself is fetched and updated by godl, as it is
+everywhere; `android/python/launch.py` runs it. Licences are in
+[`android/licences.txt`](android/licences.txt), and complete in the app's
+package.
+
 Android only updates an app from one signed with the same key. Make one
 once, and keep it safe — without it nobody who has the app can update:
 
@@ -987,4 +999,6 @@ See `scripts/` for the individual build/install/uninstall scripts.
 
 [MIT](LICENSE). The web interface is set in Atkinson Hyperlegible Next
 by the Braille Institute, under the SIL Open Font License
-([`font-license.txt`](src/webui/static/font-license.txt)).
+([`font-license.txt`](src/webui/static/font-license.txt)). The Android app
+comes with other programs, under [their own
+licences](android/licences.txt).

@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.media.MediaScannerConnection;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
@@ -63,6 +64,11 @@ public final class DaemonService extends Service {
         while (!stopped) {
             int n = Native.active();
             hold(n > 0);
+            String files = Native.finished();
+            if (!files.isEmpty()) {
+                // The gallery only knows of files it's told about.
+                MediaScannerConnection.scanFile(this, files.split("\n"), null, null);
+            }
             if (n >= 0 && n != shown) {
                 shown = n;
                 getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(n));

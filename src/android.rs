@@ -7,6 +7,7 @@
 
 use std::{
     os::fd::AsRawFd,
+    path::PathBuf,
     sync::{Mutex, OnceLock},
     time::Duration,
 };
@@ -65,6 +66,24 @@ pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_start<'l>(
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_active<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) -> jint {
     env.with_env(|_| -> Result<_, Failure> { Ok(active().unwrap_or(-1)) }).resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Files finished since the app last asked.
+static FINISHED: Mutex<Vec<String>> = Mutex::new(vec![]);
+
+pub fn finished(files: impl IntoIterator<Item = PathBuf>) {
+    FINISHED.lock().unwrap().extend(files.into_iter().map(|p| paths::to_string(&p)));
+}
+
+/// `static native String finished()`: the files finished since the last
+/// call, each on a line of its own.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_finished<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) -> JString<'l> {
+    env.with_env(|env| -> Result<_, Failure> {
+        let files = std::mem::take(&mut *FINISHED.lock().unwrap());
+        Ok(env.new_string(files.join("\n"))?)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 fn start() -> Result<String> {

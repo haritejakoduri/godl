@@ -51,11 +51,11 @@ Several links at once, one job each:
 
   godl social -i links.txt -p 720p
 
-If yt-dlp isn't found on PATH, godl downloads a standalone copy from its
-GitHub releases the first time it's needed (saved under godl's data dir
-for reuse) — no separate install step required, though a system install
-(pip install -U yt-dlp) is used instead if present. Same goes for
-ffmpeg, needed to merge separately-downloaded video+audio streams."#;
+godl downloads yt-dlp from its GitHub releases the first time it's
+needed, and keeps it current (saved under godl's data dir) — no separate
+install step required. Same goes for ffmpeg, needed to merge
+separately-downloaded video+audio streams. Where there's no build of one
+for your machine, godl uses the one you have installed."#;
 
 pub const TORRENT: &str = r#"Download via BitTorrent, from a magnet link, a .torrent file or a link
 to one.

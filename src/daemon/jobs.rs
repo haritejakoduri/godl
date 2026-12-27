@@ -96,6 +96,12 @@ impl Daemon {
             let name = if job.output.is_empty() { job.source.clone() } else { paths::base_name(&job.output) };
             tokio::spawn(async move { notify::send("godl: download complete", &name).await });
         }
+        #[cfg(target_os = "android")]
+        if job.status == JobStatus::Completed {
+            let mut files = vec![];
+            disk::wait(|| super::files::roots(&job).iter().for_each(|r| super::files::walk(r, &mut files)));
+            crate::android::finished(files.into_iter().map(|(path, _)| path));
+        }
         if let Some(delay) = retry {
             let (d, id) = (self.clone(), job.id.clone());
             tokio::spawn(async move {

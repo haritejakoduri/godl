@@ -1,5 +1,6 @@
 //! Finds yt-dlp a JavaScript runtime, which YouTube's streams need. A
 //! deno, node or bun on PATH is used as is; otherwise godl installs deno.
+//! The Android app comes with QuickJS instead.
 
 use std::{
     fs,
@@ -30,6 +31,9 @@ pub async fn args(emit: Emit<'_>) -> Vec<String> {
 }
 
 async fn find(emit: Emit<'_>) -> Result<(&'static str, PathBuf)> {
+    if cfg!(target_os = "android") {
+        return Ok(("quickjs", paths::app_program("qjs")?));
+    }
     if let Some(found) = on_path(&paths::look_path) {
         return Ok(found);
     }

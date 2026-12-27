@@ -21,6 +21,10 @@ final class Native {
             Os.setenv("GODL_DOWNLOADS_DIR", new File(downloads, "godl").getPath(), true);
             Os.setenv("GODL_SOCKET_PATH", new File(app.getCacheDir(), "godl.sock").getPath(), true);
             Os.setenv("GODL_NO_TRAY", "1", true);
+            // yt-dlp and what it needs: scripts/android-parts.sh.
+            Os.setenv("GODL_APK", app.getApplicationInfo().sourceDir, true);
+            Os.setenv("GODL_NATIVE_DIR", app.getApplicationInfo().nativeLibraryDir, true);
+            Os.setenv("LD_LIBRARY_PATH", app.getApplicationInfo().nativeLibraryDir, true);
             System.loadLibrary("godl");
             loaded = true;
         }
@@ -31,4 +35,7 @@ final class Native {
 
     /** How many downloads aren't finished, or -1 if that's unknown. */
     static native int active();
+
+    /** The files finished since the last call, each on a line of its own. */
+    static native String finished();
 }

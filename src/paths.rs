@@ -210,6 +210,13 @@ fn with_look_alikes(name: &str) -> String {
     name.chars().map(look_alike).collect()
 }
 
+/// A program that came with the Android app. They're among its libraries,
+/// as that's all Android unpacks and lets it run.
+pub fn app_program(name: &str) -> Result<PathBuf> {
+    let dir = env_path("GODL_NATIVE_DIR").context("GODL_NATIVE_DIR isn't set")?;
+    Ok(dir.join(format!("lib{name}.so")))
+}
+
 /// Finds an executable on PATH, or accepts a path to one directly.
 pub fn look_path(name: &str) -> Option<PathBuf> {
     look_path_in(name, &env::var_os("PATH")?)

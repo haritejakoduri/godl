@@ -8,12 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use axum::{
-    Router,
-    http::header,
-    response::{Html, IntoResponse},
-    routing::get,
-};
+use axum::{Router, http::header, routing::get};
 use serde::Serialize;
 use tokio::net::TcpListener;
 
@@ -217,7 +212,7 @@ impl Daemon {
             // The job may have been removed meanwhile, which is no matter.
             move |p, at, length| drop(keep.store.modify_job(&p.job, |j| j.options.leave(&p.file, at, length))),
         );
-        let mut app: Router = webapi::routes(self.clone(), events, key.network).merge(player.routes()).route("/guide", get(guide_page));
+        let mut app: Router = webapi::routes(self.clone(), events, key.network).merge(player.routes()).route("/guide", get(guide::page));
 
         let mut open = webui::PUBLIC_PATHS.to_vec();
         open.push(webui::LINK_PREFIX);
@@ -310,11 +305,4 @@ impl Daemon {
     pub(super) fn stop_share(&self) {
         self.web.share.lock().unwrap().take();
     }
-}
-
-async fn guide_page() -> impl IntoResponse {
-    // One file with its style and script inside, which the page's own
-    // policy would block.
-    let policy = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'";
-    ([(header::CONTENT_SECURITY_POLICY, policy)], Html(guide::HTML))
 }

@@ -22,7 +22,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use super::{leads_up, resolve};
 use crate::{format, httpserve::text, webui};
 
-const CSS: &str = include_str!("page.css");
+const CSS: &str = concat!(include_str!("../water.css"), include_str!("page.css"));
 const JS: &str = include_str!("page.js");
 
 /// Where the page's own files are. What's shared is never there: it's all

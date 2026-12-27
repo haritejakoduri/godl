@@ -1,0 +1,223 @@
+/* The water, the glass on it and the letters: what the page of a shared
+   folder and the user guide have in common. They look as godl's own page
+   does (see webui/static/app.css): the page is water, what's on it is
+   glass, and one thing on it is warm. It all works in phones' web views
+   from 2020. */
+
+@font-face {
+  font-family: "Google Sans Flex";
+  src: url(font.woff2) format("woff2");
+  font-weight: 400 800;
+  font-display: block;
+  unicode-range: U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+300-304, U+308-309, U+323, U+329, U+1EA0-1EA1, U+1EA4-1EAD, U+1EB8-1EB9, U+1EBE-1EC7, U+1ECC-1ECD, U+1ED0-1ED9, U+2002, U+2009, U+200B, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2212;
+}
+
+/* ---------- colours, as in app.css ---------- */
+
+:root {
+  color-scheme: light dark;
+  --ink: #05234d;
+  --soft: #1d4271;
+  --sky: radial-gradient(90% 70% at 8% 0, #fff 0, rgba(255, 255, 255, 0) 70%), linear-gradient(180deg, #e3f4ff 0, #b4e0ff 100%);
+  --air: #eff9ff;
+  --w1: #37a6ff;
+  --sea: linear-gradient(180deg, #37a6ff 0, #1f86f7 130px, #1266e3 310px, #0b4cc8 540px);
+  --far: #8ccfff;
+  --crest: rgba(255, 255, 255, 0.9);
+  --deep: 11, 76, 200;
+  --ray: 0.15;
+  --glass: radial-gradient(120% 90px at 12% 0, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0)), linear-gradient(150deg, rgba(238, 249, 255, 0.8), rgba(222, 242, 255, 0.64));
+  --thin: radial-gradient(120% 60px at 12% 0, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0)), linear-gradient(150deg, rgba(240, 250, 255, 0.7), rgba(226, 244, 255, 0.54));
+  --thick: radial-gradient(120% 90px at 12% 0, #fff, rgba(255, 255, 255, 0)), linear-gradient(150deg, rgba(236, 248, 255, 0.94), rgba(216, 238, 255, 0.9));
+  --rim: linear-gradient(150deg, #fff, rgba(255, 255, 255, 0.45) 28%, rgba(255, 255, 255, 0.1) 55%, rgba(255, 255, 255, 0.8));
+  --edge: inset 0 0 0 1px rgba(255, 255, 255, 0.28), inset 5px 7px 12px -7px rgba(255, 255, 255, 0.95), inset -5px -8px 14px -8px rgba(255, 255, 255, 0.85), inset 0 0 20px rgba(120, 205, 255, 0.3);
+  --cast: 0 16px 34px -12px rgba(3, 24, 74, 0.5), 0 2px 6px rgba(3, 24, 74, 0.14);
+  --well: rgba(255, 255, 255, 0.62);
+  --chip-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
+  --hair: rgba(5, 35, 77, 0.12);
+  --over: rgba(255, 255, 255, 0.34);
+  --round: rgba(29, 66, 113, 0.62);
+  --fill: #3fa9ff;
+  --fill2: #8fd2ff;
+  --fill-by: 0.62;
+  --go: #0b4fc4;
+  --ring: #1b7bf2;
+  --ok: #04562a;
+  --bad: #a00d16;
+  --veil: rgba(3, 24, 74, 0.34);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #f2f8ff;
+    --soft: #d9e8fd;
+    --sky: radial-gradient(90% 70% at 8% 0, #17407f 0, rgba(23, 64, 127, 0) 70%), linear-gradient(180deg, #071833 0, #0c2c5e 100%);
+    --air: #0c2247;
+    --w1: #1152be;
+    --sea: linear-gradient(180deg, #1152be 0, #0b3c98 130px, #072b72 330px, #051f56 540px);
+    --far: #0e3f88;
+    --crest: rgba(169, 219, 255, 0.8);
+    --deep: 5, 31, 86;
+    --ray: 0.06;
+    --glass: radial-gradient(120% 70px at 12% 0, rgba(190, 222, 255, 0.16), rgba(190, 222, 255, 0)), linear-gradient(150deg, rgba(120, 170, 240, 0.17), rgba(90, 140, 220, 0.1));
+    --thin: radial-gradient(120% 60px at 12% 0, rgba(190, 222, 255, 0.2), rgba(190, 222, 255, 0)), linear-gradient(150deg, rgba(46, 92, 176, 0.52), rgba(14, 44, 112, 0.52));
+    --thick: radial-gradient(120% 90px at 12% 0, rgba(190, 222, 255, 0.2), rgba(190, 222, 255, 0)), linear-gradient(150deg, rgba(24, 62, 138, 0.94), rgba(9, 34, 88, 0.92));
+    --rim: linear-gradient(150deg, rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0.18) 28%, rgba(255, 255, 255, 0.05) 55%, rgba(255, 255, 255, 0.42));
+    --edge: inset 5px 7px 12px -7px rgba(200, 228, 255, 0.45), inset -5px -8px 14px -8px rgba(150, 200, 255, 0.36), inset 0 0 20px rgba(90, 160, 255, 0.16);
+    --cast: 0 16px 34px -12px rgba(0, 4, 20, 0.75), 0 2px 6px rgba(0, 4, 20, 0.3);
+    --well: rgba(3, 16, 46, 0.34);
+    --chip-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+    --hair: rgba(255, 255, 255, 0.14);
+    --over: rgba(255, 255, 255, 0.07);
+    --round: rgba(196, 220, 255, 0.72);
+    --fill: #1660d6;
+    --fill2: #4a9cf5;
+    --fill-by: 0.82;
+    --go: #b9dcff;
+    --ring: #8ccbff;
+    --ok: #7ce6a4;
+    --bad: #ffc4bf;
+    --veil: rgba(0, 6, 24, 0.55);
+  }
+}
+
+/* ---------- the basics ---------- */
+
+:root {
+  --side: 16px;
+  --top: calc(20px + env(safe-area-inset-top, 0px));
+  --foot: calc(18px + env(safe-area-inset-bottom, 0px));
+}
+*, ::before, ::after { box-sizing: border-box; }
+html { overflow-x: hidden; scroll-padding: 24px 0 150px; background: var(--air); overscroll-behavior-y: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--sky) no-repeat;
+  background-size: 100% 844px;
+  font: 400 16px/1.35 "Google Sans Flex", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+[hidden] { display: none !important; }
+h1, h2, p, ul { margin: 0; padding: 0; }
+ul { list-style: none; }
+a { color: inherit; text-decoration: none; }
+i { font-style: normal; }
+button, input { font: inherit; color: inherit; }
+button { padding: 0; border: 0; background: none; cursor: pointer; touch-action: manipulation; }
+button:disabled { cursor: default; opacity: 0.45; }
+.i { display: block; flex: none; width: 24px; height: 24px; fill: currentColor; }
+
+/* A ring shows where the keyboard is; after a tap it's only in the way.
+   Which it was takes the script to tell. */
+:focus { outline: 3px solid var(--ring); outline-offset: 2px; }
+.x:focus { outline: 0; }
+.x:focus::after { outline: 3px solid var(--ring); outline-offset: -4px; border-radius: 28px; }
+.js:not(.keys) :focus, .js:not(.keys) .x:focus::after { outline: 0; }
+
+/* What only works with the script is only there with it. */
+:root:not(.js) .lone, .js .plain { display: none !important; }
+
+/* ---------- sky, water and what floats ---------- */
+
+.in { width: 100%; max-width: 1112px; margin: 0 auto; padding: 0 var(--side); }
+.top { padding-top: var(--top); }
+.from { display: flex; align-items: center; min-height: 44px; padding-left: 4px; }
+.from .mark-of { width: 26px; height: 26px; margin-right: 8px; color: var(--go); }
+.from p { flex: 1; min-width: 0; font-weight: 650; color: var(--soft); }
+h1 { margin-top: 8px; padding-left: 4px; font-size: 40px; line-height: 1.1; font-weight: 700; letter-spacing: -0.02em; font-variation-settings: "ROND" 100; overflow-wrap: anywhere; }
+.surf { position: relative; height: 72px; margin-top: 4px; overflow: hidden; }
+.surf svg { position: absolute; left: 0; top: 0; width: calc(100% + 780px); min-width: 3900px; height: 72px; }
+.far { fill: var(--far); opacity: 0.85; animation: drift 44s linear infinite paused; }
+.near { fill: var(--w1); stroke: var(--crest); stroke-width: 2.5; stroke-linejoin: round; animation: drift 30s linear infinite paused; }
+.flowing .far, .flowing .near { animation-play-state: running; }
+@keyframes drift { to { transform: translateX(-780px); } }
+.sea { position: relative; flex: 1; margin-top: -1px; padding: 11px 0 calc(var(--foot) + 92px); background: var(--sea); overflow: hidden; }
+.rays { position: absolute; left: 0; top: 0; width: 100%; height: 560px; opacity: var(--ray); }
+.sea .in { position: relative; }
+
+.gl { position: relative; border-radius: 30px; background: var(--glass); box-shadow: var(--edge), var(--cast); }
+.gl::after {
+  content: "";
+  position: absolute;
+  left: 0; top: 0; right: 0; bottom: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: var(--rim);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.rb { position: relative; display: flex; align-items: center; justify-content: center; flex: none; width: 44px; height: 44px; border-radius: 50%; }
+.chip { position: relative; display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 17px; border-radius: 22px; background: var(--well); box-shadow: var(--chip-edge); font-size: 15px; font-weight: 620; line-height: 1.2; cursor: pointer; }
+.chip.gl { background: var(--glass); box-shadow: var(--edge), var(--cast); }
+.chip .i { width: 20px; height: 20px; margin: 0 8px 0 -3px; }
+.cta { display: flex; align-items: center; justify-content: center; min-height: 56px; padding: 0 24px; border-radius: 29px; color: #fff; font-size: 17px; font-weight: 700; line-height: 1.15; background: radial-gradient(70% 34% at 28% 0, rgba(255, 186, 146, 0.62) 0, rgba(255, 176, 130, 0) 100%), #cb3a06; box-shadow: inset 0 1.5px 1.5px rgba(255, 255, 255, 0.6), inset 0 -8px 14px -8px rgba(90, 16, 0, 0.6), 0 14px 26px -10px rgba(3, 24, 74, 0.55); }
+.cta:disabled { opacity: 1; color: rgba(255, 255, 255, 0.86); background: #7f5548; box-shadow: none; }
+.rb, .chip, .cta { transition: transform 0.35s cubic-bezier(0.38, 1.6, 0.3, 1); }
+.rb:active, .chip:active, .cta:not(:disabled):active { transform: scale(1.06); }
+
+/* ---------- a list, and what kind of thing each is ---------- */
+
+.rows { padding: 6px 0; }
+.row { position: relative; display: flex; align-items: center; min-height: 68px; padding: 8px 10px 8px 14px; }
+.row + .row::before { content: ""; position: absolute; left: 74px; right: 18px; top: 0; height: 1px; background: var(--hair); }
+.t { flex: none; width: 46px; height: 46px; border-radius: 16px; background: center / 24px 24px no-repeat; box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.55), inset 0 -6px 10px -4px rgba(0, 0, 0, 0.22), 0 4px 10px -4px rgba(3, 24, 74, 0.45); forced-color-adjust: none; }
+/* Material Symbols, under the Apache License 2.0. */
+.film { background-color: #e5434b; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960' fill='%23fff'%3E%3Cpath d='m142.15-806.22 58 119q8 15.24 22 24.12t31 8.88q32 0 49-27.38t3-56.62l-33-68h89l58 119q8 15.24 22 24.12t31 8.88q32 0 49-27.38t3-56.62l-33-68h89l58 119q8 15.24 22 24.12t31 8.88q32 0 49-27.38t3-56.62l-33-68h107.7q27.7 0 48.03 20.34 20.34 20.33 20.34 48.03v515.7q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-675.7q-27.6 0-47.86-20.03-20.27-20.04-20.27-47.62v-516.18q0-27.7 20.27-48.03 20.26-20.34 47.86-20.34Z'/%3E%3C/svg%3E"); }
+.note { background-color: #c93b8e; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960' fill='%23fff'%3E%3Cpath d='M281.72-158q-44.7-44.7-44.7-109.37t44.7-109.37q44.69-44.69 109.37-44.69 26.8 0 48.23 7.4 21.42 7.4 37.7 20.44v-419.04q0-14.67 9.7-24.49 9.69-9.81 24.37-9.81h178.06q14.68 0 24.37 9.81 9.7 9.82 9.7 24.49v75q0 14.67-9.7 24.37-9.69 9.69-24.37 9.69h-144v436.2q0 64.67-44.69 109.37-44.7 44.7-109.37 44.7-64.68 0-109.37-44.7Z'/%3E%3C/svg%3E"); }
+.picture { background-color: #0c8f7a; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960' fill='%23fff'%3E%3Cpath d='M182.15-114.02q-27.6 0-47.86-20.27-20.27-20.26-20.27-47.86v-595.7q0-27.7 20.27-48.03 20.26-20.34 47.86-20.34h595.7q27.7 0 48.03 20.34 20.34 20.33 20.34 48.03v595.7q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-595.7Zm84.57-160.83h427.56q10.56 0 14.98-9.1 4.41-9.11-1.3-18.25l-116.29-156q-5.55-6.71-13.71-6.83-8.16-.12-13.63 6.83L446-305.59 366.91-414.2q-5.79-6.95-13.95-6.83-8.16.12-13.63 6.83l-85.29 112q-6.71 9.14-2.3 18.25 4.42 9.1 14.98 9.1Z'/%3E%3C/svg%3E"); }
+.doc { background-color: #2a6be8; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960' fill='%23fff'%3E%3Cpath d='M350.43-249.52H609.8q13.52 0 22.36-8.95 8.84-8.96 8.84-22.46t-8.84-22.36q-8.84-8.86-22.36-8.86H350.2q-13.52 0-22.36 8.83T319-280.98q0 13.5 8.96 22.48t22.47 8.98Zm0-170H609.8q13.52 0 22.36-8.95 8.84-8.96 8.84-22.46t-8.84-22.36q-8.84-8.86-22.36-8.86H350.2q-13.52 0-22.36 8.83T319-450.98q0 13.5 8.96 22.48t22.47 8.98ZM222.15-74.02q-27.6 0-47.86-20.27-20.27-20.26-20.27-47.86v-675.7q0-27.7 20.27-48.03 20.26-20.34 47.86-20.34h332.89q13.65 0 26.72 5.72 13.07 5.72 22.26 14.91l181.57 181.57q9.19 9.19 14.91 22.26 5.72 13.07 5.72 26.72v492.89q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-515.7Zm326.7-591.89q0 14.67 9.69 24.37 9.7 9.69 24.37 9.69h154.94l-189-186v151.94Z'/%3E%3C/svg%3E"); }
+.zip { background-color: #9a6b00; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960' fill='%23fff'%3E%3Cpath d='M142.15-154.02q-27.6 0-47.86-20.77-20.27-20.76-20.27-47.36v-515.7q0-26.7 20.27-47.53 20.26-20.84 47.86-20.84h247.87q13.94 0 26.74 5.72 12.81 5.72 22.09 15l42.26 42.15h336.74q26.7 0 47.53 20.77 20.84 20.76 20.84 47.36v453.07q0 26.6-20.84 47.36-20.83 20.77-47.53 20.77h-675.7Zm394.13-68.13h100.37v-90.57h100.13v-90.56H636.65v-90.57h100.13v-90.56H636.65v-90.81H536.28v90.69h100.37v90.68H536.28v90.57h100.37v90.56H536.28v90.57Z'/%3E%3C/svg%3E"); }
+.disc { background-color: #6a57d6; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960' fill='%23fff'%3E%3Cpath d='M480-316q70 0 120-47.5T650-480q0-71-49.5-120.5T480-650q-69 0-116.5 50T316-480q0 69 47.5 116.5T480-316Zm-28.5-135.5Q440-463 440-480t11.5-28.5Q463-520 480-520t28.5 11.5Q520-497 520-480t-11.5 28.5Q497-440 480-440t-28.5-11.5Zm28.53 377.48q-83.46 0-157.54-31.88-74.07-31.88-129.39-87.2-55.32-55.32-87.2-129.36-31.88-74.04-31.88-157.51 0-84.46 31.88-158.54 31.88-74.07 87.16-128.9 55.28-54.84 129.34-86.82 74.06-31.99 157.55-31.99 84.48 0 158.59 31.97 74.1 31.97 128.91 86.77 54.82 54.8 86.79 128.88 31.98 74.08 31.98 158.6 0 83.5-31.99 157.57-31.98 74.07-86.82 129.36-54.83 55.29-128.87 87.17-74.04 31.88-158.51 31.88Z'/%3E%3C/svg%3E"); }
+.app { background-color: #23883f; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960' fill='%23fff'%3E%3Cpath d='M445.93-80.46 148.09-252.02q-16.41-9.62-25.24-25.37-8.83-15.75-8.83-33.81v-337.6q0-18.06 8.83-33.81 8.83-15.75 25.24-25.37l297.84-171.8q16.25-8.96 34.23-8.96 17.99 0 33.91 8.96l297.84 171.8q16.41 9.62 25.36 25.37 8.95 15.75 8.95 33.81v337.6q0 18.06-8.95 33.81-8.95 15.75-25.36 25.37L514.07-80.46q-16.25 9.2-34.23 9.2-17.99 0-33.91-9.2Zm.96-380.78v302.7L480-139.63l33.35-18.91V-461.4l264.5-153.82v-33.58l-37.35-20.92L480-517.83 218.5-669.72l-36.35 20.58v34.92l264.74 152.98Z'/%3E%3C/svg%3E"); }
+.folder { background-color: #2f6fd0; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960' fill='%23fff'%3E%3Cpath d='M142.15-154.02q-27.6 0-47.86-20.77-20.27-20.76-20.27-47.36v-515.7q0-26.7 20.27-47.53 20.26-20.84 47.86-20.84h247.87q13.44 0 26.49 5.72 13.06 5.72 22.25 14.91l42.35 42.24h336.74q26.7 0 47.53 20.77 20.84 20.76 20.84 47.36v453.07q0 26.6-20.84 47.36-20.83 20.77-47.53 20.77h-675.7Z'/%3E%3C/svg%3E"); }
+.file { background-color: #5a6c86; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960' fill='%23fff'%3E%3Cpath d='M222.15-74.02q-27.58 0-47.86-20.27-20.27-20.28-20.27-47.86v-675.7q0-27.58 20.27-47.98 20.28-20.39 47.86-20.39h332.89q13.68 0 26.73 5.72 13.06 5.72 22.25 14.91l181.57 181.57q9.19 9.19 14.91 22.25 5.72 13.05 5.72 26.73v492.89q0 27.58-20.39 47.86-20.4 20.27-47.98 20.27h-515.7Zm326.7-591.89q0 14.67 9.69 24.37 9.7 9.69 24.37 9.69h154.94l-189-186v151.94Z'/%3E%3C/svg%3E"); }
+.x { display: block; flex: 1; min-width: 0; margin: 0 8px 0 12px; }
+.x b, .x strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-weight: 650; line-height: 1.22; overflow-wrap: anywhere; word-break: break-word; }
+.x span { display: block; margin-top: 3px; font-size: 14px; line-height: 1.3; color: var(--soft); }
+
+/* ---------- water that rises ---------- */
+
+.w { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; opacity: var(--fill-by); transform: translateX(-100%); transition: transform 0.6s linear; pointer-events: none; }
+.w .full { position: absolute; left: 0; top: 0; right: 0; bottom: 0; background: var(--fill); }
+.w .back, .w .front {
+  position: absolute;
+  left: calc(100% + 2px);
+  top: 0;
+  width: 14px;
+  height: 288px;
+  background: var(--fill2);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 48'%3E%3Cpath d='M0 0h7c7.3 8 7.3 16 0 24s-7.3 16 0 24H0z'/%3E%3C/svg%3E") 0 0 / 14px 48px repeat-y;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 48'%3E%3Cpath d='M0 0h7c7.3 8 7.3 16 0 24s-7.3 16 0 24H0z'/%3E%3C/svg%3E") 0 0 / 14px 48px repeat-y;
+  animation: up 3.4s linear infinite reverse;
+}
+.w .front { left: calc(100% - 1px); background: var(--fill); animation: up 2.1s linear infinite; }
+@keyframes up { to { transform: translateY(-48px); } }
+
+/* ---------- a tablet, a computer ---------- */
+
+@media (min-width: 700px) {
+  :root { --side: 28px; --top: 32px; }
+  h1 { font-size: 52px; }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .two .row + .row::before { display: none; }
+}
+/* A phone on its side. */
+@media (max-height: 480px) {
+  :root { --top: 8px; --foot: calc(10px + env(safe-area-inset-bottom, 0px)); }
+  h1 { margin-top: 0; font-size: 30px; }
+  .surf { margin-top: -8px; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .rb.gl:hover, .chip:hover, .cta:not(:disabled):hover { transform: scale(1.03); }
+  .row:hover { border-radius: 26px; background: var(--over); }
+}
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
+/* Where the system picks the colours, water and glass aren't shown. */
+@media (forced-colors: active) {
+  .surf, .rays, .gl::after { display: none; }
+  .sea { background: none; }
+  .gl, .chip { border: 1px solid; }
+}

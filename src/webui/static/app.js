@@ -186,6 +186,7 @@ function banner(text) {
 // What became of something just done. Goes by itself.
 function toast(text, bad) {
   const t = el('div', { class: bad ? 'gl toast err' : 'gl toast' }, icon(bad ? 'alert' : 'check'), el('span', { text }));
+  t.at = Date.now();
   t.addEventListener('click', () => t.remove());
   $('toasts').append(t);
   while ($('toasts').children.length > 3) $('toasts').firstChild.remove();
@@ -367,6 +368,9 @@ function show() {
   const { view, at } = here;
   page.dataset.view = view;
   for (const v of Object.keys(VIEWS)) $('view-' + v).hidden = v !== view;
+  // What was said on the last screen would only be in the way on this one,
+  // except for what led here.
+  if (view !== from.view) for (const t of [...$('toasts').children]) if (Date.now() - t.at > 600) t.remove();
   document.querySelectorAll('.nav a[data-view]').forEach((a) => {
     if (a.dataset.view === view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
@@ -484,6 +488,11 @@ document.addEventListener('visibilitychange', () => {
 let shiftHeld = false;
 document.addEventListener('pointerdown', (e) => { shiftHeld = e.shiftKey; }, true);
 document.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') shiftHeld = e.shiftKey; }, true);
+// Firefox lets a click with shift on a label do nothing to its box.
+document.addEventListener('click', (e) => {
+  const label = e.shiftKey && !e.target.closest('input, button, a') && e.target.closest('label');
+  if (label && label.control) { e.preventDefault(); label.control.click(); }
+});
 
 // A ring shows where the keyboard is; after a tap it's only in the way.
 document.addEventListener('keydown', () => page.classList.add('keys'), true);

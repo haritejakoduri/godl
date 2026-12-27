@@ -611,6 +611,8 @@ main { padding: 0 var(--side) var(--under); }
 .menu button > .i:first-child { margin-right: 12px; }
 .menu hr { height: 1px; margin: 6px 14px; border: 0; background: var(--hair); }
 .toasts { position: fixed; z-index: 60; left: var(--side); right: var(--side); bottom: calc(var(--foot) + 80px); display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+/* Here the button to press is at the bottom. */
+body[data-view=new] .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bottom: auto; }
 .toast { display: flex; align-items: center; max-width: 520px; min-height: 48px; margin-top: 8px; padding: 10px 20px 10px 14px; border-radius: 24px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; pointer-events: auto; animation: arrive 0.35s cubic-bezier(0.3, 1.3, 0.4, 1); }
 .toast .i { margin-right: 10px; color: var(--ok); }
 .toast.err .i { color: var(--bad); }

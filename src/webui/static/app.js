@@ -433,6 +433,14 @@ function busy(j) {
 const partOf = (j) => (j.total > 0 ? Math.min(1, j.done / j.total).toFixed(4) : j.status === 'active' ? null : '0');
 const sofar = (j) => (j.total > 0 ? percent(j.done, j.total) + ' of ' + bytes(j.total) : j.done > 0 ? bytes(j.done) + ' so far' : '');
 
+// yt-dlp's advice on signing in is meant for a command line.
+function whyFailed(j) {
+  const [what, advice] = (j.error || '').split(/\.? +Use --(?=cookies|username|netrc)/);
+  if (advice === undefined) return what;
+  return what + '. The site wants you signed in for this' + (state.info.android ? ', which the app can’t do yet.'
+    : ': add it again, and under “More options” name the browser you’re signed in with.');
+}
+
 function jobLine(j) {
   const word = WORDS[j.status];
   switch (j.status) {
@@ -440,7 +448,7 @@ function jobLine(j) {
       return busy(j) || (j.done || j.speed ? joined([sofar(j), j.speed > 0 && rate(j.speed), j.eta >= 0 && span(j.eta) + ' left']) : 'Starting…');
     case 'seeding': return joined([word, 'ratio ' + (j.ratio || 0).toFixed(2), j.upload > 0 && rate(j.upload) + ' up']);
     case 'completed': return joined([word, j.total > 0 && bytes(j.total)]);
-    case 'failed': return j.error ? word + ': ' + j.error : word;
+    case 'failed': return j.error ? word + ': ' + whyFailed(j) : word;
     default: return joined([word, j.done > 0 && sofar(j)]);
   }
 }
@@ -484,7 +492,7 @@ function updateRow(row, j) {
   set(row, 'name', jobName(j), (v) => { row.name.textContent = v; row.name.title = v; row.check.setAttribute('aria-label', 'Select ' + v); });
   set(row, 'icon', jobIcon(j), (v) => setIcon(row.pic, v));
   set(row, 'line', jobLine(j), (v) => (row.line.textContent = v));
-  set(row, 'sub', (j.status === 'failed' && j.error) || busy(j) || jobFrom(j), (v) => { row.sub.textContent = v; row.sub.title = v; });
+  set(row, 'sub', (j.status === 'failed' && whyFailed(j)) || busy(j) || jobFrom(j), (v) => { row.sub.textContent = v; row.sub.title = v; });
   set(row, 'word', j.status === 'active' && known ? percent(j.done, j.total) : WORDS[j.status], (v) => (row.status.textContent = v));
   set(row, 'size', known ? bytes(j.total) : j.done > 0 ? bytes(j.done) : '', (v) => (row.size.textContent = v));
   set(row, 'speed', j.status === 'seeding' ? (j.upload > 0 ? rate(j.upload) + ' up' : '') : j.speed > 0 ? rate(j.speed) : '', (v) => (row.speed.textContent = v));
@@ -858,7 +866,7 @@ function renderDetail() {
   set(row, 'icon', jobIcon(j), (v) => $('d-tile').replaceChildren(icon(v)));
   set(row, 'name', jobName(j), (v) => ($('d-name').textContent = v));
   set(row, 'line', j.status === 'failed' ? WORDS.failed : jobLine(j), (v) => ($('d-line').textContent = v));
-  set(row, 'error', j.status === 'failed' ? j.error || '' : '', (v) => { $('d-error').textContent = v; $('d-error').hidden = !v; });
+  set(row, 'error', j.status === 'failed' ? whyFailed(j) : '', (v) => { $('d-error').textContent = v; $('d-error').hidden = !v; });
   set(row, 'part', partOf(j), (v) => setBar($('d-bar'), v));
 
   const step = nextStep(j), opens = phoneFile(j), plays = !opens && playable(j, D.data && D.data.files);

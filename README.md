@@ -260,6 +260,9 @@ godl social <link> -p worst        # lowest quality (quick preview/test)
 godl social <link> -p audio        # audio only, best available quality
 ```
 
+A cap goes by a picture's shorter side, so an upright video of 720x1280
+is 720p too. A link that has nothing that small gets the smallest it has.
+
 YouTube now hides its streams behind a small script the client has to
 run, so yt-dlp needs a JavaScript runtime: godl hands it deno, node or
 bun if one is installed, and otherwise downloads and verifies its own
@@ -305,12 +308,13 @@ One of the two players has to be installed already; yt-dlp doesn't —
 godl hands the player its own copy. In `godl status`, the `n` wizard's
 "Play" type does the same thing.
 
-[yt-dlp](https://github.com/yt-dlp/yt-dlp) and, if a format needs muxing
-separate video/audio streams, [ffmpeg](https://ffmpeg.org) are
-auto-downloaded and self-managed by godl on first use where prebuilt
-builds exist for your machine — no manual setup required, and no
-dependency on (or interference from) anything already on your `PATH`;
-`godl update` keeps both current from then on.
+[yt-dlp](https://github.com/yt-dlp/yt-dlp) and, for muxing separate
+video/audio streams or taking the sound out of a video,
+[ffmpeg](https://ffmpeg.org) are auto-downloaded and self-managed by
+godl on first use where prebuilt builds exist for your machine — no
+manual setup required, and no dependency on (or interference from)
+anything already on your `PATH`; `godl update` keeps both current from
+then on.
 
 Where they don't exist, godl uses one you have installed instead.
 That covers more machines than it sounds: yt-dlp publishes standalone

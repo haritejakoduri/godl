@@ -83,14 +83,15 @@ struct Sub {
     name: String,
 }
 
-/// Asks yt-dlp what `link` can be played from. `max_height` 0 is no limit.
-pub async fn resolve(ytdlp: &Path, ffprobe: &Path, link: &str, max_height: u32, extra: Vec<String>) -> Result<(Source, Info)> {
+/// Asks yt-dlp what `link` can be played from. `quality` is 720 for 720p,
+/// and 0 for no limit.
+pub async fn resolve(ytdlp: &Path, ffprobe: &Path, link: &str, quality: u32, extra: Vec<String>) -> Result<(Source, Info)> {
     let mut args: Vec<String> = ["-J", "--no-playlist", "--no-warnings"].map(String::from).into();
     args.extend(extra);
     args.push(link.into());
     let out = media::run(ytdlp, args).await?;
     let page: Page = serde_json::from_slice(&out).context("reading yt-dlp's answer")?;
-    let Some(src) = unexplored(&page, max_height) else { return pick(page, max_height) };
+    let Some(src) = unexplored(&page, quality) else { return pick(page, quality) };
     let info = media::probe(ffprobe, &src).await?;
     Ok((src, info))
 }
@@ -105,23 +106,37 @@ impl Format {
         self.protocol == "https" || self.protocol == "http"
     }
 
+    /// What "720p" counts: the shorter side, as an upright video goes by its
+    /// width. 0 if that isn't known.
+    fn lines(&self) -> f64 {
+        if self.width > 0.0 { self.width.min(self.height) } else { self.height }
+    }
+
     fn track(&self, index: usize) -> Track {
         Track { index, language: self.language.clone(), title: self.format_note.clone(), codec: self.acodec.clone(), ..Default::default() }
     }
 }
 
+/// How many lines to look for: up to `quality`, and if there's nothing like
+/// that, up to the next more there are, and so on.
+fn sizes<'a>(pictures: impl Iterator<Item = &'a Format>, quality: u32) -> Vec<f64> {
+    let wanted = if quality == 0 { f64::INFINITY } else { quality.into() };
+    let mut sizes: Vec<f64> = pictures.map(Format::lines).filter(|l| *l > wanted).collect();
+    sizes.push(wanted);
+    sizes.sort_by(f64::total_cmp);
+    sizes
+}
+
 /// What to play where yt-dlp knows no codecs at all, which it doesn't for
 /// a plain file nor on many smaller sites. That takes a look into it.
-fn unexplored(y: &Page, max_height: u32) -> Option<Source> {
+fn unexplored(y: &Page, quality: u32) -> Option<Source> {
     if y.formats.iter().any(|f| has(&f.vcodec) || has(&f.acodec)) {
         return None;
     }
-    let fits = |f: &&Format| {
-        let empty = f.url.is_empty() || (f.vcodec == "none" && f.acodec == "none");
-        !empty && (max_height == 0 || f.height <= max_height as f64)
-    };
-    let rank = |f: &Format| (f.plain_http(), f.height, f.tbr);
-    let f = y.formats.iter().filter(fits).reduce(|a, b| if rank(b) > rank(a) { b } else { a })?;
+    let some = || y.formats.iter().filter(|f| !f.url.is_empty() && (f.vcodec != "none" || f.acodec != "none"));
+    let rank = |f: &Format| (f.plain_http(), f.lines(), f.tbr);
+    let best = |most| some().filter(|f| f.lines() <= most).reduce(|a, b| if rank(b) > rank(a) { b } else { a });
+    let f = sizes(some(), quality).into_iter().find_map(best)?;
     let name = if y.title.is_empty() { "video" } else { &y.title };
     if y.direct && f.plain_http() {
         // By its extension a browser may be found to play it as it is.
@@ -131,13 +146,13 @@ fn unexplored(y: &Page, max_height: u32) -> Option<Source> {
     Some(Source { link: Some(link), ..Source::url(name.into(), f.url.clone()) })
 }
 
-fn pick(y: Page, max_height: u32) -> Result<(Source, Info)> {
+fn pick(y: Page, quality: u32) -> Result<(Source, Info)> {
     let name = if y.title.is_empty() { "video".into() } else { y.title };
     let mut info = Info { name: name.clone(), duration: y.duration, ..Default::default() };
     let mut link = Link::default();
     let mut sound = pick_audio(&y.formats);
 
-    let main = if let Some((video, split)) = pick_video(&y.formats, max_height, !sound.is_empty()) {
+    let main = if let Some((video, split)) = pick_video(&y.formats, quality, !sound.is_empty()) {
         info.video = Some(Video {
             codec: codec_name(&video.vcodec).into(),
             width: video.width as i64,
@@ -171,21 +186,24 @@ fn pick(y: Page, max_height: u32) -> Result<(Source, Info)> {
     Ok((Source { link: Some(link), ..Source::url(name, main.url.clone()) }, info))
 }
 
-/// The tallest picture allowed; at the same height H.264, which every
+/// The largest picture allowed; at the same size H.264, which every
 /// browser decodes, and then the higher bitrate. Also whether its sound
 /// has to come from elsewhere.
-fn pick_video(formats: &[Format], max_height: u32, separate_audio: bool) -> Option<(&Format, bool)> {
-    let best = |want: &dyn Fn(&Format) -> bool| {
-        let fits = |f: &&Format| !f.url.is_empty() && has(&f.vcodec) && (max_height == 0 || f.height <= max_height as f64) && want(f);
-        let rank = |f: &Format| (f.plain_http(), f.height, f.vcodec.starts_with("avc"), f.tbr);
-        // On a tie, the first.
-        formats.iter().filter(fits).reduce(|a, b| if rank(b).partial_cmp(&rank(a)) == Some(Ordering::Greater) { b } else { a })
-    };
+fn pick_video(formats: &[Format], quality: u32, separate_audio: bool) -> Option<(&Format, bool)> {
+    let pictures = || formats.iter().filter(|f| !f.url.is_empty() && has(&f.vcodec));
+    let rank = |f: &Format| (f.plain_http(), f.lines(), f.vcodec.starts_with("avc"), f.tbr);
     let silent = |f: &Format| !has(&f.acodec);
     let split = |v| (v, true);
-    None.or_else(|| best(&|f| separate_audio && silent(f) && f.plain_http()).map(split))
-        .or_else(|| best(&|f| !silent(f)).map(|v| (v, false)))
-        .or_else(|| best(&|f| separate_audio && silent(f)).map(split))
+    sizes(pictures(), quality).into_iter().find_map(|most| {
+        let best = |want: &dyn Fn(&Format) -> bool| {
+            // On a tie, the first.
+            let better = |a, b| if rank(b).partial_cmp(&rank(a)) == Some(Ordering::Greater) { b } else { a };
+            pictures().filter(|f| f.lines() <= most && want(f)).reduce(better)
+        };
+        None.or_else(|| best(&|f| separate_audio && silent(f) && f.plain_http()).map(split))
+            .or_else(|| best(&|f| !silent(f)).map(|v| (v, false)))
+            .or_else(|| best(&|f| separate_audio && silent(f)).map(split))
+    })
 }
 
 /// One stream per language, the video's own first. AAC if there is one,
@@ -275,6 +293,18 @@ mod tests {
         let (src, info) = pick(page(combined), 0).unwrap();
         assert_eq!((url(&src), src.name.as_str(), info.audio.len()), ("high", "video", 1));
         assert!(src.link.unwrap().audio.is_empty());
+    }
+
+    #[test]
+    fn upright_videos_go_by_their_width() {
+        let one = |w: u32, h: u32| {
+            format!(r#"{{"url": "{w}", "vcodec": "avc1", "acodec": "mp4a", "width": {w}, "height": {h}, "protocol": "https"}}"#)
+        };
+        let all = format!(r#"{{"formats": [{}, {}, {}]}}"#, one(576, 1024), one(720, 1280), one(1080, 1920));
+        let got = |quality| url(&pick(page(&all), quality).unwrap().0).to_string();
+        assert_eq!([got(0), got(1080), got(720), got(700)], ["1080", "1080", "720", "576"]);
+        assert_eq!(got(480), "576", "nothing is that small");
+        assert_eq!(url(&unexplored(&page(&all.replace(r#""avc1""#, "null").replace(r#""mp4a""#, "null")), 480).unwrap()), "576");
     }
 
     #[test]

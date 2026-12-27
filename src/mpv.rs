@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 
-use crate::{jsruntime, paths, process, progress::Emit, ytdlp};
+use crate::{jsruntime, paths, process, progress::Emit, social, ytdlp};
 
 /// For the yt-dlp call VLC needs, which only fetches a page's metadata.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -122,7 +122,9 @@ fn mpv_link_args(yt_dlp: &Path, link: &str, format: &str, js: &[String]) -> Vec<
     if let [_, runtime] = js {
         args.push(format!("--ytdl-raw-options-append=js-runtimes={runtime}"));
     }
-    if !format.is_empty() {
+    if let Some(order) = social::order(format) {
+        args.push(format!("--ytdl-raw-options-append=format-sort={order}"));
+    } else if !format.is_empty() {
         args.push(format!("--ytdl-format={format}"));
     }
     args.push(link.into());
@@ -141,10 +143,7 @@ fn vlc_link_args(mut urls: Vec<String>) -> Vec<String> {
 /// The direct stream URLs behind a page link.
 async fn resolve(yt_dlp: &Path, link: &str, format: &str, js: &[String]) -> Result<Vec<String>> {
     let mut cmd = tokio::process::Command::new(yt_dlp);
-    cmd.arg("-g").args(js).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    if !format.is_empty() {
-        cmd.args(["-f", format]);
-    }
+    cmd.arg("-g").args(js).args(social::args(format)).stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = tokio::time::timeout(RESOLVE_TIMEOUT, cmd.arg(link).output()).await.context("yt-dlp took too long")??;
     if !out.status.success() {
         // Warnings come first and the actual error last.
@@ -205,6 +204,7 @@ mod tests {
             mpv_link_args(Path::new("/y"), "L", "b[height<=720]", &js)[2..],
             ["--ytdl-raw-options-append=js-runtimes=node:/usr/bin/node", "--ytdl-format=b[height<=720]", "L"]
         );
+        assert_eq!(mpv_link_args(Path::new("/y"), "L", "-S res:720", &[])[2..], ["--ytdl-raw-options-append=format-sort=res:720", "L"]);
         assert_eq!(vlc_link_args(vec!["v".into()]), ["v"]);
         assert_eq!(vlc_link_args(vec!["v".into(), "a".into()]), ["v", "--input-slave=a"]);
     }

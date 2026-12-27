@@ -78,6 +78,15 @@ impl Rig {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+
+    /// The daemon's answer to a request in its own protocol.
+    fn ask(&self, request: &str) -> String {
+        let mut s = UnixStream::connect(self.path("sock")).unwrap();
+        writeln!(s, "{request}").unwrap();
+        let mut answer = String::new();
+        BufReader::new(s).read_line(&mut answer).unwrap();
+        answer
+    }
 }
 
 impl Drop for Rig {
@@ -191,6 +200,22 @@ fn pause_restart_resume_purge() {
     assert!(rig.ok(&["list"]).starts_with("No jobs yet."));
 }
 
+/// Puts a script in the place of yt-dlp and what goes with it. They count
+/// as only just checked, so godl doesn't fetch any.
+fn stand_in(rig: &Rig, script: &str) {
+    let bin = rig.path(".local/share/godl/bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in ["yt-dlp", "ffmpeg", "deno"] {
+        fs::write(bin.join(name), script).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(bin.join(format!("{name}.checked")), "").unwrap();
+    }
+}
+
+fn names(dir: PathBuf) -> Vec<String> {
+    fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+}
+
 /// Stands in for yt-dlp recording a live stream, which that leaves to a
 /// program of its own.
 const RECORDER: &str = r#"#!/bin/sh
@@ -204,14 +229,7 @@ wait
 #[test]
 fn a_recording_ends_when_paused_and_goes_when_removed() {
     let rig = Rig::new();
-    // godl's own copies, only just checked, so it doesn't fetch any.
-    let bin = rig.path(".local/share/godl/bin");
-    fs::create_dir_all(&bin).unwrap();
-    for name in ["yt-dlp", "ffmpeg", "deno"] {
-        fs::write(bin.join(name), RECORDER).unwrap();
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(bin.join(format!("{name}.checked")), "").unwrap();
-    }
+    stand_in(&rig, RECORDER);
     fs::create_dir(rig.path("videos")).unwrap();
     fs::write(rig.path("videos/Live [x].webm"), "another job's").unwrap();
 
@@ -229,8 +247,41 @@ fn a_recording_ends_when_paused_and_goes_when_removed() {
     assert_eq!(size(), then, "still recording");
 
     rig.ok(&["remove", "--purge", &id]);
-    let left: Vec<_> = fs::read_dir(rig.path("videos")).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(left, ["Live [x].webm"]);
+    assert_eq!(names(rig.path("videos")), ["Live [x].webm"]);
+}
+
+/// Stands in for yt-dlp on a site that has no sound without the picture.
+const ONE_PIECE: &str = r#"#!/bin/sh
+PATH=/usr/bin:/bin
+all=" $* "
+while [ "$1" != -P ]; do shift; done
+echo "[download] Destination: $2/V [x].mp4"
+echo picture and sound >"$2/V [x].mp4"
+case $all in *" -x "*)
+	echo "GODLFILE ExtractAudio $2/V [x].mp4"
+	echo "[ExtractAudio] Destination: $2/V [x].m4a"
+	echo sound >"$2/V [x].m4a"
+	rm "$2/V [x].mp4"
+	echo "GODLFILE MoveFiles $2/V [x].m4a" ;;
+*)
+	echo "GODLFILE MoveFiles $2/V [x].mp4" ;;
+esac
+"#;
+
+#[test]
+fn only_the_sound_of_a_video() {
+    let rig = Rig::new();
+    stand_in(&rig, ONE_PIECE);
+    fs::create_dir(rig.path("videos")).unwrap();
+    for (preset, name) in [("audio", "V [x].m4a"), ("best", "V [x].mp4")] {
+        let id = job_id(&rig.ok(&["social", "https://video.example/v", "-p", preset, "-o", "videos"]));
+        rig.wait("completed");
+        assert_eq!(names(rig.path("videos")), [name]);
+        let known = format!(r#""ResolvedPaths":["{}"]"#, rig.path("videos").join(name).display());
+        assert!(rig.ask(r#"{"cmd":"list"}"#).contains(&known), "{known}\n{}", rig.log());
+        rig.ok(&["remove", "--purge", &id]);
+        assert!(names(rig.path("videos")).is_empty());
+    }
 }
 
 #[test]

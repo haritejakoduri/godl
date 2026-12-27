@@ -23,7 +23,7 @@ use crate::{
     canceled::Canceled,
     disk, downloader, ffmpeg, jsruntime,
     limiter::Limiter,
-    paths, process, reqhdr,
+    paths, process, reqhdr, social,
     store::{Job, JobOptions, JobStatus, JobType},
     torrent::Selection,
     webdav, ytdlp,
@@ -212,10 +212,14 @@ impl Daemon {
                     let _ = self.store.modify_job(&j.id, |j| j.options.title = title.into());
                 }
                 self.report(&j.id, rt, done, total, false);
-            } else if let Some(path) = line.strip_prefix(FILE_PREFIX) {
-                let _ = self.store.append_resolved_path(&j.id, path);
+            } else if let Some(step) = line.strip_prefix(FILE_PREFIX) {
+                // Its last one. Before it there may be a video that goes
+                // once its sound is taken out.
+                if let Some(path) = step.strip_prefix("MoveFiles ") {
+                    let _ = self.store.append_resolved_path(&j.id, path);
+                }
             } else {
-                if let Some(path) = line.strip_prefix(BEGUN_PREFIX) {
+                if let Some(path) = begun(line) {
                     let _ = self.store.begin_file(&j.id, path);
                 } else if let Some(e) = ytdlp_error(line) {
                     *error.lock().unwrap() = e.into();
@@ -259,18 +263,17 @@ impl Daemon {
                 "download:{PROGRESS_PREFIX}%(progress.status)s|%(progress.downloaded_bytes)s|\
                  %(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(info.title).200s"
             ),
-            // The final path, after merging. "--print after_move:" says
-            // the same but silently turns the progress lines off.
+            // Among them the final path, after merging. "--print
+            // after_move:" says it too but silently turns the progress
+            // lines off.
             "--progress-template".into(),
-            format!("postprocess:{FILE_PREFIX}%(info.filepath)s"),
+            format!("postprocess:{FILE_PREFIX}%(progress.postprocessor)s %(info.filepath)s"),
         ];
         if cfg!(target_os = "android") {
             // It doesn't know that names are as limited there.
             args.push("--windows-filenames".into());
         }
-        if !j.format.is_empty() {
-            args.extend(["-f".into(), j.format.clone()]);
-        }
+        args.extend(social::args(&j.format));
         args.extend(ytdlp_auth_args(&j.options));
         // YouTube's streams need a JavaScript runtime.
         args.extend(jsruntime::args(&emit).await);
@@ -281,7 +284,12 @@ impl Daemon {
             args.extend(["--limit-rate".into(), rate.to_string()]);
         }
         match ffmpeg::ensure(&emit).await {
-            Ok(dir) => args.extend(["--ffmpeg-location".into(), paths::to_string(&dir)]),
+            Ok(dir) => {
+                args.extend(["--ffmpeg-location".into(), paths::to_string(&dir)]);
+                if j.format == social::AUDIO {
+                    args.push("-x".into());
+                }
+            }
             Err(e) => emit(&format!("warning: {e:#} — separately downloaded video/audio streams won't be merged")),
         }
         args
@@ -321,8 +329,6 @@ pub fn ytdlp_auth_args(o: &JobOptions) -> Vec<String> {
 /// Mark the lines yt-dlp prints for godl rather than the user.
 const PROGRESS_PREFIX: &str = "GODLPROGRESS ";
 const FILE_PREFIX: &str = "GODLFILE ";
-/// Its own words before each file it starts on.
-const BEGUN_PREFIX: &str = "[download] Destination: ";
 
 /// Reads "GODLPROGRESS status|done|total|estimate|title", where yt-dlp
 /// writes "NA" for what it doesn't know.
@@ -341,9 +347,16 @@ pub(super) fn parse_progress(line: &str) -> Option<(i64, i64, &str)> {
     }
 }
 
+/// The file one of yt-dlp's steps starts on: "[download] Destination: a.mp4".
+pub(super) fn begun(line: &str) -> Option<&str> {
+    line.strip_prefix('[')?.split_once("] ")?.1.strip_prefix("Destination: ")
+}
+
 /// The reason yt-dlp gives for giving up, less how to report it.
 pub(super) fn ytdlp_error(line: &str) -> Option<&str> {
-    line.strip_prefix("ERROR: ")?.split("; please report this issue on").next()
+    let why = line.strip_prefix("ERROR: ")?.split("; please report this issue on").next()?;
+    // Of a silent video whose sound is wanted.
+    Some(if why.ends_with("unable to obtain file audio codec with ffprobe") { "there's no sound in it" } else { why })
 }
 
 async fn each_line(r: impl tokio::io::AsyncRead + Unpin, on_line: &(dyn Fn(&str) + Send + Sync)) {

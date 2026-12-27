@@ -74,7 +74,7 @@ pub struct OpenRequest {
     pub path: String,
     #[serde(deserialize_with = "nullable")]
     link: String,
-    /// The tallest picture wanted; 0 is any.
+    /// 720 for up to 720p; 0 is any.
     #[serde(deserialize_with = "nullable")]
     quality: u32,
     /// A browser on this machine whose sign-in yt-dlp may use.
@@ -89,8 +89,8 @@ pub struct Player {
     resolve: Resolve,
     /// Holds ffmpeg and ffprobe; unset, they're found or fetched.
     tools: Option<PathBuf>,
-    /// There's no ffmpeg for the Android app. Its web view is handed files
-    /// as they are, to play what it can.
+    /// The Android app's ffmpeg only puts downloads together. Its web view
+    /// is handed files as they are, to play what it can.
     bare: bool,
     open: Mutex<Open>,
     slots: Arc<Semaphore>,

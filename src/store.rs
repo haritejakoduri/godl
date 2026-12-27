@@ -425,7 +425,7 @@ impl Store {
         Ok(())
     }
 
-    /// Records another on-disk file for a job, unless it's already there.
+    /// Notes a file a job starts to write, for removing it unfinished.
     pub fn begin_file(&self, id: &str, path: &str) -> Result<()> {
         self.modify_job(id, |j| {
             if !j.options.begun.iter().any(|p| p == path) {
@@ -435,6 +435,7 @@ impl Store {
         Ok(())
     }
 
+    /// Records another on-disk file for a job, unless it's already there.
     pub fn append_resolved_path(&self, id: &str, path: &str) -> Result<()> {
         self.modify_job(id, |j| {
             j.options.begun.retain(|p| p != path);

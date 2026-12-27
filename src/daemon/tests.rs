@@ -555,6 +555,11 @@ fn ytdlp_lines() {
     let error = "ERROR: [generic] watch: No video; please report this issue on  https://a.test, filling out the template";
     assert_eq!(ytdlp_error(error), Some("[generic] watch: No video"));
     assert_eq!(ytdlp_error("WARNING: slow"), None);
+    let silent = "ERROR: Postprocessing: WARNING: unable to obtain file audio codec with ffprobe";
+    assert_eq!(ytdlp_error(silent), Some("there's no sound in it"));
+    assert_eq!(begun("[download] Destination: /d/A [x].mp4"), Some("/d/A [x].mp4"));
+    assert_eq!(begun("[ExtractAudio] Destination: /d/A [x].m4a"), Some("/d/A [x].m4a"));
+    assert_eq!(begun("[generic] a] Destination: b"), None);
     let o = JobOptions {
         headers: vec!["Referer: https://a/".into()],
         cookies_file: "/c.txt".into(),

@@ -116,7 +116,8 @@ jobs:
 
   # Android only updates an app from one signed with the same key, so this
   # needs the key all releases share: the repository secret ANDROID_KEY (see
-  # "The key of the Android app" in the README). Without it this job fails
+  # "The key of the Android app" in the README), or the two secrets that were
+  # asked for before there was one for both. Without it this job fails
   # and the release goes out without the app. Once the secret is there,
   # "Re-run failed jobs" adds the app to that release.
   build-android:
@@ -126,7 +127,7 @@ jobs:
     steps:
       - name: Look for the signing key
         env:
-          ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
+          ANDROID_KEY: ${{ secrets.ANDROID_KEY || secrets.ANDROID_KEYSTORE_BASE64 && format('{0}:{1}', secrets.ANDROID_KEYSTORE_PASSWORD, secrets.ANDROID_KEYSTORE_BASE64) }}
         run: |
           if [ -z "$ANDROID_KEY" ]; then
             echo "::error title=No Android app in this release::Its signing key is missing. Add it as the secret ANDROID_KEY at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/settings/secrets/actions/new and choose “Re-run failed jobs” here."
@@ -146,7 +147,7 @@ jobs:
       # A step of its own, so that nothing the build runs gets to see the key.
       - name: Sign
         env:
-          ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
+          ANDROID_KEY: ${{ secrets.ANDROID_KEY || secrets.ANDROID_KEYSTORE_BASE64 && format('{0}:{1}', secrets.ANDROID_KEYSTORE_PASSWORD, secrets.ANDROID_KEYSTORE_BASE64) }}
         run: ./scripts/sign-android.sh
 
       - uses: actions/upload-artifact@v4

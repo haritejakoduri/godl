@@ -80,7 +80,7 @@ fast direct connection. Set your TorBox API key in Settings ("s" in
 
   godl torrent <magnet> --torbox
 
-With "Use TorBox for new torrents" on, --p2p sends one past TorBox.
+With "Fetch torrents through TorBox" on, --p2p sends one past TorBox.
 
 Watch it while it downloads with "godl stream <job-id>" (or "o" in
 "godl status")."#;

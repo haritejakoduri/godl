@@ -293,7 +293,7 @@ pub struct Torrent {
     /// Download it through TorBox (needs your TorBox API key in Settings)
     #[arg(long)]
     torbox: bool,
-    /// Download it straight from peers, even with "Use TorBox for new torrents" on
+    /// Download it straight from peers, even with "Fetch torrents through TorBox" on
     #[arg(long)]
     p2p: bool,
 }

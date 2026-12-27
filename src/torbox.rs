@@ -170,7 +170,8 @@ impl Client {
         } else {
             let data = tokio::fs::read(source).await.with_context(|| format!("reading {source}"))?;
             let name = Path::new(source).file_name().unwrap_or_default().to_string_lossy().into_owned();
-            form.part("file", multipart::Part::bytes(data).file_name(name))
+            // Without its type, "Torrent file is not valid".
+            form.part("file", multipart::Part::bytes(data).file_name(name).mime_str("application/x-bittorrent")?)
         };
         // seed=3: never on godl's behalf. allow_zip=false: every file
         // stays individually linkable.
@@ -273,6 +274,23 @@ mod tests {
         assert_eq!(gone.downcast_ref::<ApiError>().unwrap().status, 404);
         assert!(c.cached("ABC").await.unwrap());
         assert!(!c.cached("abd").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_torrent_file_is_sent_whole_and_says_what_it_is() {
+        const TORRENT: &[u8] = b"d4:infod6:pieces4:\xff\0\r\nee";
+        let srv = serve(|r| {
+            let head = b"name=\"file\"; filename=\"a b.torrent\"\r\nContent-Type: application/x-bittorrent\r\n\r\n";
+            let file = [head, TORRENT, b"\r\n--"].concat();
+            assert!(r.body.windows(file.len()).any(|w| w == file), "{}", String::from_utf8_lossy(&r.body));
+            Reply::ok(r#"{"success":true,"data":{"torrent_id":7,"hash":"abc"}}"#)
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a b.torrent");
+        std::fs::write(&path, TORRENT).unwrap();
+        let added = Client::at("k", &srv.url("")).add(path.to_str().unwrap()).await.unwrap();
+        assert_eq!((added.torrent_id, added.hash.as_str()), (7, "abc"));
     }
 
     #[tokio::test]

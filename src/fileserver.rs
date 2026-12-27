@@ -360,9 +360,11 @@ async fn zip(root: &Path, body: Body) -> Response {
     };
     let (mut chosen, mut dir) = (vec![], None);
     for (k, v) in url::form_urlencoded::parse(&form) {
+        // Forms end lines like this, even one within a name.
+        let v = v.trim_matches('/').replace("\r\n", "\n");
         match &*k {
-            "f" => chosen.push(v.trim_matches('/').to_string()),
-            "dir" => dir = Some(v.trim_matches('/').to_string()),
+            "f" => chosen.push(v),
+            "dir" => dir = Some(v),
             _ => {}
         }
     }

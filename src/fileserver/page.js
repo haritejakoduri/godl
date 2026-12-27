@@ -189,6 +189,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     adding = null;
     $('coming').hidden = true;
+    $('fill').removeAttribute('style');   // the next one starts empty
     root.classList.remove('flowing');
     if (why !== GONE) await refresh();
     if (n) toast(n === 1 ? '“' + added + '” added' : count(n, 'file') + ' added');

@@ -46,6 +46,7 @@
   --well: rgba(255, 255, 255, 0.62);
   --chip-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
   --hair: rgba(5, 35, 77, 0.12);
+  --over: rgba(255, 255, 255, 0.34);
   --round: rgba(29, 66, 113, 0.62);
   --fill: #3fa9ff;
   --fill2: #8fd2ff;
@@ -77,6 +78,7 @@
     --well: rgba(3, 16, 46, 0.34);
     --chip-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
     --hair: rgba(255, 255, 255, 0.14);
+    --over: rgba(255, 255, 255, 0.07);
     --round: rgba(196, 220, 255, 0.72);
     --fill: #1660d6;
     --fill2: #4a9cf5;
@@ -221,7 +223,8 @@ h1.long { font-size: 28px; letter-spacing: -0.01em; }
 
 /* ---------- at the foot ---------- */
 
-.dock { position: fixed; z-index: 21; left: var(--side); right: var(--side); bottom: var(--foot); display: flex; align-items: center; min-height: 66px; padding: 5px 5px 5px 22px; border-radius: 33px; background: var(--thin); -webkit-backdrop-filter: blur(14px) saturate(1.4); backdrop-filter: blur(14px) saturate(1.4); }
+.dock, .toast, .ask { -webkit-backdrop-filter: blur(14px) saturate(1.4); backdrop-filter: blur(14px) saturate(1.4); }
+.dock { position: fixed; z-index: 21; left: var(--side); right: var(--side); bottom: var(--foot); display: flex; align-items: center; min-height: 66px; padding: 5px 5px 5px 22px; border-radius: 33px; background: var(--thin); }
 .some .dock { padding-left: 9px; }
 .dock > p { flex: 1; min-width: 0; line-height: 1.2; }
 .some .dock > p { margin-left: 4px; }
@@ -290,7 +293,7 @@ h1.long { font-size: 28px; letter-spacing: -0.01em; }
   .way a:hover { text-decoration-color: currentColor; }
   .quiet:hover, .dock .rb:hover, .coming .rb:hover { background: var(--well); }
   .rb.gl:hover, .chip:hover, .cta:not(:disabled):hover { transform: scale(1.03); }
-  .row:hover::after { content: ""; position: absolute; z-index: -1; left: 5px; right: 5px; top: 3px; bottom: 3px; border-radius: 25px; background: var(--hair); opacity: 0.6; }
+  .row:hover { border-radius: 26px; background: var(--over); }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 /* Where the system picks the colours, water and glass aren't shown. */

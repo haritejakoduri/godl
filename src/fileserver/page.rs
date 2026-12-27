@@ -253,7 +253,7 @@ impl Page<'_> {
             Some(all)
         });
         let sum = match total {
-            _ if entries.is_empty() => "Nothing in it yet".into(),
+            _ if entries.is_empty() => "Empty".into(),
             Some(t) if t.files > 0 => t.says(),
             _ => {
                 let here = [(folders, "folder"), (files, "file")];

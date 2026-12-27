@@ -101,6 +101,10 @@ pub struct JobOptions {
     /// What a video is called, which is known well before it has a file.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// Files begun and not finished, which removing the job has to know of
+    /// (social, webdav).
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
+    pub begun: Vec<String>,
 }
 
 impl JobOptions {
@@ -422,8 +426,18 @@ impl Store {
     }
 
     /// Records another on-disk file for a job, unless it's already there.
+    pub fn begin_file(&self, id: &str, path: &str) -> Result<()> {
+        self.modify_job(id, |j| {
+            if !j.options.begun.iter().any(|p| p == path) {
+                j.options.begun.push(path.to_string());
+            }
+        })?;
+        Ok(())
+    }
+
     pub fn append_resolved_path(&self, id: &str, path: &str) -> Result<()> {
         self.modify_job(id, |j| {
+            j.options.begun.retain(|p| p != path);
             if !j.resolved_paths.iter().any(|p| p == path) {
                 j.resolved_paths.push(path.to_string());
             }

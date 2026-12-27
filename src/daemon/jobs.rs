@@ -2,7 +2,12 @@
 //! its final state; everything here waits for that before writing more,
 //! so the two never race.
 
-use std::{fs, path::Path, sync::Arc, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Result, bail};
 
@@ -211,29 +216,60 @@ fn start_over(job: &mut Job) {
     }
     if job.kind == JobType::WebDav {
         job.resolved_paths.clear();
+        job.options.begun.clear();
     }
 }
 
 /// Deletes what a job wrote. Files already gone are fine.
-fn delete_files(job: &Job) {
+pub(super) fn delete_files(job: &Job) {
     match job.kind {
         JobType::Url => {
-            let _ = fs::remove_file(&job.output);
-            let _ = fs::remove_file(downloader::sidecar_path(Path::new(&job.output)));
+            delete(Path::new(&job.output));
+            delete(&downloader::sidecar_path(Path::new(&job.output)));
         }
         // The output directory is shared; only what the torrent added to
         // it may go. Nothing recorded means it never got that far.
         JobType::Torrent => {
             for name in job.resolved_paths.iter().filter(|n| Path::new(n).file_name().is_some_and(|f| f == n.as_str())) {
                 let p = Path::new(&job.output).join(name);
-                let _ = if p.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
-                let _ = fs::remove_file(paths::with_suffix(&p, ".part"));
+                if p.is_dir() {
+                    let _ = fs::remove_dir_all(&p);
+                } else {
+                    delete(&p);
+                }
+                delete(&paths::with_suffix(&p, ".part"));
             }
         }
         JobType::Social | JobType::WebDav => {
-            for p in &job.resolved_paths {
-                let _ = fs::remove_file(p);
+            for p in job.resolved_paths.iter().chain(&job.options.begun).map(Path::new) {
+                delete(p);
+                if job.kind == JobType::Social {
+                    unfinished(p).iter().for_each(|p| delete(p));
+                }
             }
         }
     }
+}
+
+/// Windows doesn't delete what's still open, which it is for a moment after
+/// the program that wrote it was ended.
+fn delete(file: &Path) {
+    const IN_USE: i32 = 32;
+    for _ in 0..20 {
+        match fs::remove_file(file) {
+            Err(e) if cfg!(windows) && e.raw_os_error() == Some(IN_USE) => std::thread::sleep(Duration::from_millis(50)),
+            _ => return,
+        }
+    }
+}
+
+/// What yt-dlp has of "a.mp4" before that's there: "a.mp4.part",
+/// "a.mp4.part-Frag7" and "a.mp4.ytdl", and "a.temp.mp4" while ffmpeg
+/// writes it.
+fn unfinished(file: &Path) -> Vec<PathBuf> {
+    let Some((dir, name)) = file.parent().zip(file.file_name().and_then(|n| n.to_str())) else { return vec![] };
+    let temp = name.rsplit_once('.').map(|(stem, ext)| format!("{stem}.temp.{ext}"));
+    let its = |n: &str| Some(n) == temp.as_deref() || n.strip_prefix(name).is_some_and(|end| end == ".ytdl" || end.starts_with(".part"));
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.filter(|e| e.file_name().to_str().is_some_and(its)).map(|e| e.path()).collect()
 }

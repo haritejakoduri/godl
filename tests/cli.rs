@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    os::unix::net::UnixStream,
+    os::unix::{fs::PermissionsExt, net::UnixStream},
     path::PathBuf,
     process::{Command, Output, Stdio},
     sync::Arc,
@@ -189,6 +189,48 @@ fn pause_restart_resume_purge() {
     assert_eq!(rig.ok(&["remove", "--purge", &id]), format!("Removed {id} and deleted its downloaded file(s)\n"));
     assert!(!rig.path("slow.bin").exists());
     assert!(rig.ok(&["list"]).starts_with("No jobs yet."));
+}
+
+/// Stands in for yt-dlp recording a live stream, which that leaves to a
+/// program of its own.
+const RECORDER: &str = r#"#!/bin/sh
+PATH=/usr/bin:/bin
+while [ "$1" != -P ]; do shift; done
+echo "[download] Destination: $2/Live [x].mp4"
+(for i in $(seq 500); do echo x; sleep 0.02; done) >"$2/Live [x].mp4.part" &
+wait
+"#;
+
+#[test]
+fn a_recording_ends_when_paused_and_goes_when_removed() {
+    let rig = Rig::new();
+    // godl's own copies, only just checked, so it doesn't fetch any.
+    let bin = rig.path(".local/share/godl/bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in ["yt-dlp", "ffmpeg", "deno"] {
+        fs::write(bin.join(name), RECORDER).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(bin.join(format!("{name}.checked")), "").unwrap();
+    }
+    fs::create_dir(rig.path("videos")).unwrap();
+    fs::write(rig.path("videos/Live [x].webm"), "another job's").unwrap();
+
+    let id = job_id(&rig.ok(&["social", "https://video.example/live", "-o", "videos"]));
+    let part = rig.path("videos/Live [x].mp4.part");
+    let size = || part.metadata().map_or(0, |m| m.len());
+    let end = Instant::now() + Duration::from_secs(20);
+    while size() == 0 {
+        assert!(Instant::now() < end, "{}\n{}", rig.ok(&["list"]), rig.log());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    rig.ok(&["pause", &id]);
+    let then = size();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(size(), then, "still recording");
+
+    rig.ok(&["remove", "--purge", &id]);
+    let left: Vec<_> = fs::read_dir(rig.path("videos")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["Live [x].webm"]);
 }
 
 #[test]

@@ -7,7 +7,12 @@ use std::{
 use bytes::Bytes;
 use tempfile::TempDir;
 
-use super::{jobs::retry_delay, parts::under, run::*, *};
+use super::{
+    jobs::{delete_files, retry_delay},
+    parts::under,
+    run::*,
+    *,
+};
 use crate::{
     connections::{Connection, Kind as ConnKind},
     httpserve::random_token,
@@ -350,6 +355,19 @@ async fn webdav_folder_keeps_its_name_and_refetches_whats_missing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn removing_a_webdav_job_takes_its_unfinished_file_too() {
+    let d = dav(vec![("/a.bin", body(3 << 20))]);
+    let srv = serve(move |r| d(&r)).await;
+    let rig = rig().await;
+    connect_nas(&rig, &srv);
+    let id = rig.add(Cmd::AddWebDav, "nas:/a.bin", &rig.out(""), |r| r.limit_rate = 1 << 20).await;
+    rig.until(&id, "under way", |v| v.job.bytes_done > 0).await;
+    assert!(rig.out("a.bin").exists());
+    rig.ask(Request { purge: true, ..Request::job(Cmd::Remove, &id) }).await;
+    assert!(!rig.out("a.bin").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn webdav_single_file_and_unknown_connection() {
     let rig = rig().await;
     let d = dav(vec![("/pics/a.jpg", body(1000))]);
@@ -555,6 +573,24 @@ fn a_ytdlp_job_needs_a_file_on_disk() {
     assert!(saved_size(&[]).is_err());
     assert_eq!(saved_size(&[p("gone.m4a"), p("a.mp4")]).unwrap(), 5);
     assert!(saved_size(&[p("gone.m4a")]).unwrap_err().to_string().contains("gone.m4a"));
+}
+
+#[test]
+fn removing_a_video_takes_its_pieces_too() {
+    let d = tempfile::tempdir().unwrap();
+    let p = |n: &str| paths::to_string(&d.path().join(n));
+    let pieces = ["V [x].f1.mp4.part", "V [x].f1.mp4.part-Frag3.part", "V [x].f1.mp4.ytdl", "V [x].f2.m4a", "V [x].temp.mp4"];
+    let others = ["V [x].webm", "V [y].f1.mp4.part"];
+    pieces.iter().chain(&others).for_each(|n| fs::write(p(n), "").unwrap());
+    let options = JobOptions { begun: vec![p("V [x].f1.mp4"), p("V [x].f2.m4a")], ..Default::default() };
+    delete_files(&Job {
+        resolved_paths: vec![p("V [x].mp4")],
+        options,
+        ..Job::new(String::new(), JobType::Social, String::new(), String::new())
+    });
+    let mut left: Vec<_> = fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, others);
 }
 
 /// Messages as the Go releases wrote them.

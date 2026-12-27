@@ -176,12 +176,14 @@ impl Daemon {
         let fetch = |f: &'_ Arc<Part>| {
             let f = f.clone();
             async move {
+                let local = paths::to_string(&f.local);
+                self.store.begin_file(&j.id, &local)?;
                 let mut progress = |done| self.part_progress(j, rt, parts, &f, done);
                 client
                     .download(&f.remote, &f.local, limits.refs(), &mut progress)
                     .await
                     .with_context(|| format!("downloading {}", f.remote))?;
-                self.store.append_resolved_path(&j.id, &paths::to_string(&f.local))
+                self.store.append_resolved_path(&j.id, &local)
             }
         };
         self.fetch_parts(j, rt, parts, WEBDAV_FILES_AT_ONCE, have, fetch).await
@@ -213,7 +215,9 @@ impl Daemon {
             } else if let Some(path) = line.strip_prefix(FILE_PREFIX) {
                 let _ = self.store.append_resolved_path(&j.id, path);
             } else {
-                if let Some(e) = ytdlp_error(line) {
+                if let Some(path) = line.strip_prefix(BEGUN_PREFIX) {
+                    let _ = self.store.begin_file(&j.id, path);
+                } else if let Some(e) = ytdlp_error(line) {
                     *error.lock().unwrap() = e.into();
                 }
                 emit(line);
@@ -226,9 +230,11 @@ impl Daemon {
             let why = error.into_inner().unwrap();
             bail!("yt-dlp: {}", if why.is_empty() { status.to_string() } else { why });
         }
+        // Separate streams were begun too, and are gone once merged.
+        let saved = self.store.modify_job(&j.id, |j| j.options.begun.clear())?.resolved_paths;
         // Its progress counts one stream at a time, and nothing at all if
         // the file was already there. What's on disk is the truth.
-        let size = saved_size(&self.store.job(&j.id)?.resolved_paths)?;
+        let size = saved_size(&saved)?;
         let mut l = rt.live.lock().unwrap();
         (l.done, l.total) = (size, size);
         Ok(())
@@ -238,6 +244,10 @@ impl Daemon {
         let emit = |line: &str| self.log(&j.id, line);
         let mut args: Vec<String> = vec![
             "--newline".into(),
+            // On Windows it leaves out what the system's code page doesn't
+            // have, and then the files it names aren't there.
+            "--encoding".into(),
+            "utf-8".into(),
             "-P".into(),
             j.output.clone(),
             // yt-dlp's usual name, but no longer than a file's can be: that's
@@ -311,6 +321,8 @@ pub fn ytdlp_auth_args(o: &JobOptions) -> Vec<String> {
 /// Mark the lines yt-dlp prints for godl rather than the user.
 const PROGRESS_PREFIX: &str = "GODLPROGRESS ";
 const FILE_PREFIX: &str = "GODLFILE ";
+/// Its own words before each file it starts on.
+const BEGUN_PREFIX: &str = "[download] Destination: ";
 
 /// Reads "GODLPROGRESS status|done|total|estimate|title", where yt-dlp
 /// writes "NA" for what it doesn't know.

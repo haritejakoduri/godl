@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::{Result, bail};
+use chrono::Local;
 
 use super::{Daemon, Request, queue::Runtime};
 use crate::{
@@ -80,6 +81,7 @@ impl Daemon {
                     job.status = JobStatus::Completed;
                     job.retry_count = 0;
                     job.options.fresh = true;
+                    job.options.ended = Local::now().timestamp();
                     let parts = l.parts.as_ref().map_or(0, |p| p.files.iter().filter(|f| f.selected).count());
                     job.options.files = l.files.max(parts) as i64;
                 }
@@ -203,12 +205,15 @@ impl Daemon {
     }
 
     pub(super) fn resume(self: &Arc<Self>, id: &str) -> Result<Job> {
-        let job = self.job(id)?;
-        if !matches!(job.status, JobStatus::Paused | JobStatus::Failed) {
-            bail!("job {id} is {}, cannot resume", job.status);
+        match self.job(id)?.status {
+            JobStatus::Paused | JobStatus::Failed => {
+                self.store.update_status(id, JobStatus::Queued, "")?;
+                self.start_queued();
+            }
+            // Asked for by itself, one that waits needn't any longer.
+            JobStatus::Queued => self.start_now(id),
+            other => bail!("job {id} is {other}, cannot resume"),
         }
-        self.store.update_status(id, JobStatus::Queued, "")?;
-        self.start_queued();
         self.job(id)
     }
 
@@ -273,7 +278,7 @@ impl Daemon {
 fn start_over(job: &mut Job) {
     job.bytes_done = 0;
     job.resume_offset = 0;
-    job.options.fresh = false;
+    (job.options.fresh, job.options.ended) = (false, 0);
     job.options.watched.clear();
     job.error_msg.clear();
     job.status = JobStatus::Queued;

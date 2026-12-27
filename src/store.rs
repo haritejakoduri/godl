@@ -117,6 +117,9 @@ pub struct JobOptions {
     /// Finished, and not opened since.
     #[serde(skip_serializing_if = "is_false")]
     pub fresh: bool,
+    /// When it finished, in Unix time.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ended: i64,
     /// How many files a torrent or folder came to, once it's here.
     #[serde(skip_serializing_if = "is_zero")]
     pub files: i64,

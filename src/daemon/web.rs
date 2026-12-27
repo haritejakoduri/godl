@@ -134,6 +134,9 @@ struct WebJob {
     /// How many files it came to, once it's here.
     #[serde(skip_serializing_if = "none")]
     files: u64,
+    /// When it was all here, in Unix time.
+    #[serde(skip_serializing_if = "none")]
+    ended: u64,
     /// Here, and not opened yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     fresh: bool,
@@ -263,6 +266,7 @@ impl Daemon {
             created: v.job.created_at.timestamp(),
             retry: v.retry_in,
             files: v.job.options.files.max(0) as u64,
+            ended: v.job.options.ended.max(0) as u64,
             fresh: v.job.options.fresh && v.job.status.finished(),
             watched: v.job.options.watched.pop(),
             via: v.job.options.via,

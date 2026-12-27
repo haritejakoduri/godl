@@ -1001,8 +1001,8 @@ See `scripts/` for the individual build/install/uninstall scripts.
 
 ## License
 
-[MIT](LICENSE). The web interface is set in Atkinson Hyperlegible Next
-by the Braille Institute, under the SIL Open Font License
-([`font-license.txt`](src/webui/static/font-license.txt)). The Android app
+[MIT](LICENSE). The pages are set in Google Sans Flex, under the SIL Open
+Font License, with pictograms from Material Symbols, under the Apache
+License ([both in full](src/webui/static/licenses.txt)). The Android app
 comes with other programs, under [their own
 licences](android/licences.txt).

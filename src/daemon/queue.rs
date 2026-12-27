@@ -92,6 +92,17 @@ impl Daemon {
         }
     }
 
+    /// Starts a queued job before its turn, even if there's no room.
+    pub(super) fn start_now(self: &Arc<Self>, id: &str) {
+        let _one_at_a_time = self.starting.lock().unwrap();
+        if let Ok(j) = self.store.job(id)
+            && j.status == JobStatus::Queued
+            && self.runtime(id).is_none()
+        {
+            self.launch(j);
+        }
+    }
+
     fn full(&self) -> bool {
         let max = self.settings.read().unwrap().max_concurrent;
         max > 0 && self.running.lock().unwrap().len() >= max as usize

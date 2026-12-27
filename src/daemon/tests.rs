@@ -125,6 +125,7 @@ async fn url_job_from_add_to_purge() {
     let id = rig.add(Cmd::AddUrl, &srv.url("/f"), &rig.out("f.bin"), |r| r.concurrency = 4).await;
     let j = rig.completed(&id).await;
     assert_eq!((j.bytes_done, j.bytes_total, j.options.files), (300_000, 300_000, 0));
+    assert!((0..60).contains(&(chrono::Local::now().timestamp() - j.options.ended)), "{}", j.options.ended);
     // New to the user until it's opened.
     assert!(j.options.fresh && !rig.ask(Request::job(Cmd::Seen, &id)).await.job.unwrap().job.options.fresh);
     assert!(fs::read(rig.out("f.bin")).unwrap() == data);
@@ -221,6 +222,25 @@ async fn everything_pauses_and_resumes_at_once() {
         rig.completed(id).await;
     }
     rig.until(&ids[0], "failed again", |v| v.job.status == JobStatus::Failed && v.retry_in > 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_waits_can_be_started_now() {
+    let go = Arc::new(AtomicBool::new(false));
+    let (rig, srv) = (rig().await, stuck_server(go.clone(), body(10)).await);
+    rig.set(|s| s.max_concurrent = 1);
+    let mut ids = vec![];
+    for i in 0..3 {
+        ids.push(rig.add(Cmd::AddUrl, &srv.url("/f"), &rig.out(&i.to_string()), |_| {}).await);
+    }
+    let statuses = || ids.iter().map(|id| rig.store.job(id).unwrap().status).collect::<Vec<_>>();
+    assert_eq!(statuses(), [JobStatus::Active, JobStatus::Queued, JobStatus::Queued]);
+    assert_eq!(rig.ask(Request::job(Cmd::Resume, &ids[2])).await.job.unwrap().job.status, JobStatus::Active);
+    assert_eq!(statuses(), [JobStatus::Active, JobStatus::Queued, JobStatus::Active]);
+    go.store(true, Ordering::SeqCst);
+    for id in &ids {
+        rig.completed(id).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

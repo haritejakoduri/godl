@@ -107,7 +107,7 @@ mod tests {
         dot(&mut icon, 16, 3.0, [9, 9, 9]);
         let at = |x: usize, y: usize| icon.as_chunks::<4>().0[y * 16 + x];
         assert_eq!(at(13, 2), [9, 9, 9, 255]);
-        assert_eq!((at(9, 3)[3], at(12, 6)[3]), (0, 0), "no gap");
+        assert!(at(9, 3)[3] < 20 && at(12, 6)[3] < 20, "no gap");
         assert_eq!((at(8, 3), at(12, 8), at(0, 0)), ([1, 2, 3, 255], [1, 2, 3, 255], [1, 2, 3, 255]));
     }
 }

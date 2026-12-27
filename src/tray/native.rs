@@ -11,7 +11,7 @@ use tao::{
 };
 use tokio::runtime::Runtime;
 use tray_icon::{
-    Icon, TrayIcon, TrayIconBuilder,
+    Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
@@ -30,6 +30,8 @@ struct Tray {
     /// While nothing is on the way, and while something is.
     pictures: [Icon; 2],
     on_the_way: bool,
+    #[cfg(windows)]
+    menu: Menu,
     header: MenuItem,
     items: Vec<(Item, MenuItem)>,
 }
@@ -48,8 +50,16 @@ impl Tray {
                 items.push((item, entry));
             }
         }
-        let icon = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("godl").build()?;
-        let tray = Self { icon, pictures: [picture(false)?, picture(true)?], on_the_way: false, header, items };
+        let icon = TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_tooltip("godl").build()?;
+        let tray = Self {
+            icon,
+            pictures: [picture(false)?, picture(true)?],
+            on_the_way: false,
+            #[cfg(windows)]
+            menu,
+            header,
+            items,
+        };
         tray.draw()?;
         Ok(tray)
     }
@@ -71,7 +81,27 @@ impl Tray {
         self.header.set_text(s.line());
         let _ = self.icon.set_tooltip(Some(s.tooltip()));
         for (item, entry) in &self.items {
-            entry.set_enabled(item.enabled(s));
+            let on = item.enabled(s);
+            if entry.is_enabled() != on {
+                entry.set_enabled(on);
+                #[cfg(windows)]
+                if !on {
+                    self.grey(entry);
+                }
+            }
+        }
+    }
+
+    /// To Windows, an entry that can't be clicked and one that looks like it
+    /// are two things, and `set_enabled` only does the first.
+    #[cfg(windows)]
+    fn grey(&self, entry: &MenuItem) {
+        use tray_icon::menu::ContextMenu;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnableMenuItem, MF_BYPOSITION, MF_GRAYED};
+
+        if let Some(at) = self.menu.items().iter().position(|i| i.id() == entry.id()) {
+            // SAFETY: the menu lives as long as the icon.
+            unsafe { EnableMenuItem(self.menu.hpopupmenu() as _, at as u32, MF_BYPOSITION | MF_GRAYED) };
         }
     }
 }
@@ -126,6 +156,8 @@ pub fn show(attached: bool, lock: &Lock) -> Result<()> {
             let _ = clicks.send(item);
         }
     })));
+    // Of no use here, and unless somebody takes them they pile up.
+    TrayIconEvent::set_event_handler(Some(|_| {}));
     let runtime = Runtime::new()?;
     let proxy = events.create_proxy();
     thread::spawn(move || {

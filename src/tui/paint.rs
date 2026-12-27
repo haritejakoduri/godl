@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, Cell},
     style::{Color, Modifier, Style},
 };
 
@@ -149,12 +149,11 @@ impl Terminal {
                     cell.bg = bg;
                 }
                 Depth::Plain => {
-                    if matches!(cell.bg, WATER | PAUSED | PILL | SHEET | WHITE) {
+                    if matches!(cell.bg, WATER | PAUSED | PILL | SHEET | WHITE | SURFACE) {
                         cell.modifier ^= Modifier::REVERSED;
-                    }
                     // Only an outline is left of an empty glass, and of the
                     // sea its surface.
-                    if !matches!(cell.fg, WHITE | SOFT | BAD | GOOD | INK | WATER | PAUSED | SHEET | SURFACE | LIGHT) {
+                    } else if !matches!(cell.fg, WHITE | SOFT | BAD | GOOD | INK | WATER | PAUSED | SHEET | SURFACE | LIGHT) {
                         cell.set_symbol(match cell.symbol() {
                             "▄" if !self.coarse => "▁",
                             "▀" if !self.coarse => "▔",
@@ -230,25 +229,38 @@ pub struct Wave {
 }
 
 impl Wave {
-    /// Edge to edge, eight steps to a line, `rows` high at the most.
+    /// Edge to edge, eight steps to a line and `rows` high at the most.
     pub fn draw(&self, buf: &mut Buffer, rows: Range<usize>) {
         let tall = rows.len();
+        if tall == 0 {
+            return;
+        }
         for x in buf.area.left()..buf.area.right() {
             let u = f64::from(x) * 5.2 + self.at;
             let ripple = 0.17 * (u / 58.0).sin() + 0.1 * (u / 31.0 + 1.3).sin() + 0.035 * (u / 15.0 + 2.1).sin();
-            let high = self.level + 0.02 * (u / 40.0).sin() + self.swell * ripple;
-            let high = (high.clamp(0.0, 1.0) * (tall * 8) as f64).round() as usize;
-            for up in 0..high.div_ceil(8) {
+            let lines = (tall - 1) as f64;
+            let high = self.level * lines + (0.02 * (u / 40.0).sin() + self.swell * ripple) * (lines + 0.5);
+            // The surface is a line thick everywhere: what's missing of that
+            // where it ends is at the top of the line below.
+            let high = 7 + (high.clamp(0.0, lines) * 8.0).round() as usize;
+            let (top, part) = (high / 8, ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][high % 8]);
+            for up in 0..=top {
                 let cell = &mut buf[(x, (rows.end - 1 - up) as u16)];
-                let eighths = (high - up * 8).min(8);
-                if high <= (up + 1) * 8 {
-                    cell.set_symbol(["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][eighths - 1]).set_fg(SURFACE);
-                } else {
-                    // As a background, for something to be written on it.
-                    cell.set_bg(mix(UNDER, up as f64 / tall.saturating_sub(1).max(1) as f64));
-                }
+                let under = mix(UNDER, up as f64 / (tall - 1).max(1) as f64);
+                match top - up {
+                    0 => cell.set_symbol(part).set_fg(SURFACE),
+                    1 => cell.set_symbol(part).set_fg(under).set_bg(SURFACE),
+                    _ => cell.set_bg(under),
+                };
             }
         }
+    }
+}
+
+/// Before something's written there: the surface is too light for it.
+pub fn clear(cell: &mut Cell) {
+    if cell.bg == SURFACE {
+        cell.bg = cell.fg;
     }
 }
 
@@ -274,10 +286,7 @@ pub fn digits(buf: &mut Buffer, x: usize, y: usize, number: &str) -> usize {
         for (y, line) in (y..).zip(shape) {
             for (x, c) in (x..).zip(line.chars()).filter(|(_, c)| *c != ' ') {
                 if let Some(cell) = buf.cell_mut((x as u16, y as u16)) {
-                    // Where the surface runs behind it, there's one of the two.
-                    if cell.fg == SURFACE {
-                        cell.bg = SURFACE;
-                    }
+                    clear(cell);
                     cell.set_char(c).set_style(Style::new().fg(WHITE));
                 }
             }

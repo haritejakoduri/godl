@@ -345,11 +345,14 @@ impl Page {
         if y >= self.height || x >= self.width {
             return x;
         }
-        let end = x + room;
+        let end = (x + room).min(self.width);
         spans.iter().fold(x, |x, s| {
+            for x in x..end.min(x + s.width()) {
+                paint::clear(&mut buf[(x as u16, y as u16)]);
+            }
             // Not in the color of whatever was there before.
             let style = Style::new().fg(WHITE).patch(s.style);
-            if x >= end.min(self.width) { x } else { buf.set_stringn(x as u16, y as u16, &s.content, end - x, style).0.into() }
+            if x >= end { x } else { buf.set_stringn(x as u16, y as u16, &s.content, end - x, style).0.into() }
         })
     }
 
@@ -470,8 +473,8 @@ impl Page {
                     let Some(cell) = buf.cell_mut((x as u16, y as u16)) else { continue };
                     let color = if wet.contains(&x) { full } else { empty };
                     match (tall, i) {
-                        (true, 0) => cell.set_char(corner(x, a, b, ['▗', '▄', '▖'])).set_fg(color),
-                        (true, 2) => cell.set_char(corner(x, a, b, ['▝', '▀', '▘'])).set_fg(color),
+                        (true, 0) => cell.set_char(edge_at(x, a, b, TOP)).set_fg(color),
+                        (true, 2) => cell.set_char(edge_at(x, a, b, BOTTOM)).set_fg(color),
                         _ => cell.set_bg(color),
                     };
                 }
@@ -535,30 +538,33 @@ impl Page {
         }
         lines.truncate(self.height.saturating_sub(2));
         let wide = (lines.iter().map(Line::width).max().unwrap_or(0) + 6).min(self.width);
-        let x = (self.width - wide) / 2;
-        let top = self.height.saturating_sub(lines.len() + 2) / 2;
-        let bottom = top + lines.len() + 1;
+        let (a, top) = ((self.width - wide) / 2, self.height.saturating_sub(lines.len() + 2) / 2);
+        let (b, bottom) = ((a + wide).saturating_sub(1), top + lines.len() + 1);
         for y in top..=bottom {
-            for x in x..x + wide {
+            for x in a..=b {
                 let Some(cell) = buf.cell_mut((x as u16, y as u16)) else { continue };
+                paint::clear(cell);
+                let behind = cell.bg;
+                cell.reset();
+                cell.set_style(ink);
                 if y == top || y == bottom {
-                    let shape = if y == top { ['▗', '▄', '▖'] } else { ['▝', '▀', '▘'] };
-                    let end = (self.width + wide) / 2 - 1;
-                    cell.set_char(corner(usize::from(x as u16), (self.width - wide) / 2, end.max(1), shape));
-                    cell.set_style(Style::new().fg(SHEET).remove_modifier(Modifier::all()));
-                } else {
-                    cell.reset();
-                    cell.set_style(ink);
+                    let edge = edge_at(x, a, b, if y == top { TOP } else { BOTTOM });
+                    cell.set_char(edge).set_fg(SHEET).set_bg(behind);
                 }
             }
-            if let Some(line) = y.checked_sub(top + 1).and_then(|i| lines.get(i)) {
-                self.put(buf, x + 3, y, &line.spans, wide.saturating_sub(4));
-            }
+        }
+        for (y, line) in (top + 1..).zip(&lines) {
+            self.put(buf, a + 3, y, &line.spans, wide.saturating_sub(4));
         }
     }
 }
 
-fn corner(x: usize, a: usize, b: usize, [first, middle, last]: [char; 3]) -> char {
+/// The first and last lines of something three lines high or more, with
+/// round corners.
+const TOP: [char; 3] = ['▗', '▄', '▖'];
+const BOTTOM: [char; 3] = ['▝', '▀', '▘'];
+
+fn edge_at(x: usize, a: usize, b: usize, [first, middle, last]: [char; 3]) -> char {
     match x {
         _ if x == a => first,
         _ if x == b => last,

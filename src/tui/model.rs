@@ -317,14 +317,20 @@ impl Model {
     /// field it would be a string of commands, but a link is to be
     /// downloaded.
     fn paste(&mut self, s: &str) -> Option<Effect> {
-        let s = s.trim();
-        let link = jobreq::is_web(s) || s.starts_with("magnet:");
-        if !self.typing() && link && self.over.is_none() && self.question.is_none() {
+        let is_link = |s: &str| jobreq::is_web(s) || s.starts_with("magnet:");
+        let links: Vec<&str> = s.split_whitespace().filter(|s| is_link(s)).collect();
+        let s = if links.len() > 1 { links[0] } else { s.trim() };
+        let effect = if !self.typing() && is_link(s) && self.over.is_none() && self.question.is_none() {
             self.help = false;
-            return self.open(Over::Add(Add::new(s)), Some(Ask::Settings));
+            self.open(Over::Add(Add::new(s)), Some(Ask::Settings))
+        } else {
+            let typed = s.chars().map(|c| if c.is_control() { ' ' } else { c });
+            typed.fold(None, |last, c| if self.typing() { self.key(KeyEvent::from(KeyCode::Char(c))) } else { last })
+        };
+        if links.len() > 1 {
+            self.say(format!("Those were {} links, and this is the first. Add them one at a time.", links.len()));
         }
-        let typed = s.chars().map(|c| if c.is_control() { ' ' } else { c });
-        typed.fold(None, |last, c| if self.typing() { self.key(KeyEvent::from(KeyCode::Char(c))) } else { last })
+        effect
     }
 
     /// Sorts the snapshot, keeping the cursor on its job: rows move

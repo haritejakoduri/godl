@@ -760,6 +760,11 @@ fn pasting_types_into_fields_and_a_link_opens_one() {
     let look = ui.answer(Answer::Settings(Ok(Settings::default())));
     assert!(matches!(ask(look), Ask::LookAtFile(l) if l == "https://example.com/b.iso"));
     assert_eq!(added(ui.press("\n")).source, "https://example.com/b.iso");
+    // There's room for one, and nobody is to wonder where the rest went.
+    ui.m.update(Msg::Paste("https://example.com/1\nhttps://example.com/2\n".into()));
+    ui.shows("Those were 2 links, and this is the first.");
+    ui.answer(Answer::Settings(Ok(Settings::default())));
+    assert_eq!(added(ui.press("\n")).source, "https://example.com/1");
 }
 
 #[test]

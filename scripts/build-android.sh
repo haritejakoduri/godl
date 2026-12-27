@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the Android app, dist/godl-<version>-android.apk, for the ABIs in
-# ABIS (default: arm64-v8a, which is every phone of the last years; x86_64
+# Builds the Android app, dist/godl-<version>-android-debug.apk, for the ABIs
+# in ABIS (default: arm64-v8a, which is every phone of the last years; x86_64
 # is for emulators and Chromebooks). Runs on Android 8 and later.
 #
 # The app is android/, a window and a service around the Rust library. It's
@@ -10,22 +10,16 @@
 #   ANDROID_HOME      an SDK with a platform and build-tools, 36 or later
 #   ANDROID_NDK_HOME  the NDK, 28 or later
 #
-# Android only updates an app from one signed with the same key, so releases
-# must all use one:
-#   ANDROID_KEYSTORE, ANDROID_KEYSTORE_PASSWORD (its one key has the same)
-# Without it the app is signed with a throwaway key and named -debug.
+# It's signed with a throwaway key; sign-android.sh gives it the releases'.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+android_sdk
 
-newest() { ls -d "$1"/* 2>/dev/null | sort -V | tail -n1; }
-
-SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
 BIN="$NDK/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64/bin"
 PLATFORM="${ANDROID_PLATFORM:-$(newest "$SDK/platforms")}/android.jar"
-TOOLS="${ANDROID_BUILD_TOOLS:-$(newest "$SDK/build-tools")}"
 [ -d "$BIN" ] || { echo "error: no Android NDK (set ANDROID_NDK_HOME to where it is)" >&2; exit 1; }
-[ -f "$PLATFORM" ] && [ -d "$TOOLS" ] || { echo "error: no Android SDK with a platform and build-tools (set ANDROID_HOME)" >&2; exit 1; }
+[ -f "$PLATFORM" ] || { echo "error: no platform in the Android SDK" >&2; exit 1; }
 need javac "install a JDK"
 need zip "install zip"
 
@@ -71,18 +65,12 @@ zip -q app.apk classes.dex
 zip -qr app.apk lib assets
 "$TOOLS/zipalign" -P 16 -f 4 app.apk aligned.apk
 
-if [ -n "${ANDROID_KEYSTORE:-}" ]; then
-	OUT="godl-${VERSION}-android.apk"
-	pass="${ANDROID_KEYSTORE_PASSWORD:?the password of ANDROID_KEYSTORE}"
-else
-	OUT="godl-${VERSION}-android-debug.apk"
-	ANDROID_KEYSTORE="$WORK/debug.keystore" pass=android
-	[ -f "$ANDROID_KEYSTORE" ] || keytool -genkeypair -keystore "$ANDROID_KEYSTORE" -storepass "$pass" -alias debug \
-		-keyalg RSA -keysize 2048 -validity 10000 -dname "CN=godl debug" >/dev/null 2>&1
-fi
-PASS="$pass" "$TOOLS/apksigner" sign --ks "$ANDROID_KEYSTORE" --ks-pass env:PASS --min-sdk-version $MIN_SDK --out "$OUT" aligned.apk
+KEY="$WORK/debug.keystore"
+[ -f "$KEY" ] || keytool -genkeypair -keystore "$KEY" -storepass android -alias debug \
+	-keyalg RSA -keysize 2048 -validity 10000 -dname "CN=godl debug" >/dev/null 2>&1
 cd "$OLDPWD"
-mv "$WORK/apk/$OUT" "dist/$OUT"
+"$TOOLS/apksigner" sign --ks "$KEY" --ks-pass pass:android --min-sdk-version $MIN_SDK --v4-signing-enabled false \
+	--out "dist/godl-$VERSION-android-debug.apk" "$WORK/apk/aligned.apk"
 
 echo
 echo "Android app:"

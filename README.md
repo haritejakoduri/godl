@@ -984,18 +984,24 @@ everywhere; `android/python/launch.py` runs it. Licences are in
 [`android/licences.txt`](android/licences.txt), and complete in the app's
 package.
 
+#### The key of the Android app
+
 Android only updates an app from one signed with the same key. Make one
 once, and keep it safe — without it nobody who has the app can update:
 
 ```sh
 keytool -genkeypair -keystore godl.keystore -alias godl -keyalg RSA -keysize 4096 -validity 20000
+echo "PASSWORD:$(base64 -w0 godl.keystore)"   # with the password you chose
 ```
 
-The release workflow takes it from two repository secrets,
-`ANDROID_KEYSTORE_BASE64` (`base64 -w0 godl.keystore`) and
-`ANDROID_KEYSTORE_PASSWORD`, and leaves the app out of releases until
-they're there. Without a key, the script signs with a throwaway one and
-names the result `-debug`.
+The line this prints is the key as `./scripts/sign-android.sh` takes it, in
+`ANDROID_KEY`. The script signs what the one above has built, which until
+then has a throwaway key and `-debug` in its name.
+
+For releases, add that line as a secret named `ANDROID_KEY` under
+*Settings → Secrets and variables → Actions*. Until it's there, the release
+workflow fails at the Android app and releases the rest. *Re-run failed
+jobs* then adds the app to that release.
 
 See `scripts/` for the individual build/install/uninstall scripts.
 

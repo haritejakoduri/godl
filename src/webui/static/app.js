@@ -1234,6 +1234,8 @@ window.godlTorrent = fromApp((name, data) => takeTorrent(new File([Uint8Array.fr
 window.godlSay = (text) => toast(text, true);
 // Whether what's behind the clock is dark even by day.
 window.godlDark = () => !$('player').hidden;
+// Whether a phone had better lie on its side for the film.
+window.godlWide = () => video.videoWidth > video.videoHeight;
 
 // ---------- a download, opened ----------
 //

@@ -302,7 +302,21 @@ impl Daemon {
         Ok(())
     }
 
-    pub(super) fn stop_share(&self) {
+    /// The folder being shared, and the first address others can reach it at.
+    #[cfg(target_os = "android")]
+    pub fn shared(&self) -> Option<crate::messages::Shared> {
+        self.of_share(|s| {
+            let urls = s.urls();
+            let url = urls.iter().find(|u| !u.contains("//127.0.0.1:")).or(urls.first()).cloned().unwrap_or_default();
+            crate::messages::Shared {
+                folder: paths::base_name(&paths::to_string(&s.root)),
+                address: url.trim_start_matches("http://").trim_end_matches('/').into(),
+            }
+        })
+        .ok()
+    }
+
+    pub fn stop_share(&self) {
         self.web.share.lock().unwrap().take();
     }
 }

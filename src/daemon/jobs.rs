@@ -105,15 +105,18 @@ impl Daemon {
         });
         let Ok(job) = stored else { return };
         let here = job.status == JobStatus::Completed;
-        #[cfg(target_os = "android")]
-        if here {
-            let mut files = vec![];
-            disk::wait(|| super::files::roots(&job).iter().for_each(|r| super::files::walk(r, &mut files)));
-            crate::android::finished(&job, files, settings.notify_on_complete);
-        }
         // One that's tried again by itself is no news yet.
+        let over = here || (job.status == JobStatus::Failed && retry.is_none());
+        #[cfg(target_os = "android")]
+        if over {
+            let mut files = vec![];
+            if here {
+                disk::wait(|| super::files::roots(&job).iter().for_each(|r| super::files::walk(r, &mut files)));
+            }
+            crate::android::ended(&job, &files, settings.notify_on_complete);
+        }
         #[cfg(not(target_os = "android"))]
-        if settings.notify_on_complete && (here || (job.status == JobStatus::Failed && retry.is_none())) {
+        if over && settings.notify_on_complete {
             let (title, mut text) = if here { summary::is_here(&job) } else { summary::isnt_here(&job) };
             if !here {
                 text += ". Open godl to try again.";

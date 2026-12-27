@@ -429,6 +429,8 @@ pub async fn run_foreground() -> Result<()> {
     crate::httpx::init_tls();
     raise_file_limit();
     let d = Daemon::new()?;
+    #[cfg(target_os = "android")]
+    crate::android::runs(&d);
     if d.settings().show_tray {
         client::show_tray(true);
     }

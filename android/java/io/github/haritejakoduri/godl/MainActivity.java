@@ -4,24 +4,33 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Insets;
-import android.graphics.Paint;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.text.TextUtils;
+import android.util.Base64;
+import android.view.DisplayCutout;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.webkit.HttpAuthHandler;
-import android.webkit.MimeTypeMap;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -31,17 +40,25 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import org.json.JSONObject;
 
-/** A window on godl's web interface. */
+/** A window on godl's web interface, from edge to edge: the page's sky is behind the clock and its sea behind the phone's buttons. */
 public final class MainActivity extends Activity {
-    /** What a message's button asks of the page, and of which download. */
+    /** What a message asks of the page, and of which download. */
     static final String ADD = "godlAdd", WATCH = "godlWatch", OPEN = "godlOpen", SHOW = "godlShow", JOB = "job";
 
     private static final int PICK_FILE = 1;
+    /** As much of a .torrent as godl takes. */
+    private static final int MAX_TORRENT = 16 << 20;
 
-    private Frame root;
+    private FrameLayout root;
     private WebView web;
     private View fullscreen;
     private WebChromeClient.CustomViewCallback fullscreenDone;
@@ -49,13 +66,47 @@ public final class MainActivity extends Activity {
     /** "http://127.0.0.1:8787", say. */
     private String origin = "";
     private String username, password;
-    /** What to ask of the page, in its own words, once it's there: what another app shared, or a message's button. */
+    /** Whether what's shown is the page with the downloads, or going to be, rather than the guide or the licences. */
+    private boolean main = true;
+    /** Whether it's all there. */
+    private boolean ready;
+    /** What to ask of the page, in its own words, once it is: what another app shared, or a message's button. */
     private String wish;
+    /** How far the clock, the phone's buttons and the camera reach into the window, and the keyboard into the bottom of it. */
+    private int top, right, bottom, left, keyboard;
+    /** Whether the page is dark even by day, as it is around a film. */
+    private boolean dark;
+    private boolean asked;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        root = new Frame();
+        root = new FrameLayout(this);
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            measure(in);
+            fit();
+            return Build.VERSION.SDK_INT >= 30 ? WindowInsets.CONSUMED : in.consumeSystemWindowInsets();
+        });
+        addPage();
+        setContentView(root);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            // The theme can only ask for this where the camera is at the top.
+            WindowManager.LayoutParams p = getWindow().getAttributes();
+            p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            getWindow().setAttributes(p);
+        }
+        dress();
+        if (Build.VERSION.SDK_INT <= 29) {
+            ask(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        }
+        if (state == null) {
+            take(getIntent());
+        }
+        open();
+    }
+
+    private void addPage() {
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -65,70 +116,90 @@ public final class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         web.setWebViewClient(new Page());
         web.setWebChromeClient(new Chrome());
-        root.addView(web);
-        setContentView(root);
+        // Until it's there, the water behind it shows.
+        web.setBackgroundColor(Color.TRANSPARENT);
+        root.addView(web, 0);
         colour();
-        if (Build.VERSION.SDK_INT >= 30) {
-            // Newer versions put the app under the system's bars.
-            getWindow().setDecorFitsSystemWindows(false);
-            root.setOnApplyWindowInsetsListener((v, in) -> {
-                Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-                v.setPadding(i.left, i.top, i.right, i.bottom);
-                return WindowInsets.CONSUMED;
-            });
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            ask(Manifest.permission.POST_NOTIFICATIONS);
-        } else if (Build.VERSION.SDK_INT <= 29) {
-            ask(Manifest.permission.WRITE_EXTERNAL_STORAGE);
-        }
-        if (state == null) {
-            take(getIntent());
-        }
-        open();
     }
 
-    /** What's behind the system's bars goes on from the page: its header at the top, its sections along the bottom. */
-    private final class Frame extends FrameLayout {
-        private final Paint header = new Paint(), bar = new Paint();
-
-        Frame() {
-            super(MainActivity.this);
-            setWillNotDraw(false);
-        }
-
-        @Override
-        protected void onDraw(Canvas c) {
-            int w = getWidth(), h = getHeight(), top = getPaddingTop();
-            c.drawRect(0, 0, w, top, header);
-            c.drawRect(0, top, getPaddingLeft(), h, header);
-            c.drawRect(w - getPaddingRight(), top, w, h, bar);
-            c.drawRect(0, h - getPaddingBottom(), w, h, bar);
-        }
-    }
-
-    /** Takes on the phone's light or dark colours, as the page does. */
+    /** Has the page take on the phone's light or dark colours. */
     private void colour() {
-        boolean dark = getResources().getBoolean(R.bool.dark);
-        root.header.setColor(getColor(R.color.header));
-        root.bar.setColor(getColor(R.color.bar));
-        root.setBackgroundColor(getColor(R.color.page));
-        web.setBackgroundColor(getColor(R.color.page));
-        getWindow().setStatusBarColor(getColor(R.color.header));
-        if (Build.VERSION.SDK_INT >= 27) {
-            getWindow().setNavigationBarColor(getColor(R.color.bar));
-            root.setSystemUiVisibility(dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        }
         // Later versions go by the app's theme.
         if (Build.VERSION.SDK_INT >= 29 && Build.VERSION.SDK_INT < 33) {
-            web.getSettings().setForceDark(dark ? WebSettings.FORCE_DARK_ON : WebSettings.FORCE_DARK_OFF);
+            web.getSettings().setForceDark(getResources().getBoolean(R.bool.night) ? WebSettings.FORCE_DARK_ON : WebSettings.FORCE_DARK_OFF);
+        }
+    }
+
+    /** Has the clock be readable on what's behind it, and the bars go for a film that fills the screen. */
+    private void dress() {
+        Configuration c = getResources().getConfiguration();
+        boolean light = !dark && !getResources().getBoolean(R.bool.night);
+        boolean film = fullscreen != null || (dark && c.orientation == Configuration.ORIENTATION_LANDSCAPE);
+        if (Build.VERSION.SDK_INT < 30) {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | (light ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR : 0)
+                    | (film ? View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY : 0));
+            return;
+        }
+        WindowInsetsController bars = getWindow().getInsetsController();
+        int status = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+        // The phone's buttons are always on deep water.
+        bars.setSystemBarsAppearance(light ? status : 0, status | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        if (film) {
+            bars.hide(WindowInsets.Type.systemBars());
+        } else {
+            bars.show(WindowInsets.Type.systemBars());
         }
     }
 
     @Override
     public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
+        getWindow().setBackgroundDrawable(getDrawable(R.drawable.water));
         colour();
+        dress();
+    }
+
+    private void measure(WindowInsets in) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            set(i.left, i.top, i.right, i.bottom);
+            keyboard = in.getInsets(WindowInsets.Type.ime()).bottom;
+            return;
+        }
+        set(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(), in.getSystemWindowInsetRight(), in.getStableInsetBottom());
+        keyboard = in.getSystemWindowInsetBottom() > bottom ? in.getSystemWindowInsetBottom() : 0;
+        DisplayCutout c = Build.VERSION.SDK_INT >= 28 ? in.getDisplayCutout() : null;
+        if (c != null) {
+            set(Math.max(left, c.getSafeInsetLeft()), Math.max(top, c.getSafeInsetTop()), Math.max(right, c.getSafeInsetRight()),
+                    Math.max(bottom, c.getSafeInsetBottom()));
+        }
+    }
+
+    private void set(int l, int t, int r, int b) {
+        left = l;
+        top = t;
+        right = r;
+        bottom = b;
+    }
+
+    /** Keeps what's on the page clear of those. godl's own page sees to that itself, others are put between them. */
+    private void fit() {
+        if (!main) {
+            root.setPadding(left, top, right, Math.max(bottom, keyboard));
+            return;
+        }
+        root.setPadding(0, 0, 0, keyboard);
+        float px = getResources().getDisplayMetrics().density;
+        // It may only just have begun to load.
+        web.evaluateJavascript(String.format(Locale.ROOT, "(function f(){var r=document.documentElement;if(!r)return setTimeout(f,5);"
+                + "[['t',%.2f],['r',%.2f],['b',%.2f],['l',%.2f]].forEach(function(e){r.style.setProperty('--safe-'+e[0],e[1]+'px')})})()",
+                top / px, right / px, (keyboard > 0 ? 0 : bottom) / px, left / px), null);
+    }
+
+    private boolean isOurs(Uri u) {
+        return origin.equals(u.getScheme() + "://" + u.getAuthority());
     }
 
     private void ask(String permission) {
@@ -137,22 +208,34 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Called whenever there's something to tell of: the first time, it asks whether it may. */
+    void mayTell() {
+        if (Build.VERSION.SDK_INT < 33 || asked) {
+            return;
+        }
+        asked = true;
+        SharedPreferences p = getPreferences(MODE_PRIVATE);
+        if (!p.getBoolean("asked", false)) {
+            p.edit().putBoolean("asked", true).apply();
+            ask(Manifest.permission.POST_NOTIFICATIONS);
+        }
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
-        DaemonService.visible = true;
-        DaemonService.quiet(this);
-        startForegroundService(new Intent(this, DaemonService.class));
+        DaemonService.seen(this, this);
     }
 
     @Override
     protected void onStop() {
-        DaemonService.visible = false;
+        DaemonService.seen(this, null);
         super.onStop();
     }
 
     @Override
     protected void onDestroy() {
+        root.removeAllViews();
         web.destroy();
         super.onDestroy();
     }
@@ -173,7 +256,10 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 if (a == null) {
-                    web.loadData(Uri.encode("godl couldn't start.\n\n" + e), "text/plain", "utf-8");
+                    web.loadDataWithBaseURL(null, "<!doctype html><meta name=viewport content='width=device-width'><style>:root{color-scheme:light dark}"
+                            + "body{margin:32px 24px;font:16px/1.5 sans-serif;color:#05234d;background:#ebf7ff}"
+                            + "@media(prefers-color-scheme:dark){body{color:#f2f8ff;background:#0b2146}}</style>"
+                            + "<h1>godl couldn’t start</h1><p>" + TextUtils.htmlEncode(String.valueOf(e)), "text/html", "utf-8", null);
                     return;
                 }
                 String[] lines = a.split("\n");
@@ -190,45 +276,133 @@ public final class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         take(intent);
-        if (web.getProgress() == 100) {
-            hand();
+        hand();
+    }
+
+    /** Something said in the page's own words. */
+    private static String words(String what, String... of) {
+        List<String> all = new ArrayList<>();
+        for (String s : of) {
+            all.add(s == null ? "null" : JSONObject.quote(s));
         }
+        return what + "(" + String.join(",", all) + ")";
     }
 
     private void take(Intent i) {
-        String action = String.valueOf(i.getAction()), text = null;
+        if ((i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return;   // The app's only being opened again. That's been done.
+        }
+        String action = String.valueOf(i.getAction());
         switch (action) {
             case ADD:
             case WATCH:
             case OPEN:
             case SHOW:
-                wish = action + "(" + JSONObject.quote(i.getStringExtra(JOB)) + ")";
+                wish = words(action, i.getStringExtra(JOB));
                 break;
+            // These only fill in the page's form. Starting the download is left to the user.
             case Intent.ACTION_SEND:
-                text = i.getStringExtra(Intent.EXTRA_TEXT);
+                Uri sent = i.getParcelableExtra(Intent.EXTRA_STREAM);
+                CharSequence text = i.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                if (sent != null) {
+                    torrent(sent);
+                } else if (text != null) {
+                    wish = words("godlShare", text.toString());
+                }
                 break;
             case Intent.ACTION_VIEW:
-                text = i.getDataString();
+                if (i.getData() != null && "content".equals(i.getScheme())) {
+                    torrent(i.getData());
+                } else if (i.getData() != null) {
+                    wish = words("godlShare", i.getDataString());
+                }
                 break;
             default:
         }
-        if (text == null) {
-            return;
-        }
-        // Apps like to put a title in front of the link.
-        for (String word : text.split("\\s+")) {
-            if (word.matches("(?i)(https?://|magnet:\\?).+")) {
-                // Only fills in the page's form. Starting the download is left to the user.
-                wish = "godlShare(" + JSONObject.quote(word) + ")";
-                return;
-            }
-        }
     }
 
+    /** Hands the page a .torrent that another app opened or shared. */
+    private void torrent(Uri u) {
+        new Thread(() -> {
+            String found;
+            try (InputStream in = getContentResolver().openInputStream(u)) {
+                ByteArrayOutputStream all = new ByteArrayOutputStream();
+                byte[] some = new byte[1 << 16];
+                for (int n; (n = in.read(some)) > 0;) {
+                    all.write(some, 0, n);
+                    if (all.size() > MAX_TORRENT) {
+                        throw new IOException("that's no .torrent");
+                    }
+                }
+                found = words("godlTorrent", name(u), Base64.encodeToString(all.toByteArray(), Base64.NO_WRAP));
+            } catch (IOException | RuntimeException e) {
+                found = words("godlSay", "That file can’t be read");
+            }
+            String w = found;
+            runOnUiThread(() -> {
+                wish = w;
+                hand();
+            });
+        }, "torrent").start();
+    }
+
+    private String name(Uri u) {
+        try (Cursor c = getContentResolver().query(u, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) {
+                return c.getString(0);
+            }
+        }
+        return "file.torrent";
+    }
+
+    /** Asks the page for what's wanted of it, once it's there. */
     private void hand() {
-        if (wish != null && isOurs(Uri.parse(String.valueOf(web.getUrl())))) {
-            web.evaluateJavascript(wish, null);
-            wish = null;
+        if (wish == null || !ready) {
+            return;
+        }
+        if (!main) {
+            web.loadUrl(origin + "/");   // and then
+            return;
+        }
+        web.evaluateJavascript(wish, null);
+        wish = null;
+    }
+
+    /** Has the page say something, unless another app is about to be in front of it. */
+    private void say(String text) {
+        web.evaluateJavascript(words("godlSay", text), null);
+    }
+
+    /** What the page can't do itself: it goes to an address that begins with one of these. */
+    private void act(String what, String with) {
+        switch (what) {
+            case "godl-paste":
+                ClipData held = getSystemService(ClipboardManager.class).getPrimaryClip();
+                CharSequence text = held == null || held.getItemCount() == 0 ? "" : held.getItemAt(0).coerceToText(this);
+                if (TextUtils.isEmpty(text)) {
+                    say("There’s nothing to paste");
+                } else {
+                    web.evaluateJavascript(words("godlShare", text.toString()), null);
+                }
+                break;
+            case "godl-open":
+                openElsewhere(Uri.decode(with));
+                break;
+            case "godl-share":
+                List<File> files = new ArrayList<>();
+                for (String path : with.split(",")) {
+                    File f = Files.at(Uri.decode(path));
+                    if (f != null && files.size() < Files.MOST) {
+                        files.add(f);
+                    }
+                }
+                if (files.isEmpty()) {
+                    say("That file isn’t there any more");
+                } else {
+                    startActivity(Files.share(this, files));
+                }
+                break;
+            default:
         }
     }
 
@@ -236,42 +410,36 @@ public final class MainActivity extends Activity {
     private void openElsewhere(String what) {
         if (!what.startsWith("/")) {
             Uri u = Uri.parse(what);
-            view(u, u.getLastPathSegment(), "video/*");
+            if (isOurs(u)) {
+                view(u, u.getPath(), "video/*");
+            }
             return;
         }
-        // Another app can't be given a path, only what Android's index of files has it under.
-        MediaScannerConnection.scanFile(this, new String[] {what}, null, (path, u) -> runOnUiThread(() -> {
-            if (u == null) {
-                tell("That file isn’t there any more");
-            } else {
-                view(u, path, "*/*");
-            }
-        }));
+        File f = Files.at(what);
+        if (f == null) {
+            say("That file isn’t there any more");
+            return;
+        }
+        // Other apps do more with what's in Android's own index: a gallery goes on to the next photo.
+        MediaScannerConnection.scanFile(this, new String[] {f.getPath()}, null,
+                (path, u) -> runOnUiThread(() -> view(u == null ? Files.address(this, f) : u, f.getName(), "*/*")));
     }
 
     private void view(Uri u, String name, String otherwise) {
-        String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT));
-        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(u, type == null ? otherwise : type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        String type = Files.type(name, otherwise);
+        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(u, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         if ("application/vnd.android.package-archive".equals(type)) {
             // Installing takes a permission that's better left to the phone's own file app.
             i = new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
-            tell("Install it from here, in the folder “godl”");
+            Toast.makeText(this, "Install it from here, in the folder “godl”", Toast.LENGTH_LONG).show();
         } else if (!"content".equals(u.getScheme())) {
             i = Intent.createChooser(i, null);
         }
         try {
             startActivity(i);
         } catch (ActivityNotFoundException e) {
-            tell("No app on this phone opens that");
+            say("No app on this phone opens that");
         }
-    }
-
-    private void tell(String text) {
-        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
-    }
-
-    private boolean isOurs(Uri u) {
-        return origin.equals(u.getScheme() + "://" + u.getAuthority());
     }
 
     @Override
@@ -294,42 +462,66 @@ public final class MainActivity extends Activity {
     }
 
     private final class Page extends WebViewClient {
-        private boolean asked;
+        private boolean tried;
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-            if (isOurs(r.getUrl())) {
+            Uri u = r.getUrl();
+            if (isOurs(u)) {
                 return false;
             }
-            if ("godl-open".equals(r.getUrl().getScheme())) {
-                openElsewhere(r.getUrl().getSchemeSpecificPart());
+            if (String.valueOf(u.getScheme()).startsWith("godl-")) {
+                if (r.isForMainFrame() && main) {
+                    act(u.getScheme(), u.getEncodedSchemeSpecificPart());
+                }
                 return true;
             }
             try {
-                startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl()));
+                startActivity(new Intent(Intent.ACTION_VIEW, u));
             } catch (ActivityNotFoundException e) {
-                // Nothing on the phone opens such links.
+                say("No app on this phone opens that");
             }
             return true;
         }
 
         @Override
+        public void onPageStarted(WebView v, String url, Bitmap icon) {
+            Uri u = Uri.parse(url);
+            main = isOurs(u) && "/".equals(u.getPath());
+            ready = false;
+            fit();
+        }
+
+        @Override
         public void onPageFinished(WebView v, String url) {
-            asked = false;
+            tried = false;
+            ready = isOurs(Uri.parse(url));
+            fit();
             hand();
+        }
+
+        /** Something has been opened or closed, if only within the page. */
+        @Override
+        public void doUpdateVisitedHistory(WebView v, String url, boolean again) {
+            v.postDelayed(() -> v.evaluateJavascript("!!window.godlDark&&godlDark()", is -> {
+                if (dark != "true".equals(is)) {
+                    dark = !dark;
+                    dress();
+                }
+            }), 50);
         }
 
         @Override
         public void onReceivedHttpAuthRequest(WebView v, HttpAuthHandler h, String host, String realm) {
-            if (username != null && !asked) {
-                asked = true;
+            if (username != null && !tried) {
+                tried = true;
                 h.proceed(username, password);
                 return;
             }
             h.cancel();
             // The settings changed since: find out what it wants now.
-            if (!asked) {
-                asked = true;
+            if (!tried) {
+                tried = true;
                 open();
             }
         }
@@ -343,6 +535,22 @@ public final class MainActivity extends Activity {
             } else {
                 h.cancel();
             }
+        }
+
+        /** The phone was short of memory. Without this the whole app would go, and the downloads with it. */
+        @Override
+        public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
+            if (v == web) {
+                root.removeAllViews();
+                fullscreen = null;
+                main = true;
+                ready = dark = false;
+                v.destroy();
+                addPage();
+                dress();
+                open();
+            }
+            return true;
         }
     }
 
@@ -376,7 +584,13 @@ public final class MainActivity extends Activity {
             fullscreenDone = done;
             root.addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
             web.setVisibility(View.GONE);
-            bars(false);
+            // A film is wider than it's high, but not all that's filmed with a phone.
+            web.evaluateJavascript("godlWide()", is -> {
+                if ("true".equals(is) && fullscreen != null) {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                }
+            });
+            dress();
         }
 
         @Override
@@ -385,22 +599,8 @@ public final class MainActivity extends Activity {
                 root.removeView(fullscreen);
                 fullscreen = null;
                 web.setVisibility(View.VISIBLE);
-                bars(true);
-            }
-        }
-
-        private void bars(boolean on) {
-            if (Build.VERSION.SDK_INT < 30) {
-                getWindow().getDecorView().setSystemUiVisibility(on ? 0 : View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-                return;
-            }
-            WindowInsetsController c = root.getWindowInsetsController();
-            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            if (on) {
-                c.show(WindowInsets.Type.systemBars());
-            } else {
-                c.hide(WindowInsets.Type.systemBars());
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                dress();
             }
         }
     }

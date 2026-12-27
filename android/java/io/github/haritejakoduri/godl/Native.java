@@ -39,6 +39,12 @@ final class Native {
     /** Resumes, or pauses, every download. */
     static native void all(boolean go);
 
-    /** The downloads finished since the last call, as JSON. */
-    static native String finished();
+    /** Tries again one that failed. */
+    static native void again(String job);
+
+    /** Ends the sharing of a folder. */
+    static native void unshare();
+
+    /** The downloads that have come to an end since the last call, as JSON. */
+    static native String ended();
 }

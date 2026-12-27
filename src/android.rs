@@ -8,7 +8,7 @@
 use std::{
     os::fd::AsRawFd,
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
@@ -19,19 +19,16 @@ use jni::{
     objects::{JClass, JObject, JString},
     sys::jboolean,
 };
-use serde::Serialize;
 use tokio::runtime::Runtime;
 
 use crate::{
     cmd::web::{self, Web},
     daemon::{
-        self, client,
-        protocol::{Cmd, JobView, Request, Response},
+        self, Daemon, client,
+        protocol::{Cmd, Request},
     },
-    format, paths,
+    messages, paths,
     store::Job,
-    summary::{self, Summary},
-    webui::is_media,
 };
 
 /// Thrown at Java as a RuntimeException.
@@ -64,95 +61,69 @@ pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_start<'l>(
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// What the message says that stays there while the app is at work.
-#[derive(Serialize)]
-struct Status {
-    /// How many jobs still have something to do.
-    busy: usize,
-    title: String,
-    text: String,
-    /// Whether anything is downloading right now, and how much of it is
-    /// here in thousandths, or -1 if that's not known.
-    moving: bool,
-    part: i64,
-    can_pause: bool,
-    can_resume: bool,
-}
-
-/// `static native String status()`: a [`Status`], or nothing if the daemon
-/// can't say.
+/// `static native String status()`: a [`messages::Status`], or nothing if
+/// godl isn't running.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_status<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) -> JString<'l> {
     env.with_env(|env| -> Result<_, Failure> {
-        let status = call(Cmd::List).map(|r| serde_json::to_string(&status(&r.jobs)).unwrap_or_default());
-        Ok(env.new_string(status.unwrap_or_default())?)
+        let status = daemon().map(|d| messages::status(&d.snapshot(), d.shared().as_ref()));
+        Ok(env.new_string(status.map(|s| serde_json::to_string(&s).unwrap_or_default()).unwrap_or_default())?)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-fn status(jobs: &[JobView]) -> Status {
-    let s = Summary::of(jobs);
-    Status {
-        busy: s.active + s.queued + s.seeding,
-        title: s.headline(),
-        text: if s.speed_bps > 0.0 { format::speed(s.speed_bps) } else { String::new() },
-        moving: s.active > 0,
-        part: if s.total > 0 { s.done * 1000 / s.total } else { -1 },
-        can_pause: s.active + s.queued > 0,
-        can_resume: s.paused > 0,
-    }
 }
 
 /// `static native void all(boolean go)`: resumes or pauses every download.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_all<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>, go: jboolean) {
-    env.with_env(|_| -> Result<_, Failure> { Ok(drop(call(if go { Cmd::ResumeAll } else { Cmd::PauseAll })?)) })
+    env.with_env(|_| -> Result<_, Failure> { Ok(call(Request::new(if go { Cmd::ResumeAll } else { Cmd::PauseAll }))?) })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// A download that's here.
-#[derive(Serialize)]
-struct Finished {
-    id: String,
-    title: String,
-    text: String,
-    /// Whether the user wants to be told.
-    tell: bool,
-    /// All it made: the gallery only knows of files it's told about.
-    files: Vec<String>,
-    /// The one to open or share, which has a picture if any has.
-    main: String,
-    /// Whether that's something to watch or listen to.
-    plays: bool,
-}
-
-/// What's finished since the app last asked.
-static FINISHED: Mutex<Vec<Finished>> = Mutex::new(vec![]);
-
-pub fn finished(job: &Job, files: Vec<(PathBuf, i64)>, tell: bool) {
-    let (title, text) = summary::is_here(job);
-    let plays = |p: &PathBuf| is_media(&paths::to_string(p));
-    let main = files.iter().max_by_key(|(p, size)| (plays(p), *size)).map(|(p, _)| p.clone()).unwrap_or_default();
-    FINISHED.lock().unwrap().push(Finished {
-        id: job.id.clone(),
-        title,
-        text,
-        tell,
-        files: files.iter().map(|(p, _)| paths::to_string(p)).collect(),
-        plays: plays(&main),
-        main: paths::to_string(&main),
-    });
-}
-
-/// `static native String finished()`: a list of [`Finished`], those since the
-/// last call.
+/// `static native void again(String job)`: tries again one that failed.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_finished<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) -> JString<'l> {
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_again<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>, job: JString<'l>) {
     env.with_env(|env| -> Result<_, Failure> {
-        let all = std::mem::take(&mut *FINISHED.lock().unwrap());
+        let id = job.try_to_string(env)?;
+        let jobs = daemon()?.snapshot();
+        let job = jobs.iter().find(|j| j.job.id == id).context("it isn't there any more")?;
+        Ok(call(Request::job(messages::again(&job.job), &id))?)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `static native void unshare()`: ends the sharing of a folder.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_unshare<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) {
+    env.with_env(|_| -> Result<_, Failure> { Ok(daemon()?.stop_share()) }).resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Those that have come to an end since the app last asked.
+static ENDED: Mutex<Vec<messages::Ended>> = Mutex::new(vec![]);
+
+pub fn ended(job: &Job, files: &[(PathBuf, i64)], tell: bool) {
+    ENDED.lock().unwrap().push(messages::ended(job, files, tell));
+}
+
+/// `static native String ended()`: a list of [`messages::Ended`], those since
+/// the last call.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_ended<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) -> JString<'l> {
+    env.with_env(|env| -> Result<_, Failure> {
+        let all = std::mem::take(&mut *ENDED.lock().unwrap());
         Ok(env.new_string(serde_json::to_string(&all).unwrap_or_default())?)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// The daemon in this process, for what there's no command for.
+static DAEMON: Mutex<Weak<Daemon>> = Mutex::new(Weak::new());
+
+pub fn runs(d: &Arc<Daemon>) {
+    *DAEMON.lock().unwrap() = Arc::downgrade(d);
+}
+
+fn daemon() -> Result<Arc<Daemon>> {
+    DAEMON.lock().unwrap().upgrade().context("godl isn't running")
 }
 
 fn start() -> Result<String> {
@@ -204,8 +175,8 @@ async fn web_address() -> Result<String> {
     })
 }
 
-fn call(cmd: Cmd) -> Result<Response> {
-    RUNTIME.get().context("godl isn't running")?.block_on(client::call(Request::new(cmd)))
+fn call(req: Request) -> Result<()> {
+    RUNTIME.get().context("godl isn't running")?.block_on(client::call(req)).map(drop)
 }
 
 /// An app's stderr goes nowhere.

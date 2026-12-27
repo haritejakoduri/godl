@@ -32,6 +32,8 @@ pub mod httpx;
 pub mod jobreq;
 pub mod jsruntime;
 pub mod limiter;
+#[cfg(any(target_os = "android", test))]
+pub mod messages;
 pub mod mpv;
 pub mod notify;
 pub mod paths;

@@ -635,11 +635,12 @@ navigating away or quitting mid-edit):
   `godl retry` by hand. **Auto-retry max attempts** caps how many times
   before it's left failed for good; a manual `godl retry` always resets
   that count, giving the job a fresh budget.
-- **Notify on completion** — fires a best-effort desktop notification
-  when a job finishes successfully (`notify-send` on Linux, `osascript`
-  on macOS; no built-in mechanism on Windows, so it's a silent no-op
-  there). Best-effort by design: the daemon has no guaranteed UI session
-  to notify into, so a failure here never affects the download itself.
+- **Tell me when one is ready** — shows a desktop notification when a
+  download is here, with its size and folder, and when one failed for
+  good, with the reason (`notify-send` on Linux, `osascript` on macOS,
+  the notification area on Windows). Best-effort by design: the daemon
+  has no guaranteed UI session to notify into, so a failure here never
+  affects the download itself.
 
 `↑`/`↓` moves between settings, `enter` edits a number/text field (a
 second `enter` saves, `esc` cancels the edit) or toggles a checkbox
@@ -786,37 +787,33 @@ copying data, capped at a few at a time.
 The daemon puts an icon in the notification area whenever it runs — on
 Windows, Linux and macOS — so a background download manager is
 something you can see and control, not an invisible process. There is
-nothing to enable.
+nothing to enable. A dot on the icon means something is on the way.
 
 ```
-  godl — 2 active, 5 queued, 4.1 MiB/s
-  ─────────────────────────────────────
+  2 on the way · 4.1 MiB/s
+  ─────────────────────────
   Open godl                  ← the web interface
-  Open terminal dashboard
-  ─────────────────────────────────────
   Pause all
   Resume all
-  ─────────────────────────────────────
-  Restart background service
+  ─────────────────────────
   Check for updates
   Quit godl
-  Hide this icon
 ```
 
-Counts and speed update live. **Restart background service** stops and
-starts the daemon with downloads carrying on from where they were, and
-**Check for updates** installs a newer godl and restarts into it,
-reporting the outcome as a desktop notification — between those and the
-web interface, the tray reaches everything godl does without a
-terminal. *Hide this icon* closes only the icon.
+The first line is live, and what wouldn't do anything right now is grey.
+**Check for updates** installs a newer godl and restarts into it, with
+downloads carrying on from where they were; a desktop notification says
+how it went. Between that and the web interface, the tray reaches
+everything godl does without a terminal.
 
-Turn it off in Settings ("Show tray icon"), or set `GODL_NO_TRAY=1`
-where there is no database to configure. It is skipped automatically
-where there is nowhere to show one — no desktop session, or a desktop
-with no tray host — so nothing changes for headless use.
+Turn it off in Settings ("Show godl beside the clock"), which works at
+once, or set `GODL_NO_TRAY=1` where there is no database to configure.
+It is skipped automatically where there is nowhere to show one — no
+desktop session, or a desktop with no tray host — so nothing changes for
+headless use.
 
-`godl tray` runs one by hand; that icon outlives the daemon and offers
-to start it again. `godl tray --install-autostart` registers it at
+`godl tray` runs one by hand; that icon outlives the daemon, and *Open
+godl* in its menu starts it again. `godl tray --install-autostart` registers it at
 login. Only one icon ever shows: whichever tray gets there first holds
 it and the others stand down.
 
@@ -1019,6 +1016,10 @@ workflow fails at the Android app and releases the rest. *Re-run failed
 jobs* then adds the app to that release.
 
 See `scripts/` for the individual build/install/uninstall scripts.
+
+Every icon is drawn by `scripts/icons.py`, which needs `cargo install
+resvg`. Run it after changing a shape, and commit what it makes; the
+Android ones in `android/res` have the same shapes, written by hand.
 
 ## License
 

@@ -1,0 +1,12 @@
+<resources>
+    <color name="header">#173f8f</color>
+    <color name="bar">#1b1f24</color>
+    <color name="page">#101215</color>
+    <bool name="dark">true</bool>
+    <!-- Newer web views go by whether this is a light theme. -->
+    <style name="App" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/page</item>
+        <item name="android:statusBarColor">@color/header</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

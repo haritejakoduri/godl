@@ -1,0 +1,275 @@
+//! The web interface end to end, over HTTP.
+
+use serde_json::{Value, json};
+
+use super::{tests::*, webapi::AddForm, *};
+use crate::testutil::{self, Reply};
+
+fn free_port() -> i64 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().into()
+}
+
+/// The page's side of a running interface.
+struct Browser {
+    base: String,
+    cookie: String,
+}
+
+impl Browser {
+    async fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+        let r = reqwest::Client::new().request(method.parse().unwrap(), format!("{}{path}", self.base)).header("cookie", &self.cookie);
+        let r = if body.is_null() { r } else { r.json(&body) };
+        let r = r.send().await.unwrap();
+        (r.status().as_u16(), r.json().await.unwrap())
+    }
+}
+
+async fn web(rig: &Rig) -> Browser {
+    let port = free_port();
+    rig.apply_settings(Settings { webui: true, webui_port: port, ..rig.settings() }).await.unwrap();
+    let token = crate::webui::token(rig.dir.path()).unwrap();
+    Browser { base: format!("http://127.0.0.1:{port}"), cookie: format!("godl_web={token}") }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_web_interface_follows_the_settings() {
+    let rig = rig().await;
+    let port = free_port();
+    let status = async |port: i64| reqwest::get(format!("http://127.0.0.1:{port}/")).await.map_or(0, |r| r.status().as_u16());
+    let apply = async |f: &dyn Fn(&mut Settings)| {
+        let mut s = rig.settings();
+        f(&mut s);
+        rig.apply_settings(s).await.map_err(|e| format!("{e:#}"))
+    };
+    assert_eq!(status(port).await, 0);
+    apply(&|s| (s.webui, s.webui_port) = (true, port)).await.unwrap();
+    assert_eq!(status(port).await, 401);
+
+    assert!(apply(&|s| s.webui_network = true).await.unwrap_err().contains("needs a username and a password"));
+    assert!(apply(&|s| s.webui_port = 70000).await.unwrap_err().contains("between 1 and 65535"));
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy = taken.local_addr().unwrap().port().into();
+    let e = apply(&|s| s.webui_port = busy).await.unwrap_err();
+    assert!(e.starts_with("starting the web interface: listening on 127.0.0.1:"), "{e}");
+    assert_eq!((rig.settings().webui_port, rig.store.settings().unwrap().webui_port), (port, port), "a refused change was saved");
+    assert_eq!(status(port).await, 401, "a refused change took the interface down");
+
+    // The same port, for others too, encrypted.
+    let open = |s: &mut Settings| {
+        (s.webui_network, s.webui_https) = (true, true);
+        (s.webui_username, s.webui_password) = ("alice".into(), "pw".into());
+    };
+    apply(&open).await.unwrap();
+    let c = reqwest::Client::builder().tls_danger_accept_invalid_certs(true).build().unwrap();
+    let url = format!("https://127.0.0.1:{port}");
+    assert_eq!(c.get(&url).send().await.unwrap().status(), 401);
+    assert_eq!(c.get(&url).basic_auth("alice", Some("pw")).send().await.unwrap().status(), 200);
+    let cert = c.get(format!("{url}{}", crate::webui::CERT_PATH)).send().await.unwrap();
+    assert_eq!(cert.headers()["content-type"], "application/x-x509-ca-cert");
+    assert!(cert.text().await.unwrap().contains("BEGIN CERTIFICATE"));
+
+    apply(&|s| s.webui = false).await.unwrap();
+    // Not on a connection from before, which may still be closing.
+    testutil::closed(&format!("127.0.0.1:{port}")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_settings_page() {
+    let rig = rig().await;
+    rig.set(|s| (s.webui_https, s.webui_password, s.torbox_api_key) = (true, "hunter2".into(), "key-1".into()));
+    let b = web(&rig).await;
+    let (_, state) = b.call("GET", "/api/state", Value::Null).await;
+    assert!(!state.to_string().contains("hunter2") && !state.to_string().contains("key-1"));
+    let mut s = state["settings"].clone();
+    assert!(s["webui_password_set"] == true && s["torbox_key_set"] == true);
+    assert_eq!(state["presets"].as_array().unwrap().len(), crate::social::PRESETS.len());
+
+    // Saving something else changes nothing the page can't see.
+    s["max_concurrent"] = 4.into();
+    s["webui_password"] = "".into();
+    let (status, saved) = b.call("PUT", "/api/settings", s.clone()).await;
+    assert!(status == 200 && saved["max_concurrent"] == 4, "{saved}");
+    let now = rig.settings();
+    assert!(now.webui_https && now.webui_password == "hunter2" && now.torbox_api_key == "key-1");
+
+    s["torbox_key_clear"] = true.into();
+    s["global_rate_limit"] = "fast".into();
+    assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.0, 400);
+    s["global_rate_limit"] = " 2M ".into();
+    // Switching itself off, the interface still gets to say so.
+    s["webui"] = false.into();
+    let (status, saved) = b.call("PUT", "/api/settings", s).await;
+    assert!(status == 200 && saved["webui"] == false && saved["torbox_key_set"] == false, "{saved}");
+    testutil::closed(b.base.trim_start_matches("http://")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downloading_and_playing_from_the_page() {
+    let (rig, srv) = (rig().await, file_server(body(5000)).await);
+    let b = web(&rig).await;
+    let out = paths::to_string(&rig.out("clip.mp4"));
+    let form = json!({
+        "type": "url", "links": [srv.url("/clip.mp4"), "  # a comment", " "], "output": out,
+        "headers": ["Authorization: Bearer topsecret"], "cookie": "a=b",
+    });
+    let (_, r) = b.call("POST", "/api/jobs", form).await;
+    assert_eq!(r["failed"], json!([]));
+    let id = r["started"][0].as_str().unwrap().to_string();
+    rig.completed(&id).await;
+
+    let payload = String::from_utf8(rig.web_payload()).unwrap();
+    assert!(payload.contains(r#""status":"completed""#) && payload.contains(r#""share":null"#), "{payload}");
+    assert!(!payload.contains("topsecret") && !payload.contains("a=b") && !payload.contains('\n'));
+
+    let files = format!("/api/jobs/{id}/files");
+    assert_eq!(b.call("GET", &files, Value::Null).await.1, json!({ "files": [{ "file": 1, "name": "clip.mp4", "size": 5000 }] }));
+    let (_, r) = b.call("GET", &format!("/api/jobs/{id}/details"), Value::Null).await;
+    assert_eq!(r["files"][0]["path"], "clip.mp4");
+    let play = async |v| rig.resolve_media(serde_json::from_value(v).unwrap()).await;
+    let src = play(json!({ "kind": "job", "job": id })).await.unwrap();
+    assert!(src.name == "clip.mp4" && format!("{src:?}").contains(&format!("{out:?}")), "{src:?}");
+    assert!(play(json!({ "kind": "job", "job": id, "file": 2 })).await.is_err());
+    assert!(play(json!({ "kind": "disk", "path": "/etc/passwd" })).await.is_err());
+
+    let act = |action: &str| json!({ "ids": [id, "nope"], "action": action, "purge": true });
+    let (_, r) = b.call("POST", "/api/jobs/action", act("remove")).await;
+    assert!(r["ok"] == 1 && r["failed"][0]["source"] == "nope", "{r}");
+    assert!(!rig.out("clip.mp4").exists());
+    assert_eq!(b.call("POST", "/api/jobs/action", act("explode")).await.0, 400);
+    assert_eq!(b.call("GET", &files, Value::Null).await.0, 409);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_added_and_browsed_from_the_page() {
+    let files = dav(vec![("/film.mkv", body(100)), ("/Sub/x.bin", body(10))]);
+    let srv = serve(move |q| files(&q)).await;
+    let rig = rig().await;
+    let b = web(&rig).await;
+    let new = |name: &str| json!({ "name": name, "url": srv.url("/dav"), "username": "u", "password": "p" });
+    assert_eq!(b.call("POST", "/api/connections", new("my nas")).await.0, 400);
+    let (_, r) = b.call("POST", "/api/connections", new("nas")).await;
+    assert!(r[0]["name"] == "nas" && r[0].get("password").is_none(), "{r}");
+    let (_, r) = b.call("GET", "/api/webdav/list?conn=nas&path=", Value::Null).await;
+    let names: Vec<_> = r["entries"].as_array().unwrap().iter().map(|e| (e["name"].as_str().unwrap(), e["dir"] == true)).collect();
+    assert_eq!((names, &r["path"]), (vec![("Sub", true), ("film.mkv", false)], &"/".into()));
+    let want = json!({ "conn": "nas", "paths": ["/film.mkv"], "output": paths::to_string(&rig.out("dl")) });
+    let (_, r) = b.call("POST", "/api/webdav/download", want).await;
+    rig.completed(r["started"][0].as_str().unwrap()).await;
+    assert!(rig.out("dl/film.mkv").exists());
+    let film = serde_json::from_value(json!({ "kind": "webdav", "conn": "nas", "path": "/film.mkv" })).unwrap();
+    let src = rig.resolve_media(film).await.unwrap();
+    assert_eq!((src.name.as_str(), src.auth.as_str()), ("film.mkv", "Basic dTpw"));
+    assert_eq!(b.call("DELETE", "/api/connections/nas", Value::Null).await, (200, json!([])));
+    assert_eq!(b.call("DELETE", "/api/connections/nas", Value::Null).await.0, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_a_folder_from_the_page() {
+    let rig = rig().await;
+    let b = web(&rig).await;
+    let form = |host: &str| json!({ "dir": paths::to_string(&rig.out("")), "host": host, "port": free_port() });
+    let (status, r) = b.call("POST", "/api/share", form("")).await;
+    assert!(status == 400 && r["error"].as_str().unwrap().contains("without a username and password"), "{r}");
+    let (_, r) = b.call("POST", "/api/share", form("127.0.0.1")).await;
+    let url = r["urls"][0].as_str().unwrap().to_string();
+    assert_eq!(reqwest::get(&url).await.unwrap().status(), 200);
+    let payload: Value = serde_json::from_slice(&rig.web_payload()).unwrap();
+    assert_eq!(payload["share"], r);
+    let (_, r) = b.call("POST", "/api/share", form("127.0.0.1")).await;
+    assert!(r["error"].as_str().unwrap().starts_with("already sharing"));
+    b.call("DELETE", "/api/share", Value::Null).await;
+    assert!(rig.share_state().is_none());
+    testutil::closed(url.trim_start_matches("http://").trim_end_matches('/')).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_file_sent_by_the_browser() {
+    let rig = rig().await;
+    let b = web(&rig).await;
+    let send = async |name: &str, data: Vec<u8>| {
+        let r = reqwest::Client::new().post(format!("{}/api/torrent/upload?name={name}", b.base)).header("cookie", &b.cookie);
+        let r = r.body(data).send().await.unwrap();
+        (r.status().as_u16(), r.json::<Value>().await.unwrap())
+    };
+    let (_, r) = send("..%2F..%2Fmy%20film.torrent", b"d4:infoe".into()).await;
+    let path = PathBuf::from(r["path"].as_str().unwrap());
+    assert_eq!(path.parent().unwrap(), rig.dir.path().join("uploads"));
+    assert!(path.to_str().unwrap().ends_with("-my_film.torrent"));
+    assert_eq!(std::fs::read(path).unwrap(), b"d4:infoe");
+    for bad in [vec![], b"<html>".to_vec(), vec![b'd'; (16 << 20) + 1]] {
+        assert_eq!(send("a.torrent", bad).await.0, 400);
+    }
+}
+
+/// Most sites hand out a link to one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_from_a_link() {
+    let (rig, seed) = (rig().await, crate::torrent::tests::seed().await);
+    let b = web(&rig).await;
+    let data = std::fs::read(&seed.torrent).unwrap();
+    let srv = serve(move |r| match &r.path[..] {
+        "/My%20Show.torrent" => Reply::ok(data.clone()),
+        "/page.torrent" => Reply::ok("<html>"),
+        _ => Reply::status(404),
+    })
+    .await;
+    let list = async |path: &str| b.call("POST", "/api/torrent/files", json!({ "source": srv.url(path) })).await.1;
+    let r = list("/My%20Show.torrent?id=7").await;
+    assert!(r["name"] == "Show" && r["files"].as_array().unwrap().len() == 3, "{r}");
+    let path = r["source"].as_str().unwrap().to_string();
+    assert!(path.ends_with("-My_Show.torrent"), "{path}");
+    assert_eq!(list("/page.torrent").await["error"], "that isn't a .torrent file");
+    assert_eq!(list("/gone.torrent").await["error"], "fetching the .torrent: the server answered 404 Not Found");
+
+    let form = json!({ "type": "torrent", "links": [srv.url("/My%20Show.torrent")], "output": paths::to_string(&rig.out("")) });
+    let (_, r) = b.call("POST", "/api/jobs", form).await;
+    rig.until(r["started"][0].as_str().unwrap(), "known by its name", |v| !v.job.resolved_paths.is_empty()).await;
+    let payload: Value = serde_json::from_slice(&rig.web_payload()).unwrap();
+    let job = &payload["jobs"][0];
+    assert_eq!((job["name"].as_str(), job["source"].as_str()), (Some("Show"), Some(&path[..])), "{payload}");
+}
+
+#[tokio::test]
+async fn the_new_download_form() {
+    let rig = rig().await;
+    let out = || paths::to_string(&rig.out("new"));
+    let form = |kind: &str, links: &[&str]| AddForm {
+        kind: kind.into(),
+        links: links.iter().map(|l| l.to_string()).collect(),
+        output: out(),
+        ..Default::default()
+    };
+    let social = AddForm { preset: "720p".into(), rate: "2M".into(), ..form("social", &[" https://a/watch ", "", "# no", "https://b"]) };
+    let r = social.requests().await.unwrap();
+    assert_eq!((r.len(), r[0].cmd, r[0].source.as_str(), r[0].limit_rate), (2, Cmd::AddSocial, "https://a/watch", 2 << 20));
+    assert!(!r[0].format.is_empty() && r[0].output == out() && rig.out("new").is_dir());
+
+    let limits =
+        AddForm { torrent_files: "1,3-4".into(), seed_ratio: 1.5, seed_time: "1h30m".into(), via: "p2p".into(), ..Default::default() };
+    let t = AddForm { kind: "torrent".into(), links: vec![MAGNET.into()], output: out(), ..limits };
+    let o = t.requests().await.unwrap().remove(0).options;
+    assert_eq!((o.torrent_files.as_str(), o.seed_ratio, o.seed_time_sec, o.via.as_str()), ("1,3-4", 1.5, 5400, "p2p"));
+
+    let r = form("url", &["https://a/x.bin", "https://b/x.bin"]).requests().await.unwrap();
+    assert_eq!(r[1].output, paths::to_string(&rig.out("new").join("x (2).bin")));
+    assert_eq!(r[0].concurrency, 4);
+
+    let url = || form("url", &["https://a/b.c"]);
+    let torrent = || form("torrent", &[MAGNET]);
+    for (why, bad) in [
+        ("no links", form("url", &["#"])),
+        ("rate", AddForm { rate: "fast".into(), ..url() }),
+        ("checksum", AddForm { sha256: "abc".into(), ..url() }),
+        ("checksum for two", AddForm { sha256: "a".repeat(64), ..form("url", &["https://a/b.c", "https://a/d.c"]) }),
+        ("header", AddForm { headers: vec!["no colon".into()], ..url() }),
+        ("cookies file", AddForm { cookies_file: out() + "/nope", ..url() }),
+        ("files", AddForm { torrent_files: "5-2".into(), ..torrent() }),
+        ("seed time", AddForm { seed_time: "soon".into(), ..torrent() }),
+        ("seed time without a unit", AddForm { seed_time: "30".into(), ..torrent() }),
+        ("seed ratio", AddForm { seed_ratio: -1.0, ..torrent() }),
+        ("type", form("ftp", &["x"])),
+        ("quality", AddForm { preset: "8k".into(), ..form("social", &["https://a"]) }),
+    ] {
+        assert!(bad.requests().await.is_err(), "{why}");
+    }
+}

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/haritejakoduri/godl/actions/workflows/ci.yml/badge.svg)](https://github.com/haritejakoduri/godl/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/haritejakoduri/godl)](https://github.com/haritejakoduri/godl/releases/latest)
-[![Go version](https://img.shields.io/github/go-mod/go-version/haritejakoduri/godl)](go.mod)
+[![Rust version](https://img.shields.io/badge/rust-1.89%2B-orange)](Cargo.toml)
 [![License: MIT](https://img.shields.io/github/license/haritejakoduri/godl)](LICENSE)
 
 A terminal download manager for direct HTTP(S) links, BitTorrent,
@@ -21,7 +21,7 @@ full-screen TUI dashboard shows live progress across all of them.
 
 Grab the latest build for your OS and architecture from the
 [Releases page](https://github.com/haritejakoduri/godl/releases/latest).
-Every binary is a single static file with no runtime dependencies.
+Every one is a single file with no runtime dependencies.
 
 | | x86-64 | ARM 64-bit | ARM 32-bit |
 |---|---|---|---|
@@ -30,11 +30,18 @@ Every binary is a single static file with no runtime dependencies.
 | **Windows** | `godl-setup-<v>.exe` | `godl-<v>-windows-arm64.exe` | — |
 
 The ARM builds cover a Raspberry Pi, an ARM NAS or VPS, and a Windows
-on ARM machine. They also cover **Android**: godl runs under
-[Termux](https://termux.dev) using the `linux-arm64` binary, which
-needs no glibc to link against. There is no Android app — on a phone you would normally use godl's web interface instead,
-pointed at a godl running on a computer or NAS (see
-[`godl web`](#godl-web--the-web-interface)).
+on ARM machine. They also run on Android under
+[Termux](https://termux.dev), needing no glibc to link against.
+
+**Android** has an app, `godl-<v>-android.apk`, for Android 8 and later
+on arm64: godl's own web interface around a godl running on the phone
+itself. Share a link to it from any other app, YouTube or TikTok
+included, or open a magnet link; downloads go to `Download/godl`, carry
+on when you leave the app, and open in the phone's own apps.
+
+You can also use the web interface of a godl running on a computer or
+NAS (see [`godl web`](#godl-web--the-web-interface)), which is the way
+to do it on an iPhone.
 
 On a phone that page is an ordinary web page, and on **iOS** Safari's
 *Add to Home Screen* turns it into a standalone app. On **Android**,
@@ -61,6 +68,14 @@ code-signing certificate. To proceed: click **More info**, then **Run
 anyway**.
 
 To uninstall: **Settings → Apps → godl → Uninstall**.
+
+### Android
+
+Download `godl-<version>-android.apk` on the phone and open it. Android
+asks once whether the browser or file manager you opened it with may
+install apps. A newer version installs over the old one and keeps your
+downloads and settings. The app isn't on Google Play, which doesn't allow
+apps that download from YouTube.
 
 ### Linux (Debian/Ubuntu)
 
@@ -99,7 +114,8 @@ cd godl
 ./scripts/install.sh
 ```
 
-Builds from source (requires Go 1.25+) and installs to `~/.local/bin`
+Builds from source (requires Rust 1.89+ and a C compiler, see
+[below](#building-from-source)) and installs to `~/.local/bin`
 (override with `GODL_INSTALL_DIR`). Re-run anytime to update.
 
 ```sh
@@ -166,12 +182,7 @@ downloads to land somewhere else by default.
 `-R`/`--limit-rate` (on `url`, `social`, `torrent`, and `webdav`) caps
 that job's own transfer speed, e.g. `-R 500K` or `-R 2M` (accepts a bare
 byte count too). Each job's cap is independent and survives pause/
-resume/retry — with one exception: anacrolix/torrent, the BitTorrent
-library godl uses, only supports a rate limit shared across its whole
-client rather than one per torrent, so `-R` on `godl torrent` really
-means "cap every currently-active torrent job at this combined rate,"
-not just the one you passed it to. A job that doesn't pass `-R` at all
-falls back to the Settings tab's **default rate limit** (see `godl
+resume/retry. A job that doesn't pass `-R` at all falls back to the Settings tab's **default rate limit** (see `godl
 status` below), if one's set — `-R` always wins when both are present.
 
 ### `godl url` — direct HTTP(S) downloads
@@ -211,8 +222,8 @@ Headers and cookies go on every request the job makes — the size
 probe, the filename lookup and each chunk — and are saved with the job,
 so pause/resume/retry keep sending them (the cookies file is re-read on
 each start, so refreshing it and retrying just works). A redirect to a
-different domain drops `Cookie`/`Authorization`, as Go's HTTP client
-always does, so they can't leak to a third-party host.
+different domain drops `Cookie`/`Authorization`, so they can't leak to
+a third-party host.
 
 #### Many links at once
 
@@ -249,10 +260,14 @@ godl social <link> -p worst        # lowest quality (quick preview/test)
 godl social <link> -p audio        # audio only, best available quality
 ```
 
+A cap goes by a picture's shorter side, so an upright video of 720x1280
+is 720p too. A link that has nothing that small gets the smallest it has.
+
 YouTube now hides its streams behind a small script the client has to
 run, so yt-dlp needs a JavaScript runtime: godl hands it deno, node or
 bun if one is installed, and otherwise downloads and verifies its own
-copy of deno the first time it's needed.
+copy of deno the first time it's needed. (The Android app comes with
+QuickJS.)
 
 `godl social --list-presets` prints the full list. For full control,
 `-f`/`--format` instead passes a selector straight through to yt-dlp
@@ -293,19 +308,21 @@ One of the two players has to be installed already; yt-dlp doesn't —
 godl hands the player its own copy. In `godl status`, the `n` wizard's
 "Play" type does the same thing.
 
-[yt-dlp](https://github.com/yt-dlp/yt-dlp) and, if a format needs muxing
-separate video/audio streams, [ffmpeg](https://ffmpeg.org) are
-auto-downloaded and self-managed by godl on first use where prebuilt
-builds exist for your machine — no manual setup required, and no
-dependency on (or interference from) anything already on your `PATH`;
-`godl update` keeps both current from then on.
+[yt-dlp](https://github.com/yt-dlp/yt-dlp) and, for muxing separate
+video/audio streams or taking the sound out of a video,
+[ffmpeg](https://ffmpeg.org) are auto-downloaded and self-managed by
+godl on first use where prebuilt builds exist for your machine — no
+manual setup required, and no dependency on (or interference from)
+anything already on your `PATH`; `godl update` keeps both current from
+then on.
 
 Where they don't exist, godl uses one you have installed instead.
 That covers more machines than it sounds: yt-dlp publishes standalone
 builds for Linux, macOS and Windows but not Android, and the ffmpeg
 builds godl manages are **x86-64 Linux and Windows only** — so on a
-Mac, a Raspberry Pi, an ARM server or a phone, ffmpeg has to come from
+Mac, a Raspberry Pi, an ARM server or in Termux, ffmpeg has to come from
 you (`brew install ffmpeg`, `apt install ffmpeg`, `pkg install ffmpeg`).
+The Android app has its own.
 godl says which it used. If neither exists, it says that too, rather
 than reporting it as "not found on `PATH`" without having looked.
 
@@ -318,7 +335,7 @@ becomes occasional lines instead of carriage returns.
 
 ### `godl torrent` — BitTorrent downloads
 
-Takes a magnet link or `.torrent` file.
+Takes a magnet link, a `.torrent` file or a link to one.
 
 **Pick files.** `--list-files` shows what's inside, numbered, without
 downloading any content (for a magnet link godl first fetches the file
@@ -332,10 +349,10 @@ godl torrent <magnet> --files 2,5-7
 godl torrent <magnet> --files "*.mkv,Extras/*"
 ```
 
-Both the dashboard's `n` wizard and the web interface's Torrent tab do
-this for you: once a torrent is entered (or a `.torrent` uploaded), its
-whole file list appears with every file ticked, to untick, clear (`n` /
-None) or tick all again (`a` / All).
+Both the dashboard's `n` wizard and the web interface do this for you:
+once a torrent is entered (or a `.torrent` opened), its whole file list
+appears with every file ticked, to untick, clear (`n` / None) or tick
+all again (`a` / All).
 
 Progress, ETA and completion then count only the selected files. (Data
 at the very edge of a selected file can share a piece with its
@@ -364,7 +381,7 @@ godl torrent <magnet> --torbox
 godl torrent <magnet> --p2p       # past TorBox, when it's the default
 ```
 
-The dashboard's `n` wizard and the web interface's Torrent tab ask
+The dashboard's `n` wizard and the web interface ask
 "Download with: TorBox / This computer" as soon as a key is saved
 (the web page also says whether TorBox already has the torrent), and
 "Use TorBox for new torrents" makes TorBox the pre-picked choice.
@@ -600,13 +617,12 @@ navigating away or quitting mid-edit):
   every concurrently active job of either type draws from the exact
   same token bucket, so total throughput across all of them together
   never exceeds this value no matter how many are running. `torrent`
-  (anacrolix/torrent only exposes one client-wide limiter, not a
-  per-job one — see `-R`'s own torrent caveat below) and `social`
-  (yt-dlp, a subprocess capped via its own `--limit-rate`) can't share
-  that bucket, so each such job is instead individually capped at this
-  rate (or its own `-R`/default, if lower) — meaning a torrent or
-  social job running alongside url/webdav ones can still push combined
-  throughput over this ceiling, even though no single job exceeds it.
+  jobs share a second one of the same size between them, inside the
+  BitTorrent library, and `social` ones (yt-dlp, a subprocess capped via
+  its own `--limit-rate`) can't share any, so each is individually
+  capped at this rate (or its own `-R`/default, if lower) — meaning
+  torrents or social jobs running alongside url/webdav ones can still
+  push combined throughput over this ceiling.
   Empty means unlimited.
 - **Auto-retry on failure** — a job that fails (not one you paused or
   canceled) is automatically re-queued after a backoff delay (5s, 15s,
@@ -644,9 +660,17 @@ unattended" that would make it safe to forget about.
 
 Everything the dashboard does, in a window of its own: the live
 download list with bulk pause/resume/retry/cancel/remove, new downloads
-(links, videos, torrents with a file picker, `.torrent` upload), the
-WebDAV browser, sharing a folder, and settings — plus a video player
-built into the page.
+(links, videos, torrents with a file picker), the WebDAV browser,
+sharing a folder, and settings — plus a video player built into the
+page.
+
+It's one page for every screen. On a phone its sections sit along the
+bottom, within reach of a thumb; on a tablet they move to the side; and
+on a desktop a download opens beside the list, which has columns to sort
+by. It follows the device's light or dark setting. Paste a link anywhere
+on the page, or drop a link or a `.torrent` file on it, to add a
+download; `/` searches, and the player takes the usual keys (space,
+arrows, `f`, `m`).
 
 ```sh
 godl web                                  # turn it on if needed, and open its window
@@ -662,9 +686,9 @@ and its own entry in the dock or taskbar. That window comes from a
 Chromium-family browser (Chrome, Edge, Chromium, Brave, Vivaldi) in app
 mode, which is why it may not be the browser you have set as default —
 godl asks for a window, and only those can give one. There is no
-embedded browser inside godl: shipping one would mean cgo on every
-platform and a WebKitGTK dependency on Linux, and godl would stop being
-a single file you can download and run. Where no such browser exists —
+embedded browser inside godl: shipping one would mean a WebKitGTK
+dependency on Linux, and godl would stop being a single file you can
+download and run. Where no such browser exists —
 a Mac with only Safari, say — it opens as an ordinary tab, which is
 what godl did everywhere before 0.9.2.
 
@@ -729,13 +753,13 @@ files. Changing language or seeking restarts that stream at the current
 position. Sites that slow down long downloads (YouTube) are fetched in
 10 MB pieces, as yt-dlp does, so playback stays well ahead. If a site
 asks you to sign in (YouTube's "confirm you're not a bot"), enter the
-browser you're signed in with under Watch a link — its login is read on
-the godl machine by yt-dlp, the same as `--cookies-from-browser`. When the browser can't decode the picture (HEVC in some
-browsers, or iPhone/iPad Safari), the player says so and offers a
-**stream link** to paste into VLC or another app (the original file,
-with every language and subtitle in it; for a web link, a Matroska
-stream carrying every audio language) and a **download link**. Those
-links work for 12 hours.
+browser you're signed in with under *Just watch* — its login is read on
+the godl machine by yt-dlp, the same as `--cookies-from-browser`. When
+the browser can't decode the picture (HEVC in some browsers), the player
+says so and offers an **address** to paste into VLC or another app (the
+original file, with every language and subtitle in it; for a web link, a
+Matroska stream carrying every audio language) and a **download**
+button. Those links work for 12 hours.
 
 It's a control panel, not part of the download path: with nobody
 looking at the page it does no work at all, one shared feed serves
@@ -826,7 +850,7 @@ godl update
 
 Self-update downloads and verifies the platform's raw release binary
 (the same sha256-against-GitHub's-own-digest check described in
-`internal/ghrelease`'s doc comment) and swaps it in for the currently
+`src/ghrelease.rs`) and swaps it in for the currently
 running one — safe to do even while other godl commands are running,
 since replacing the file at a path doesn't disturb whatever already
 has it open; only the *next* invocation sees the new binary. This only
@@ -848,7 +872,7 @@ works where there's a raw binary to swap in, though:
   `sudo apt update && sudo apt upgrade` instead.
 - Any other platform without a published raw binary falls back to
   pointing you at the Releases page too. The ones that do have one are
-  listed in `rawAssets` in `internal/selfupdate`, which a test checks
+  listed in `RAW` in `src/selfupdate.rs`, which a test checks
   against the build scripts so the two cannot drift — that drift is
   what once left every Intel Mac being told no update existed.
 
@@ -861,98 +885,124 @@ godl runs as two processes: the `godl` binary you type commands into,
 and a background daemon it starts on first use that owns every job's
 lifetime — so downloads keep running after the terminal closes. They
 talk over a Unix socket (newline-delimited JSON; see
-`internal/daemon/protocol.go`).
+`src/daemon/protocol.rs`), on Windows too.
 
 ```
-main.go            → cmd.Execute()
-cmd/               cobra commands and plain-CLI output only
-tui/               the terminal dashboard (bubbletea)
-internal/
+src/
+  main.rs          → cmd::main()
+  cmd/             the command line (clap) and its plain output only
+  tui/             the terminal dashboard (ratatui)
+  tray/            the tray icon: over D-Bus on Linux (ksni), native on
+                   Windows and macOS (tray-icon)
+  webui/ guide     the web interface and the user guide, pages included
   daemon/          the background daemon: job lifecycle, scheduling,
                    settings, and the socket protocol
-  store/           sqlite persistence for jobs and settings
+  store            sqlite persistence for jobs and settings
   downloader/      chunked HTTP(S) transfers, resume, checksums
-  torrentmgr/      BitTorrent, wrapping anacrolix/torrent: file
-                   selection, seeding stats, readers for streaming
-  ytdlp/ ffmpeg/   the yt-dlp and ffmpeg binaries godl manages, or
+  torrent/         BitTorrent, on librqbit: file selection, seeding
+                   stats, readers for streaming
+  ytdlp ffmpeg     the yt-dlp and ffmpeg binaries godl manages, or
                    finds installed where it has none to manage
+  android          what the Android app (android/) calls
   webdav/          WebDAV client: PROPFIND, recursive walk, download
-  fileserver/      `godl serve` — the other direction: serve a local
+  fileserver       `godl serve` — the other direction: serve a local
                    directory over HTTP(S) and WebDAV
-  connections/     saved WebDAV connection profiles
-  format/ social/  helpers shared by every front end
-  urlname/ paths/
-  httpx/           HTTP clients, with the timeouts and pooling that
+  connections      saved WebDAV connection profiles
+  httpx            HTTP clients, with the timeouts and pooling that
                    transfers and metadata fetches each need
-  reqhdr/          a job's extra headers and cookies.txt cookies,
+  reqhdr           a job's extra headers and cookies.txt cookies,
                    matched to each request's URL
-  ratelimit/ mpv/ notify/ ghrelease/ selfupdate/ version/
+  desktop autostart      the application menu and the login entry
+  selfupdate ghrelease   `godl update`
+  format social urlname paths limiter mpv notify …
+installer/         godl-setup.exe
+build.rs           the icon and version inside the Windows programs
+vendor/            two dependencies with changes they need; see their GODL.md
+tests/             the built binary, end to end
 ```
 
-The dependency direction is one-way and enforced by a test
-(`tui/boundary_test.go`): **`cmd` → `tui` → `internal/…`**, and nothing
-under `internal/` imports either front end. `tui` exposes exactly one
-function, `tui.Run()`. That's what keeps a second front end — a GUI —
-a matter of adding a sibling package that drives the same daemon client
-and the same `internal/format` helpers, rather than untangling the
+The dependency direction is one-way: **the front ends (`cmd`, `tui`,
+`tray`, `webui`) → everything else**, and nothing else imports a front
+end but the daemon, which serves the web interface. `tui` exposes
+exactly one function, `tui::run()`. That's what keeps a further front
+end a matter of adding a sibling module that drives the same daemon
+client and the same `format` helpers, rather than untangling the
 terminal UI from the core first.
 
 ## Building from source
 
 ```sh
-go build -trimpath -ldflags="-s -w" -o godl .
+cargo build --release      # target/release/godl
+cargo test
 ```
 
-Requires Go 1.25+. To build every release artifact (cross-platform
-binaries, the Windows installer, the `.deb`, and the `.rpm`) into
-`dist/`:
+Requires [Rust](https://rustup.rs) 1.89+ and a C compiler, for sqlite
+and the TLS library.
+
+To build every release artifact (binaries for each platform, the
+Windows installer, the `.deb`s, and the `.rpm`s) into `dist/`, on a
+Linux machine:
 
 ```sh
+pip install -r scripts/requirements.txt     # Zig and cargo-zigbuild
+sudo apt install fakeroot dpkg-dev rpm      # for the packages
 ./scripts/build-all.sh
 ```
 
-The macOS binaries are built separately, **on a Mac**, because the tray
-needs Cocoa and therefore cgo and the macOS SDK:
+Zig stands in for a C cross-compiler and linker for every one of those
+targets. The Linux binaries are static, against musl, which is what
+lets them run on any distribution and under Termux.
+
+The macOS binaries are built separately, **on a Mac**, because linking
+them takes Apple's SDK:
 
 ```sh
 ./scripts/build-darwin.sh
 ```
 
-It refuses to emit a binary whose tray resolved to the stub, so a macOS
-build silently missing the tray can't ship. CI builds both halves on
-every PR — Linux and the cross-compiles on `ubuntu-latest`, macOS on
-`macos-latest`.
+CI builds both halves on every PR, and runs the tests on Linux, macOS
+and Windows. The version is the one in `Cargo.toml`; raising it on
+master is what publishes a release.
 
-### Android — development builds only
+### Building the Android app
 
 ```sh
-./scripts/build-android.sh      # android/arm64, suffixed -dev
+ANDROID_HOME=… ANDROID_NDK_HOME=… ./scripts/build-android.sh
 ```
 
-**These are development builds and nothing more.** They are not
-released, not supported, and have never been run on a phone — by
-anyone. The file name says `-dev` so that stays obvious wherever one
-ends up. No Android artifact appears on the Releases page and the
-release workflow does not build one.
+The app is `android/`: a window (`MainActivity`) on the web interface and
+a service (`DaemonService`) that keeps the process alive while there are
+downloads. godl itself is a library in it, entered through
+`src/android.rs`. It's built with the SDK's own tools, without Gradle.
 
-What this is for: godl's core compiles for Android, and CI checks that
-it still does, so that whoever eventually embeds it in a real app —
-gomobile, in practice — does not start by fixing a build that rotted
-months earlier. Nothing is published because a bare Android executable
-has no shell to run it from.
+For video sites it also needs Python, ffmpeg and a JavaScript engine, as
+Android has none and runs only programs that came with an app.
+`scripts/android-parts.sh` fetches their sources, or for Python a build
+for Android, checks them against the checksums in it, and builds what the
+app uses of them. yt-dlp itself is fetched and updated by godl, as it is
+everywhere; `android/python/launch.py` runs it. Licences are in
+[`android/licences.txt`](android/licences.txt), and complete in the app's
+package.
 
-Running godl on a phone *today* means [Termux](https://termux.dev),
-which uses the ordinary `linux-arm64` binary and needs none of this.
+Android only updates an app from one signed with the same key. Make one
+once, and keep it safe — without it nobody who has the app can update:
 
-Two things make Android different from Linux, both handled in the
-script and explained there: Go satisfies the `linux` build constraint
-on Android as well, which is why the tray's build tag names android
-explicitly, and the torrent stack's Android networking shim needs
-`-checklinkname=0` to link. Only arm64 builds without the NDK.
+```sh
+keytool -genkeypair -keystore godl.keystore -alias godl -keyalg RSA -keysize 4096 -validity 20000
+```
 
-The rest of the Linux platform glue — desktop entries, autostart, the
-terminal dashboard — is selected on Android too and does nothing
-useful there. It compiles and nothing on a phone reaches it; it wants
-revisiting when there is an app to test against.
+The release workflow takes it from two repository secrets,
+`ANDROID_KEYSTORE_BASE64` (`base64 -w0 godl.keystore`) and
+`ANDROID_KEYSTORE_PASSWORD`, and leaves the app out of releases until
+they're there. Without a key, the script signs with a throwaway one and
+names the result `-debug`.
 
 See `scripts/` for the individual build/install/uninstall scripts.
+
+## License
+
+[MIT](LICENSE). The web interface is set in Atkinson Hyperlegible Next
+by the Braille Institute, under the SIL Open Font License
+([`font-license.txt`](src/webui/static/font-license.txt)). The Android app
+comes with other programs, under [their own
+licences](android/licences.txt).

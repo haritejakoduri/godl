@@ -1,0 +1,285 @@
+use std::{collections::HashSet, time::Duration};
+
+use axum::routing::any;
+use regex::Regex;
+use tokio::net::TcpListener;
+
+use super::*;
+
+struct Site {
+    addr: std::net::SocketAddr,
+    server: httpserve::Server,
+}
+
+const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+async fn site(app: Router) -> Site {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    Site { addr: l.local_addr().unwrap(), server: httpserve::Server::start(l, None, app) }
+}
+
+/// Answers everything it lets through with "ok".
+async fn guarded(auth: Auth) -> Site {
+    let mut open = PUBLIC_PATHS.to_vec();
+    open.push(LINK_PREFIX);
+    site(guard(auth, open, Router::new().fallback(any(|| async { "ok" })))).await
+}
+
+fn local() -> Auth {
+    Auth::Token(TOKEN.into())
+}
+
+fn network() -> Auth {
+    Auth::Password { username: "alice".into(), password: "pw".into() }
+}
+
+impl Site {
+    async fn ask(&self, method: Method, path: &str, headers: &[(&str, &str)]) -> reqwest::Response {
+        let c = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        let mut r = c.request(method, format!("http://{}{path}", self.addr));
+        for (k, v) in headers {
+            r = r.header(*k, *v);
+        }
+        r.send().await.unwrap()
+    }
+
+    async fn status(&self, method: Method, path: &str, headers: &[(&str, &str)]) -> u16 {
+        self.ask(method, path, headers).await.status().as_u16()
+    }
+}
+
+/// alice:pw
+const LOGIN: (&str, &str) = ("authorization", "Basic YWxpY2U6cHc=");
+
+#[tokio::test]
+async fn local_mode_takes_the_token_once_and_then_a_cookie() {
+    let s = guarded(local()).await;
+    let get = async |path: &str, h: &[(&str, &str)]| s.status(Method::GET, path, h).await;
+    assert_eq!(get("/api/state", &[]).await, 401);
+    assert_eq!(get("/api/state", &[("cookie", "godl_web=wrong")]).await, 401);
+    assert_eq!(get("/api/state", &[("cookie", &format!("other=1; godl_web={TOKEN}"))]).await, 200);
+    assert_eq!(get("/?token=nope", &[]).await, 401);
+    assert_eq!(s.status(Method::POST, &format!("/?token={TOKEN}"), &[]).await, 401);
+
+    let r = s.ask(Method::GET, &format!("/?token={TOKEN}"), &[]).await;
+    assert_eq!((r.status().as_u16(), r.headers()["location"].as_bytes()), (303, &b"/"[..]));
+    // Kept past the browser's exit: an installed godl starts without the
+    // token.
+    let cookie = r.headers()["set-cookie"].to_str().unwrap();
+    assert_eq!(cookie, format!("godl_web={TOKEN}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict"));
+    let r = s.ask(Method::GET, &format!("//evil.example/?token={TOKEN}"), &[]).await;
+    assert_eq!(r.headers()["location"], "/evil.example/");
+}
+
+#[tokio::test]
+async fn network_mode_takes_a_password() {
+    let s = guarded(network()).await;
+    let r = s.ask(Method::GET, "/", &[]).await;
+    assert_eq!((r.status().as_u16(), r.headers()["www-authenticate"].as_bytes()), (401, &b"Basic realm=\"godl\""[..]));
+    // alice:nope
+    assert_eq!(s.status(Method::GET, "/", &[("authorization", "Basic YWxpY2U6bm9wZQ==")]).await, 401);
+    assert_eq!(s.status(Method::GET, "/", &[("cookie", "godl_web=")]).await, 401);
+    let r = s.ask(Method::GET, "/", &[LOGIN]).await;
+    assert_eq!(r.status(), 200);
+    assert!(r.headers()["content-security-policy"].to_str().unwrap().starts_with("default-src 'self'"));
+    assert_eq!(r.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+}
+
+#[tokio::test]
+async fn other_websites_are_refused() {
+    let s = guarded(network()).await;
+    for (host, want) in [
+        ("evil.example:8787", 403),
+        ("evil.example", 403),
+        ("127.0.0.1.evil.example", 403),
+        ("localhost:8787", 200),
+        ("192.168.1.5:8787", 200),
+        ("192.168.1.5", 200),
+        ("[::1]:8787", 200),
+    ] {
+        assert_eq!(s.status(Method::GET, "/", &[LOGIN, ("host", host)]).await, want, "{host}");
+    }
+    assert_eq!(s.status(Method::GET, "/s/x/y", &[("host", "evil.example")]).await, 403, "links too");
+    let post = async |origin: &str| s.status(Method::POST, "/api/jobs", &[LOGIN, ("origin", origin)]).await;
+    assert_eq!(post("http://evil.example").await, 403);
+    assert_eq!(post("null").await, 403);
+    assert_eq!(post(&format!("http://{}", s.addr)).await, 200);
+    assert_eq!(s.status(Method::POST, "/api/jobs", &[LOGIN]).await, 200, "curl sends none");
+}
+
+#[tokio::test]
+async fn only_what_installing_needs_is_open() {
+    for auth in [local(), network()] {
+        let s = guarded(auth).await;
+        for p in ["/manifest.webmanifest", "/icon-192.png", "/favicon.ico", "/s/token/film.mkv"] {
+            assert_eq!(s.status(Method::GET, p, &[]).await, 200, "{p}");
+        }
+        for p in ["/", "/index.html", "/app.js", "/api/state", "/godl.crt"] {
+            assert_eq!(s.status(Method::GET, p, &[]).await, 401, "{p}");
+        }
+    }
+}
+
+#[test]
+fn the_token_is_kept_and_private() {
+    let d = tempfile::tempdir().unwrap();
+    let tok = token(d.path()).unwrap();
+    assert!(tok.len() >= 32);
+    assert_eq!(token(d.path()).unwrap(), tok);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(d.path().join("webui.token")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    std::fs::write(d.path().join("webui.token"), "short\n").unwrap();
+    assert_ne!(token(d.path()).unwrap(), "short");
+}
+
+fn asset(name: &str) -> &'static str {
+    let (.., data) = STATIC.iter().find(|(n, ..)| *n == name).unwrap();
+    std::str::from_utf8(data).unwrap()
+}
+
+#[tokio::test]
+async fn serves_the_page() {
+    let s = site(Router::new().fallback(static_files)).await;
+    for (path, kind) in [("/", "text/html"), ("/app.js", "text/javascript"), ("/manifest.webmanifest", "application/manifest+json")] {
+        let r = s.ask(Method::GET, path, &[]).await;
+        assert!(r.headers()["content-type"].to_str().unwrap().starts_with(kind), "{path}");
+        assert_eq!((r.status().as_u16(), r.headers()["cache-control"].as_bytes()), (200, &b"no-cache"[..]));
+    }
+    assert_eq!(s.status(Method::GET, "/nope", &[]).await, 404);
+}
+
+/// Everything in the folder is compiled in, and what a browser needs to
+/// install the page is open to it.
+#[test]
+fn no_file_is_forgotten() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/webui/static");
+    let on_disk: HashSet<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(on_disk, STATIC.iter().map(|(n, ..)| n.to_string()).collect());
+    let install = |n: &&String| *n == "manifest.webmanifest" || *n == "favicon.ico" || n.starts_with("icon-");
+    let needed: HashSet<_> = on_disk.iter().filter(install).map(|n| format!("/{n}")).collect();
+    assert_eq!(needed, PUBLIC_PATHS.iter().map(|p| p.to_string()).collect());
+}
+
+/// The page loads nothing from elsewhere and has nothing inline: its own
+/// policy would block both without a word.
+#[test]
+fn the_page_is_self_contained() {
+    for bad in [
+        r#"<script[^>]+src="(https?:)?//"#,
+        r#"<link[^>]+href="(https?:)?//"#,
+        "@import",
+        r#"url\(\s*["']?(https?:)?//"#,
+        r#"fetch\(\s*["'](https?:)?//"#,
+        "<script>",
+        "<style",
+        r#" style=""#,
+        r#" on[a-z]+=""#,
+    ] {
+        for name in ["index.html", "app.css", "app.js", "manifest.webmanifest"] {
+            let found = Regex::new(bad).unwrap().find(asset(name)).map(|m| m.as_str());
+            assert_eq!(found, None, "{name}");
+        }
+    }
+}
+
+/// Android phones that no longer get updates have a web view from 2020
+/// (Chrome 83). It skips what it doesn't know without a word, so a page
+/// that uses these falls apart there, or its script never runs.
+#[test]
+fn the_page_works_in_old_browsers() {
+    let css = [
+        r"\binset:",
+        r"(margin|padding|border|inset)-(inline|block)",
+        r":(is|where|has)\(",
+        "aspect-ratio",
+        r"color-mix\(",
+        r"\d[sdl]v[hw]\b",
+        "@(container|layer)",
+    ];
+    let js = [r"(\?\?|\|\||&&)=", r"\.(at|replaceAll|findLast|toSorted|toReversed|hasOwn)\(", "structuredClone", "randomUUID"];
+    for (name, newer) in [("app.css", &css[..]), ("app.js", &js[..])] {
+        for re in newer {
+            let found = Regex::new(re).unwrap().find(asset(name)).map(|m| m.as_str());
+            assert_eq!(found, None, "{name}");
+        }
+    }
+    // Only grids had one yet.
+    let gap = Regex::new(r"\{[^{}]*[;{\s]gap:[^{}]*").unwrap();
+    assert!(gap.find_iter(asset("app.css")).all(|m| m.as_str().contains("grid")));
+}
+
+#[test]
+fn every_id_the_script_uses_is_in_the_page() {
+    let all = |re: &str, text: &'static str| -> HashSet<&str> {
+        Regex::new(re).unwrap().captures_iter(text).map(|c| c.get(1).unwrap().as_str()).collect()
+    };
+    let (used, there) = (all(r"\$\('([\w-]+)'\)", asset("app.js")), all(r#"id="([^"]+)""#, asset("index.html")));
+    assert!(used.len() > 50);
+    let missing: Vec<_> = used.difference(&there).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// Without any one of these a browser just never offers to install it.
+#[test]
+fn the_page_can_be_installed() {
+    let m: serde_json::Value = serde_json::from_str(asset("manifest.webmanifest")).unwrap();
+    assert_eq!(m["display"], "standalone");
+    assert!(!m["start_url"].as_str().unwrap().is_empty());
+    let icons = m["icons"].as_array().unwrap();
+    assert!(icons.iter().all(|i| STATIC.iter().any(|(n, ..)| i["src"] == *n)));
+    let maskable = icons.iter().filter(|i| i["purpose"] == "maskable").count();
+    assert!(maskable > 0 && maskable < icons.len());
+    for want in [
+        r#"rel="manifest""#,
+        r#"rel="icon""#,
+        r#"rel="apple-touch-icon""#,
+        r#"name="theme-color""#,
+        r#"name="apple-mobile-web-app-capable" content="yes""#,
+        r#"name="apple-mobile-web-app-title""#,
+        r#"name="apple-mobile-web-app-status-bar-style""#,
+    ] {
+        assert!(asset("index.html").contains(want), "{want}");
+    }
+}
+
+#[tokio::test]
+async fn bad_input_is_told_as_json() {
+    let app = Router::new().route("/", axum::routing::post(async |Input(n): Input<u32>| json(n)));
+    let s = site(app).await;
+    let post = async |body: Vec<u8>| {
+        let r = reqwest::Client::new().post(format!("http://{}/", s.addr)).body(body).send().await.unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
+    };
+    assert_eq!(post(b"5".into()).await, (200, "5".into()));
+    let (status, why) = post(b"x".into()).await;
+    assert!(status == 400 && why.starts_with(r#"{"error":"bad request: "#), "{why}");
+    assert_eq!(post(vec![b' '; MAX_BODY + 1]).await.0, 400);
+}
+
+/// Closing frees the port at once but lets the request that asked for it
+/// finish, and cuts off a feed that never would.
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_server() {
+    let slow = async || {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        "done"
+    };
+    let feed = Broadcaster::new(Duration::from_secs(60), || "x".into());
+    let app = Router::new().route("/slow", any(slow)).route("/feed", any(async move || feed.subscribe().into_response()));
+    let s = site(app).await;
+    let url = |p: &str| format!("http://{}{p}", s.addr);
+    let waiting = tokio::spawn(reqwest::get(url("/slow")));
+    let mut feed = reqwest::get(url("/feed")).await.unwrap();
+    assert_eq!(feed.headers()["content-type"], "text/event-stream");
+    assert_eq!(feed.chunk().await.unwrap().unwrap(), "data: x\n\n");
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    s.server.close(Duration::from_millis(300)).await;
+    TcpListener::bind(s.addr).await.unwrap();
+    assert_eq!(waiting.await.unwrap().unwrap().text().await.unwrap(), "done");
+    let ended = tokio::time::timeout(Duration::from_secs(5), feed.chunk()).await.unwrap();
+    assert!(!matches!(ended, Ok(Some(_))));
+}

@@ -1,0 +1,116 @@
+[package]
+name = "godl"
+version = "0.11.0"
+edition = "2024"
+rust-version = "1.89"
+description = "A terminal download manager for HTTP(S), BitTorrent, yt-dlp sites and WebDAV"
+license = "MIT"
+repository = "https://github.com/haritejakoduri/godl"
+default-run = "godl"
+publish = false
+
+[lib]
+name = "godl"
+path = "src/lib.rs"
+
+[[bin]]
+name = "godl"
+path = "src/main.rs"
+
+# The Windows installer, which needs a godl.exe to carry: see
+# scripts/build-windows-installer.sh.
+[[bin]]
+name = "godl-setup"
+path = "installer/main.rs"
+required-features = ["installer"]
+
+[features]
+installer = []
+
+[dependencies]
+anyhow = "1"
+async-stream = "0.3"
+axum = { version = "0.8", default-features = false, features = ["http1", "query", "tokio", "json"] }
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+dav-server = { version = "0.12", default-features = false, features = ["localfs", "proppatch"] }
+crossterm = { version = "0.29", features = ["event-stream"] }
+futures-util = "0.3"
+hex = "0.4"
+http = "1"
+http-body-util = "0.1"
+httpdate = "1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "service"] }
+if-addrs = "0.13"
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
+liblzma = { version = "0.4", features = ["static"] }
+mime_guess = "2"
+percent-encoding = "2"
+quick-xml = "0.38"
+rand = "0.9"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream", "multipart", "system-proxy", "json", "query"] }
+rpassword = "7"
+rusqlite = { version = "0.37", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+tar = { version = "0.4", default-features = false }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-util = { version = "0.7", features = ["compat", "io", "rt"] }
+unicode-width = "0.2"
+url = "2"
+x509-parser = "0.18"
+zip = { version = "8", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.4"
+png = "0.18"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+png = "0.18"
+tray-icon = "0.29"
+tao = { version = "0.38", default-features = false }
+
+# The versions must be the ones reqwest uses: it's their state that the app
+# sets up.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
+rustls-platform-verifier = "0.7"
+
+[target.'cfg(windows)'.dependencies]
+async-io = "2"
+uds_windows = "1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.56"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+# See the GODL.md in each.
+[patch.crates-io]
+librqbit = { path = "vendor/librqbit" }
+librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }

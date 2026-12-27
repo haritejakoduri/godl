@@ -1,0 +1,89 @@
+//! Reading and changing the daemon's settings.
+
+use std::{sync::Arc, time::Duration};
+
+use anyhow::{Result, bail};
+
+use super::{Daemon, web};
+use crate::{
+    limiter,
+    store::{JobOptions, Settings, VIA_P2P, VIA_TORBOX},
+    torbox,
+};
+
+impl Daemon {
+    pub fn settings(&self) -> Settings {
+        self.settings.read().unwrap().clone()
+    }
+
+    /// Puts saved settings into effect. The global cap reaches downloads
+    /// already running: it belongs to the connection, and someone
+    /// lowering it wants their line back now.
+    pub(super) fn adopt_settings(&self, s: Settings) {
+        let cap = limiter::parse_rate(&s.global_rate_limit).unwrap_or(0);
+        self.global_limiter.set_rate(cap);
+        self.torrents.set_global_limit(cap);
+        *self.settings.write().unwrap() = s;
+    }
+
+    /// Refuses anything invalid outright, so what's saved is always
+    /// exactly what was asked for.
+    pub(super) async fn apply_settings(self: &Arc<Self>, mut s: Settings) -> Result<Settings> {
+        if s.max_concurrent < 0 {
+            bail!("max concurrent downloads can't be negative");
+        }
+        for rate in [&s.default_rate_limit, &s.global_rate_limit] {
+            if !rate.is_empty() {
+                limiter::parse_rate(rate)?;
+            }
+        }
+        if s.auto_retry_max_attempts < 1 {
+            bail!("auto-retry max attempts must be at least 1");
+        }
+        web::validate(&s)?;
+        self.check_torbox_key(&mut s).await?;
+        // Before saving: "on" with a port that's taken isn't what was
+        // asked for either.
+        self.sync_web(&s).await?;
+        if let Err(e) = self.store.save_settings(&s) {
+            let _ = self.sync_web(&self.settings()).await;
+            return Err(e);
+        }
+        self.adopt_settings(s.clone());
+        self.start_queued();
+        Ok(s)
+    }
+
+    /// Catches a mistyped key here rather than at the first torrent. Only
+    /// TorBox rejecting it counts: being unreachable isn't the key's
+    /// fault.
+    async fn check_torbox_key(&self, s: &mut Settings) -> Result<()> {
+        s.torbox_api_key = s.torbox_api_key.trim().to_string();
+        if !s.torbox_ready() || s.torbox_api_key == self.settings.read().unwrap().torbox_api_key {
+            return Ok(());
+        }
+        let client = torbox::Client::new(&s.torbox_api_key)?;
+        if let Ok(Err(e)) = tokio::time::timeout(Duration::from_secs(15), client.me()).await
+            && torbox::unauthorized(&e)
+        {
+            bail!("TorBox didn't accept that API key — copy it again from torbox.app → Settings");
+        }
+        Ok(())
+    }
+
+    /// Settles whether a new torrent goes through TorBox. The answer is
+    /// stored with the job, so a later settings change doesn't switch it
+    /// half way through.
+    pub(super) fn resolve_via(&self, o: &mut JobOptions) -> Result<()> {
+        let s = self.settings.read().unwrap();
+        match o.via.as_str() {
+            VIA_TORBOX if !s.torbox_ready() => bail!("TorBox isn't set up — add your TorBox API key in Settings first"),
+            VIA_TORBOX => {}
+            VIA_P2P => o.via.clear(),
+            "" if s.torbox_default && s.torbox_ready() => o.via = VIA_TORBOX.into(),
+            "" => {}
+            other => bail!("unknown way to fetch a torrent {other:?} (want torbox or p2p)"),
+        }
+        Ok(())
+    }
+}

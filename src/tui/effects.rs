@@ -1,0 +1,247 @@
+//! What the dashboard does off screen: requests to the daemon, WebDAV
+//! listings, starting a player. Each runs as its own task and answers
+//! with one message.
+
+use std::{path::Path, time::Duration};
+
+use anyhow::{Context, Result};
+use futures_util::TryFutureExt;
+
+use super::{anim, model::Msg};
+use crate::{
+    connections::{Book, Connection},
+    daemon::{
+        client,
+        protocol::{Cmd, FileEntry, JobView, Request, Response},
+    },
+    fileserver, jobreq, mpv, paths,
+    store::{Job, JobType, Settings},
+    urlname,
+    webdav::{self, Client, Entry},
+};
+
+pub enum Effect {
+    /// Wait for the next animation frame.
+    Tick,
+    /// One command against several jobs.
+    Jobs {
+        cmd: Cmd,
+        ids: Vec<String>,
+        purge: bool,
+    },
+    /// Start a download; `output` is still as typed.
+    Add(Request),
+    Play(Box<JobView>),
+    /// Stream a yt-dlp link without downloading it.
+    PlayLink {
+        link: String,
+        format: String,
+    },
+    PlayRemote {
+        conn: Connection,
+        path: String,
+    },
+    /// Download from a WebDAV connection.
+    Fetch {
+        conn: String,
+        output: String,
+        paths: Vec<String>,
+    },
+    /// What an overlay asked for, under its number.
+    Ask(u64, Ask),
+}
+
+/// A question from an overlay. Its [`Answer`] reaches that overlay only
+/// if it's still open.
+pub enum Ask {
+    Settings,
+    Save(Box<Settings>),
+    /// The files in a magnet link or .torrent file.
+    TorrentFiles(String),
+    JobFiles(String),
+    /// The same, after a moment.
+    RefreshJobFiles(String),
+    TorrentChoice(String),
+    SelectFiles {
+        job: String,
+        spec: String,
+    },
+    List(Client, String),
+    Serve(fileserver::Config),
+}
+
+pub enum Answer {
+    Settings(Result<Settings>),
+    Saved(Result<Settings>),
+    TorrentFiles { source: String, files: Result<(String, Vec<FileEntry>)> },
+    JobFiles(Result<Response>),
+    TorrentChoice(Result<Vec<FileEntry>>),
+    FilesSelected(Result<()>),
+    Listed { dir: String, entries: Result<Vec<Entry>> },
+    Serving(Result<fileserver::Share>),
+}
+
+const DETAILS_REFRESH: Duration = Duration::from_secs(1);
+/// What the command line uses too.
+const CONCURRENCY: i64 = 4;
+
+impl Effect {
+    pub async fn run(self) -> Msg {
+        match self {
+            Self::Tick => {
+                tokio::time::sleep(Duration::from_secs(1) / anim::FPS).await;
+                Msg::Tick
+            }
+            Self::Jobs { cmd, ids, purge } => {
+                // One at a time: these are quick, and the first failure
+                // reported is then the first one on screen.
+                let (total, mut failed) = (ids.len(), vec![]);
+                for id in ids {
+                    if let Err(e) = client::call(Request { purge, ..Request::job(cmd, &id) }).await {
+                        failed.push(e);
+                    }
+                }
+                Msg::JobsDone { total, failed }
+            }
+            Self::Add(req) => Msg::Added(add(req).await),
+            Self::Play(j) => {
+                let (target, done) = match target(&j).await {
+                    Ok((target, auth)) => (target.clone(), start(&target, auth, &j).await),
+                    Err(e) => (String::new(), Err(e)),
+                };
+                Msg::Played { target, done }
+            }
+            Self::PlayLink { link, format } => {
+                let done = mpv::play_link(&link, &format, &|_| {}).await;
+                Msg::Played { target: link, done }
+            }
+            Self::PlayRemote { conn, path } => match remote(&conn, &path) {
+                Ok((target, auth)) => Msg::Played { done: mpv::play(&target, Some(&auth)), target },
+                Err(e) => Msg::Played { target: path, done: Err(e) },
+            },
+            Self::Fetch { conn, output, paths } => {
+                let (mut started, mut err) = (0, client::ensure_running().await.err());
+                if err.is_none() {
+                    for p in paths {
+                        let req =
+                            Request { source: webdav::join_source(&conn, &p), output: output.clone(), ..Request::new(Cmd::AddWebDav) };
+                        match client::call(req).await {
+                            Ok(_) => started += 1,
+                            Err(e) => err = err.or(Some(e)),
+                        }
+                    }
+                }
+                Msg::Fetching { started, output, err }
+            }
+            Self::Ask(id, ask) => Msg::Answer(id, ask.run().await),
+        }
+    }
+}
+
+impl Ask {
+    async fn run(self) -> Answer {
+        let settings = |r: Response| async { r.settings.context("the daemon returned no settings") };
+        let job_files = async |id: &str| client::call(Request::job(Cmd::JobFiles, id)).await;
+        match self {
+            Self::Settings => {
+                let ask = client::ensure_running().and_then(|()| client::call(Request::new(Cmd::GetSettings)));
+                Answer::Settings(ask.and_then(settings).await)
+            }
+            Self::Save(s) => {
+                let req = Request { settings: Some(*s), ..Request::new(Cmd::SetSettings) };
+                Answer::Saved(client::call(req).and_then(settings).await)
+            }
+            Self::TorrentFiles(source) => {
+                let req = Request { source: source.clone(), ..Request::new(Cmd::TorrentFiles) };
+                let ask = client::ensure_running().and_then(|()| client::call(req));
+                Answer::TorrentFiles { source, files: ask.await.map(|r| (r.name, r.files)) }
+            }
+            Self::JobFiles(id) => Answer::JobFiles(job_files(&id).await),
+            Self::RefreshJobFiles(id) => {
+                tokio::time::sleep(DETAILS_REFRESH).await;
+                Answer::JobFiles(job_files(&id).await)
+            }
+            Self::TorrentChoice(id) => Answer::TorrentChoice(client::call(Request::job(Cmd::TorrentChoice, &id)).await.map(|r| r.files)),
+            Self::SelectFiles { job, spec } => {
+                let mut req = Request::job(Cmd::SelectFiles, &job);
+                req.options.torrent_files = spec;
+                Answer::FilesSelected(client::call(req).await.map(drop))
+            }
+            Self::List(client, dir) => {
+                let entries = client.list(&dir).await;
+                Answer::Listed { dir, entries }
+            }
+            Self::Serve(cfg) => Answer::Serving(fileserver::start(cfg).await),
+        }
+    }
+}
+
+async fn add(req: Request) -> Result<()> {
+    client::ensure_running().await?;
+    client::call(prepare(req).await?).await.map(drop)
+}
+
+/// Fills in what the command line would: where the download goes, and a
+/// .torrent file's full path.
+pub async fn prepare(mut req: Request) -> Result<Request> {
+    let mut name = String::new();
+    match req.cmd {
+        Cmd::AddUrl => {
+            req.concurrency = CONCURRENCY;
+            if req.output.is_empty() {
+                name = urlname::from_url(&req.source, None).await;
+            }
+        }
+        Cmd::AddTorrent => req.source = jobreq::torrent_source(&req.source)?,
+        _ => {}
+    }
+    req.output = jobreq::output_path(&req.output, &name)?;
+    Ok(req)
+}
+
+/// The file a finished job left on disk. Preferred to streaming it
+/// again: a signed link may well have expired since.
+pub fn local_file(j: &Job) -> Option<String> {
+    if !j.status.finished() {
+        return None;
+    }
+    let first = j.resolved_paths.first();
+    match j.kind {
+        JobType::Url => Some(j.output.clone()).filter(|o| !o.is_empty()),
+        JobType::Torrent => first.map(|p| paths::to_string(&Path::new(&j.output).join(p))),
+        JobType::Social | JobType::WebDav => first.cloned(),
+    }
+}
+
+/// What to give the player for a job. One still downloading streams from
+/// its source, a preview while it finishes.
+pub async fn target(j: &JobView) -> Result<(String, Option<mpv::Auth>)> {
+    let job = &j.job;
+    if let Some(file) = local_file(job) {
+        return Ok((file, None));
+    }
+    match job.kind {
+        JobType::Url | JobType::Social => Ok((job.source.clone(), None)),
+        JobType::WebDav => {
+            let (conn, path) = webdav::split_source(&job.source).with_context(|| format!("invalid webdav job source {:?}", job.source))?;
+            let (url, auth) = remote(&Book::open()?.get(conn)?, &path)?;
+            Ok((url, Some(auth)))
+        }
+        // The daemon serves the file on loopback, fetching the pieces
+        // just ahead of the player first.
+        JobType::Torrent => Ok((client::call(Request::job(Cmd::StreamTorrent, &job.id)).await?.stream_url, None)),
+    }
+}
+
+async fn start(target: &str, auth: Option<mpv::Auth>, j: &JobView) -> Result<()> {
+    if j.job.kind == JobType::Social && !j.job.status.finished() {
+        return mpv::play_link(target, &j.job.format, &|_| {}).await;
+    }
+    mpv::play(target, auth.as_ref())
+}
+
+/// A remote file's URL, with the credentials beside it, not in it.
+pub fn remote(conn: &Connection, path: &str) -> Result<(String, mpv::Auth)> {
+    let url = Client::connect(conn)?.url_for(path);
+    Ok((url.into(), mpv::Auth { username: conn.username.clone(), password: conn.password.clone() }))
+}

@@ -1,7 +1,7 @@
 name: Release
 
 # Runs only after CI has finished on master (never publishes a build
-# that failed go vet/gofmt/test) — see ci.yml, which triggers on both
+# that failed its checks or tests) — see ci.yml, which triggers on both
 # push and pull_request to master; workflow_run's branch filter below
 # only matches the push-to-master case (a merged PR), not the
 # pre-merge PR check itself, since a release only makes sense once
@@ -15,13 +15,18 @@ on:
 permissions:
   contents: write
 
+env:
+  # The same as CI's.
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: always
+
 jobs:
   # Decides whether there is anything to release at all, so the build
   # jobs below don't spend runner time on a commit that isn't a new
-  # version. internal/version/version.go is bumped by hand per release
-  # (see its own doc comment) rather than auto-derived — this workflow
-  # respects that instead of minting a version on every push, so a
-  # release happens exactly when there's a new version to ship.
+  # version. The version in Cargo.toml is bumped by hand per release
+  # rather than auto-derived — this workflow respects that instead of
+  # minting a version on every push, so a release happens exactly when
+  # there's a new version to ship.
   check:
     if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
@@ -38,9 +43,9 @@ jobs:
       - name: Read version
         id: version
         run: |
-          VERSION="$(grep -oP '(?<=Version = ")[^"]+' internal/version/version.go)"
+          VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
           if [ -z "$VERSION" ]; then
-            echo "::error::couldn't read version from internal/version/version.go"
+            echo "::error::couldn't read the version from Cargo.toml"
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -56,8 +61,8 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Everything Linux can produce: the Linux binary, the Windows
-  # installer, the .deb and the .rpm.
+  # Everything Linux can produce: the Linux binaries, the Windows
+  # installer, the .debs and the .rpms.
   build-linux:
     needs: check
     if: needs.check.outputs.exists == 'false'
@@ -67,12 +72,15 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25"
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Install packaging tools
-        run: sudo apt-get update && sudo apt-get install -y fakeroot dpkg-dev rpm
+      - name: Install build tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y fakeroot dpkg-dev rpm
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install -r scripts/requirements.txt
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
 
       - name: Build
         run: ./scripts/build-all.sh
@@ -83,12 +91,8 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # macOS is built on a Mac, not cross-compiled, because its system tray
-  # needs Cocoa and therefore cgo and the macOS SDK. A CGO_ENABLED=0
-  # cross-compile still produces a working godl, just one silently
-  # missing the tray — which is what shipped up to 0.9.0. See
-  # scripts/build-darwin.sh, which fails rather than let that happen
-  # again.
+  # macOS is built on a Mac, not cross-compiled, because linking there
+  # takes Apple's SDK.
   build-macos:
     needs: check
     if: needs.check.outputs.exists == 'false'
@@ -98,9 +102,8 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25"
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
 
       - name: Build
         run: ./scripts/build-darwin.sh
@@ -111,8 +114,48 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # Needs two repository secrets: ANDROID_KEYSTORE_BASE64, the keystore
+  # every release is signed with, and ANDROID_KEYSTORE_PASSWORD. Until they
+  # exist, releases go out without the app rather than with a key that no
+  # later version could update from.
+  build-android:
+    needs: check
+    if: needs.check.outputs.exists == 'false'
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - if: env.KEYSTORE == ''
+        run: echo "::warning::no ANDROID_KEYSTORE_BASE64 secret, so this release has no Android app"
+
+      - uses: actions/checkout@v4
+        if: env.KEYSTORE != ''
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - if: env.KEYSTORE != ''
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        if: env.KEYSTORE != ''
+
+      - name: Build
+        if: env.KEYSTORE != ''
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/godl.keystore"
+          base64 -d <<<"$KEYSTORE" >"$ANDROID_KEYSTORE"
+          ./scripts/build-android.sh
+
+      - uses: actions/upload-artifact@v4
+        if: env.KEYSTORE != ''
+        with:
+          name: dist-android
+          path: dist/
+          if-no-files-found: error
+
   release:
-    needs: [check, build-linux, build-macos]
+    needs: [check, build-linux, build-macos, build-android]
     if: needs.check.outputs.exists == 'false'
     runs-on: ubuntu-latest
     steps:

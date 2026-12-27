@@ -135,10 +135,11 @@ resume automatically on your next install.
 
 ## Usage
 
-New to godl? `godl guide` opens an illustrated, task-by-task user guide
-in your browser. It is built into the binary, so it works offline
-(`godl guide -o guide.html` saves it as a file instead). The rest of
-this section is the full reference.
+New to godl? `godl guide` opens an illustrated user guide in your
+browser. It goes by what you want to do, on the page first and then in a
+terminal. It is built into the binary, so it works offline (`godl guide
+-o guide.html` saves it as a file instead). The rest of this section is
+the full reference.
 
 ```sh
 godl url https://example.com/big-file.iso -o out.iso -c 8
@@ -479,15 +480,13 @@ It exposes the directory two ways at once:
   the exact `godl connection add ...` line to run) and browse/bulk-
   download from it with the same TUI browser — multi-select, `D`,
   `/` search — used for any other WebDAV connection.
-- **A plain browser page** at `/` for anyone who'd rather just click
-  links: check off any mix of files and folders and hit "Download
-  selected (.zip)" to get them all in one archive, structure preserved,
-  no mounting required.
+- **A page** at `/` for any browser: look through the folder, play what's
+  in it, and download all of it, or any mix of files and folders you
+  tick, as one zip that keeps its structure, no mounting required.
 
-Shared from the web interface or the dashboard instead, the folder also
-gets a QR code. Whoever scans it is in without typing anything: the code
-carries a key for this one share, not the password, and is worth nothing
-once sharing stops.
+It also shows a QR code. Whoever scans it is in without typing anything:
+the code carries a key for this one share, not the password, and is worth
+nothing once sharing stops.
 
 By default it binds every network interface (`--host 0.0.0.0`), and
 prints each interface's real, actually-connectable IP in the startup
@@ -503,11 +502,14 @@ Serving /home/alice/Public
   ...
 ```
 
-Read-only by default (pass `--allow-write` to also accept uploads/
-deletes over WebDAV). Binding to anything other than `127.0.0.1`/
-`localhost` refuses to start unless you pass `--username`/`--password`
-or explicitly override with `--insecure-no-auth` — otherwise anyone who
-can reach the address could download everything under `<dir>`.
+Read-only by default (pass `--allow-write` to let others add files and
+delete them, on the page or over WebDAV). Binding to anything other than
+`127.0.0.1`/`localhost` refuses to start unless you give it a password —
+with `--username` for that name only, else for any — or explicitly
+override with `--insecure-no-auth`: otherwise anyone who can reach the
+address could download everything under `<dir>`. Bound to `127.0.0.1`
+without a password, it only answers to an IP address or `localhost`, so
+that no website can point its own name at it and read along.
 `--tls-cert`/`--tls-key` serve a real certificate; `--self-signed`
 generates a throwaway one for https:// without needing files (clients
 will warn until you trust it — fine for your own devices on your own
@@ -910,6 +912,7 @@ src/
   tray/            the tray icon: over D-Bus on Linux (ksni), native on
                    Windows and macOS (tray-icon)
   webui/ guide     the web interface and the user guide, pages included
+  water.css        what the guide and a shared folder's page look like
   daemon/          the background daemon: job lifecycle, scheduling,
                    settings, and the socket protocol
   store            sqlite persistence for jobs and settings
@@ -921,7 +924,7 @@ src/
   android          what the Android app (android/) calls
   webdav/          WebDAV client: PROPFIND, recursive walk, download
   fileserver       `godl serve` — the other direction: serve a local
-                   directory over HTTP(S) and WebDAV
+                   directory over HTTP(S) and WebDAV, with a page for it
   connections      saved WebDAV connection profiles
   httpx            HTTP clients, with the timeouts and pooling that
                    transfers and metadata fetches each need

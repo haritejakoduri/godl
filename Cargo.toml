@@ -50,14 +50,14 @@ librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] 
 liblzma = { version = "0.4", features = ["static"] }
 mime_guess = "2"
 percent-encoding = "2"
-quick-xml = "0.38"
+quick-xml = "0.41"
 rand = "0.9"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream", "multipart", "system-proxy", "json", "query"] }
 rpassword = "7"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -71,7 +71,7 @@ tokio-util = { version = "0.7", features = ["compat", "io", "rt"] }
 unicode-width = "0.2"
 url = "2"
 x509-parser = "0.18"
-zip = { version = "8", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 qrcodegen = "1"
 
 [target.'cfg(unix)'.dependencies]

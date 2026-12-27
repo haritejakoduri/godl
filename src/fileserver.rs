@@ -754,7 +754,7 @@ mod tests {
             let f = z.by_index(i).unwrap();
             assert_eq!(f.compression(), zip::CompressionMethod::Stored);
             assert!(f.last_modified().unwrap().year() > 2020);
-            got.push((f.name().to_string(), io::read_to_string(f).unwrap()));
+            got.push((f.name().unwrap().to_string(), io::read_to_string(f).unwrap()));
         }
         assert_eq!(got, [("docs/a.txt".into(), "hello a".into()), ("photos/vacation/img.jpg".into(), "fake jpeg".into())]);
         assert_eq!(post("").await.unwrap().status(), 400);

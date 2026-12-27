@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
 
-use super::{Daemon, web};
+use super::{Daemon, client, web};
 use crate::{
     limiter,
     store::{JobOptions, Settings, VIA_P2P, VIA_TORBOX},
@@ -48,6 +48,9 @@ impl Daemon {
         if let Err(e) = self.store.save_settings(&s) {
             let _ = self.sync_web(&self.settings()).await;
             return Err(e);
+        }
+        if s.show_tray != self.settings.read().unwrap().show_tray {
+            client::show_tray(s.show_tray);
         }
         self.adopt_settings(s.clone());
         self.start_queued();

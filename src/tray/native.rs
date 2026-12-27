@@ -9,13 +9,16 @@ use tao::{
     event_loop::{ControlFlow, EventLoopBuilder},
     platform::run_return::EventLoopExtRunReturn,
 };
-use tokio::{runtime::Runtime, sync::mpsc};
+use tokio::runtime::Runtime;
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
-use super::menu::{self, Item, Summary};
+use super::{
+    instance::Lock,
+    menu::{self, Item, Summary},
+};
 
 enum Message {
     Show(Summary),
@@ -24,35 +27,47 @@ enum Message {
 
 struct Tray {
     icon: TrayIcon,
+    /// While nothing is on the way, and while something is.
+    pictures: [Icon; 2],
+    on_the_way: bool,
     header: MenuItem,
     items: Vec<(Item, MenuItem)>,
 }
 
 impl Tray {
-    fn new(attached: bool) -> Result<Self> {
+    fn new() -> Result<Self> {
         let menu = Menu::new();
-        let header = MenuItem::new("Connecting…", false, None);
+        let header = MenuItem::new("Starting…", false, None);
         menu.append(&header)?;
         let mut items = vec![];
-        for group in menu::groups(attached) {
+        for group in menu::GROUPS {
             menu.append(&PredefinedMenuItem::separator())?;
-            for item in group {
+            for &item in group {
                 let entry = MenuItem::with_id(item.label(), item.label(), item.enabled(&Summary::default()), None);
                 menu.append(&entry)?;
                 items.push((item, entry));
             }
         }
-        let builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("godl");
-        // macOS recolors a template to suit a light or dark menu bar.
-        #[cfg(target_os = "macos")]
-        let builder = builder.with_icon_templated(image(include_bytes!("../icons/godl-template.png"))?);
-        #[cfg(windows)]
-        let builder = builder.with_icon(image(include_bytes!("../icons/app32.png"))?);
-        let icon = builder.build()?;
-        Ok(Self { icon, header, items })
+        let icon = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("godl").build()?;
+        let tray = Self { icon, pictures: [picture(false)?, picture(true)?], on_the_way: false, header, items };
+        tray.draw()?;
+        Ok(tray)
     }
 
-    fn show(&self, s: &Summary) {
+    fn draw(&self) -> tray_icon::Result<()> {
+        let picture = Some(self.pictures[self.on_the_way as usize].clone());
+        // macOS recolors a template to suit a light or dark menu bar.
+        #[cfg(target_os = "macos")]
+        return self.icon.set_icon_templated(picture);
+        #[cfg(windows)]
+        self.icon.set_icon(picture)
+    }
+
+    fn show(&mut self, s: &Summary) {
+        if self.on_the_way != (s.active > 0) {
+            self.on_the_way = !self.on_the_way;
+            let _ = self.draw();
+        }
         self.header.set_text(s.line());
         let _ = self.icon.set_tooltip(Some(s.tooltip()));
         for (item, entry) in &self.items {
@@ -61,12 +76,41 @@ impl Tray {
     }
 }
 
-fn image(png: &[u8]) -> Result<Icon> {
-    let (rgba, w, h) = super::rgba(png);
-    Ok(Icon::from_rgba(rgba, w, h)?)
+fn picture(on_the_way: bool) -> Result<Icon> {
+    let (mut rgba, w, h) = super::rgba(image());
+    if on_the_way {
+        #[cfg(target_os = "macos")]
+        super::dot(&mut rgba, w, 5.0, [0; 3]);
+        #[cfg(windows)]
+        super::dot(&mut rgba, w, (w as f32 * 0.19).round(), super::ORANGE);
+    }
+    // 18 points on a Mac, sharp on its finer screens. Windows takes it as is.
+    Ok(Icon::from_rgba_with_scale(rgba, w, h, 2.0)?)
 }
 
-pub fn show(attached: bool) -> Result<()> {
+#[cfg(target_os = "macos")]
+fn image() -> &'static [u8] {
+    include_bytes!("../icons/godl-template.png")
+}
+
+/// The one that's as big as the notification area shows it, or the next
+/// bigger one: Windows doesn't shrink them well.
+#[cfg(windows)]
+fn image() -> &'static [u8] {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+
+    let ico = include_bytes!("../icons/godl.ico");
+    // SAFETY: only asks for a number.
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    // From the smallest on, each has an entry with its width, and at the end
+    // how long it is and where.
+    let mut entries = ico[6..].chunks(16).take(ico[4] as usize);
+    let entry = entries.clone().find(|e| e[0] as i32 >= size).or(entries.next_back()).expect("a picture in godl.ico");
+    let number = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap()) as usize;
+    &ico[number(12)..][..number(8)]
+}
+
+pub fn show(attached: bool, lock: &Lock) -> Result<()> {
     let mut events = EventLoopBuilder::<Message>::with_user_event().build();
     #[cfg(target_os = "macos")]
     {
@@ -75,10 +119,10 @@ pub fn show(attached: bool) -> Result<()> {
         events.set_activation_policy(ActivationPolicy::Accessory);
     }
 
-    let (clicks, clicked) = mpsc::unbounded_channel();
+    let (clicks, clicked) = menu::clicks(lock);
     MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
         // Each item's id is its label.
-        if let Some(item) = menu::groups(false).concat().into_iter().find(|i| e.id == i.label()) {
+        if let Some(item) = menu::GROUPS.concat().into_iter().find(|i| e.id == i.label()) {
             let _ = clicks.send(item);
         }
     })));
@@ -97,7 +141,7 @@ pub fn show(attached: bool) -> Result<()> {
     events.run_return(|event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
-            Event::NewEvents(StartCause::Init) => match Tray::new(attached) {
+            Event::NewEvents(StartCause::Init) => match Tray::new() {
                 Ok(t) => tray = Some(t),
                 Err(e) => {
                     result = Err(e);
@@ -105,7 +149,7 @@ pub fn show(attached: bool) -> Result<()> {
                 }
             },
             Event::UserEvent(Message::Show(s)) => {
-                if let Some(t) = &tray {
+                if let Some(t) = &mut tray {
                     t.show(&s);
                 }
             }

@@ -10,9 +10,12 @@ use std::{
 };
 
 use anyhow::Result;
-use tokio::{sync::mpsc::UnboundedReceiver, time::Instant};
+use tokio::{
+    sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+    time::Instant,
+};
 
-use super::{actions, terminal};
+use super::{actions, instance::Lock};
 use crate::daemon::{
     client::{self, Update},
     protocol::{Cmd, Request},
@@ -21,56 +24,51 @@ pub use crate::summary::Summary;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
-    Web,
-    Dashboard,
+    Open,
     Pause,
     Resume,
-    Restart,
     Update,
-    Start,
     Quit,
+    /// Not in the menu: what turning the icon off in the settings does.
     Hide,
 }
+
+/// The menu below its first line.
+pub const GROUPS: [&[Item]; 2] = [&[Item::Open, Item::Pause, Item::Resume], &[Item::Update, Item::Quit]];
 
 impl Item {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Web => "Open godl",
-            Self::Dashboard => "Open terminal dashboard",
+            Self::Open => "Open godl",
             Self::Pause => "Pause all",
             Self::Resume => "Resume all",
-            Self::Restart => "Restart background service",
             Self::Update => "Check for updates",
-            Self::Start => "Start background service",
             Self::Quit => "Quit godl",
             Self::Hide => "Hide this icon",
         }
     }
 
     /// What can't do anything right now is grayed out rather than hidden, so
-    /// the menu keeps its shape. Updating stays on offer without a daemon:
-    /// it's what might fix a broken one.
+    /// the menu keeps its shape. The rest works without a daemon too: opening
+    /// godl starts one, an update might fix one that won't start, and
+    /// quitting then only closes the icon.
     pub fn enabled(self, s: &Summary) -> bool {
         match self {
-            Self::Web | Self::Dashboard | Self::Restart | Self::Quit => s.daemon_up,
             Self::Pause => s.active + s.queued > 0,
             Self::Resume => s.paused > 0,
-            Self::Start => !s.daemon_up,
-            Self::Update | Self::Hide => true,
+            _ => true,
         }
     }
 }
 
-/// The menu below its first line, in groups: where to go, what to do to the
-/// downloads, and, furthest from a stray click, what to do to godl itself.
-pub fn groups(attached: bool) -> [Vec<Item>; 3] {
-    let mut service = vec![Item::Restart, Item::Update];
-    if !attached {
-        // An attached icon goes away with the daemon, so could never offer this.
-        service.push(Item::Start);
-    }
-    service.extend([Item::Quit, Item::Hide]);
-    [vec![Item::Web, Item::Dashboard], vec![Item::Pause, Item::Resume], service]
+/// Where clicks go, and where they come out.
+pub fn clicks(lock: &Lock) -> (UnboundedSender<Item>, UnboundedReceiver<Item>) {
+    let (clicks, clicked) = mpsc::unbounded_channel();
+    let hide = clicks.clone();
+    lock.when_dismissed(move || {
+        let _ = hide.send(Item::Hide);
+    });
+    (clicks, clicked)
 }
 
 /// Keeps the icon in step with the daemon and does what's clicked, until the
@@ -124,7 +122,7 @@ async fn handle(mut clicks: UnboundedReceiver<Item>, restarting: &Arc<AtomicUsiz
             _ => {
                 let restarting = restarting.clone();
                 tokio::spawn(async move {
-                    let guard = matches!(item, Item::Restart | Item::Update) as usize;
+                    let guard = matches!(item, Item::Update) as usize;
                     restarting.fetch_add(guard, Ordering::SeqCst);
                     let r = act(item).await;
                     restarting.fetch_sub(guard, Ordering::SeqCst);
@@ -137,13 +135,10 @@ async fn handle(mut clicks: UnboundedReceiver<Item>, restarting: &Arc<AtomicUsiz
 
 async fn act(item: Item) -> Result<()> {
     match item {
-        Item::Web => actions::open_web_ui().await,
-        Item::Dashboard => terminal::open_dashboard(),
+        Item::Open => actions::open_web_ui().await,
         Item::Pause => client::call(Request::new(Cmd::PauseAll)).await.map(drop),
         Item::Resume => client::call(Request::new(Cmd::ResumeAll)).await.map(drop),
-        Item::Restart => actions::restart_daemon().await,
         Item::Update => actions::check_for_updates().await,
-        Item::Start => client::ensure_running().await,
         Item::Quit | Item::Hide => Ok(()),
     }
 }
@@ -162,12 +157,12 @@ mod tests {
 
     #[test]
     fn offers_what_makes_sense() {
-        let enabled = |s: &Summary| groups(false).concat().into_iter().filter(|i| i.enabled(s)).collect::<Vec<_>>();
-        assert_eq!(enabled(&Summary::default()), [Item::Update, Item::Start, Item::Hide]);
+        use Item::*;
+        let enabled = |s: Summary| GROUPS.concat().into_iter().filter(|i| i.enabled(&s)).collect::<Vec<_>>();
+        assert_eq!(enabled(Summary::default()), [Open, Update, Quit]);
         let idle = Summary { daemon_up: true, ..Default::default() };
-        assert_eq!(enabled(&idle), [Item::Web, Item::Dashboard, Item::Restart, Item::Update, Item::Quit, Item::Hide]);
-        assert!(Item::Pause.enabled(&Summary { queued: 1, ..idle.clone() }));
-        assert!(Item::Resume.enabled(&Summary { paused: 1, ..idle }));
-        assert!(!groups(true).concat().contains(&Item::Start));
+        assert_eq!(enabled(Summary { seeding: 1, ..idle.clone() }), [Open, Update, Quit]);
+        assert_eq!(enabled(Summary { queued: 1, ..idle.clone() }), [Open, Pause, Update, Quit]);
+        assert_eq!(enabled(Summary { active: 1, paused: 1, ..idle }), [Open, Pause, Resume, Update, Quit]);
     }
 }

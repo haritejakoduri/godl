@@ -430,7 +430,7 @@ pub async fn run_foreground() -> Result<()> {
     raise_file_limit();
     let d = Daemon::new()?;
     if d.settings().show_tray {
-        client::spawn_tray();
+        client::show_tray(true);
     }
     d.serve().await
 }

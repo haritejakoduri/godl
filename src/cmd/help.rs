@@ -215,13 +215,13 @@ The daemon already does this for itself: it puts an icon up when it
 starts, so you normally never need this command. Turn that off in
 Settings ("Show tray icon") if you would rather it didn't.
 
-Run by hand, this shows an icon that outlives the daemon and offers to
-start it again — useful if you turned the automatic one off, or want an
-icon up before any download exists.
+Run by hand, this shows an icon that outlives the daemon, and "Open
+godl" in its menu starts it again — useful if you turned the automatic
+one off, or want an icon up before any download exists.
 
-The menu reports what the daemon is doing and can open the web
-interface or the dashboard, pause or resume everything, restart the
-daemon, check for updates, and stop it."#;
+The menu says what the daemon is doing. It opens the web interface,
+pauses or resumes everything, checks for updates and stops the daemon.
+A dot on the icon means something is on the way."#;
 
 pub const DESKTOP: &str = r#"Add godl to your system's application menu, with its icon.
 

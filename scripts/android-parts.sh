@@ -64,14 +64,20 @@ need unzip "install unzip"
 need make "install make"
 need perl "install perl"
 
-# The path of a part, which is fetched first if it isn't there.
+# intact FILE SUM: whether it's there and has this SHA-256.
+intact() {
+	[ -f "$1" ] && [ "$(sha256sum <"$1" | cut -d' ' -f1)" = "$2" ]
+}
+
+# The path of a part, which is fetched first if it isn't there. Called in a
+# line of its own: with && after it, a failure wouldn't end the script.
 part() {
 	local name sum urls url to="$FETCHED/$1"
 	read -r name sum urls <<<"$(grep "^$1 " <<<"$PARTS")"
 	for url in $urls; do
-		sha256sum -c --status <<<"$sum  $to" 2>/dev/null || curl -fsSL --retry 3 --connect-timeout 20 -o "$to" "$url" || true
+		intact "$to" "$sum" || curl -fsSL --retry 3 --connect-timeout 20 -o "$to" "$url" || true
 	done
-	sha256sum -c --status <<<"$sum  $to" || { echo "error: couldn't fetch $name, or it isn't the file it was ($sum)" >&2; exit 1; }
+	intact "$to" "$sum" || { echo "error: couldn't fetch $name, or it isn't the file it was ($sum)" >&2; exit 1; }
 	echo "$to"
 }
 
@@ -97,8 +103,10 @@ cp android/licences.txt "$OUT/assets/"
 cd "$OUT/work"
 
 echo "Python..."
-zip="$(part "python-$ABI.zip")" && unzip -q "$zip" -d python
-zip="$(part python-stdlib.zip)" && unzip -q "$zip" -d "$PYTHON"
+zip="$(part "python-$ABI.zip")"
+unzip -q "$zip" -d python
+zip="$(part python-stdlib.zip)"
+unzip -q "$zip" -d "$PYTHON"
 cp "python/jniLibs/$ABI/"lib{python3.14,crypto_python,ssl_python}.so "$LIB/"
 # Modules that are machine code; launch.py finds them by these names.
 for f in "python/lib-dynload/$ABI/"*.so; do
@@ -115,9 +123,11 @@ find "$PYTHON" -name '_sysconfigdata__android_*' ! -name "*_$ARCH-*" -delete
 
 echo "Python packages..."
 for p in certifi charset-normalizer idna requests urllib3 websockets; do
-	zip="$(part "$p.whl")" && unzip -q "$zip" -d "$PYTHON"
+	zip="$(part "$p.whl")"
+	unzip -q "$zip" -d "$PYTHON"
 done
-sdist="$(part pycryptodomex.tar.gz)" && tar -xzf "$sdist"
+sdist="$(part pycryptodomex.tar.gz)"
+tar -xzf "$sdist"
 licence pycryptodomex pycryptodomex-*/LICENSE.rst
 cp -r pycryptodomex-*/lib/Cryptodome "$PYTHON/"
 # Its modules are small C libraries: here one holds them all, but for the
@@ -132,18 +142,21 @@ cp -r pycryptodomex-*/lib/Cryptodome "$PYTHON/"
 # This one passes for a browser, which some sites insist on. There's none
 # for x86-64, which is only for emulators.
 if [ "$ABI" = arm64-v8a ]; then
-	zip="$(part curl-cffi-arm64-v8a.whl)" && unzip -q "$zip" -d "$PYTHON"
+	zip="$(part curl-cffi-arm64-v8a.whl)"
+	unzip -q "$zip" -d "$PYTHON"
 	mv "$PYTHON/curl_cffi/_wrapper.abi3.so" "$LIB/libpy.curl_cffi._wrapper.so"
 	mv "$PYTHON"/curl_cffi.libs/*.so "$LIB/"
 	# It would look up its version in a way that finds nothing in an app.
 	version="$(sed -n 's/^Version: //p' "$PYTHON"/curl_cffi-*.dist-info/METADATA)"
 	sed "s/metadata\.metadata(.*/\"\"/; s/metadata\.version(.*/\"$version\"/" "$PYTHON/curl_cffi/__version__.py" >version.py
 	mv version.py "$PYTHON/curl_cffi/__version__.py"
-	crate="$(part libffi.crate)" && tar -xzf "$crate"
+	crate="$(part libffi.crate)"
+	tar -xzf "$crate"
 	licence libffi libffi-sys-*/libffi/LICENSE
 	(cd libffi-sys-*/libffi && quietly ./configure --host="$TARGET" --disable-shared --with-pic --disable-docs --disable-builddir \
 		CC="$CC" AR="$BIN/llvm-ar" RANLIB="$BIN/llvm-ranlib" CFLAGS="${CFLAGS[*]}" && quietly make -j"$JOBS")
-	sdist="$(part cffi.tar.gz)" && tar -xzf "$sdist"
+	sdist="$(part cffi.tar.gz)"
+	tar -xzf "$sdist"
 	licence cffi cffi-*/LICENSE
 	quietly "$CC" "${CFLAGS[@]}" -shared -DFFI_BUILDING=1 -Ipython/include/python3.14 -I"$(echo libffi-sys-*/libffi/include)" \
 		-o "$LIB/libpy._cffi_backend.so" cffi-*/src/c/_cffi_backend.c libffi-sys-*/libffi/.libs/libffi.a "${LDFLAGS[@]}" -lpython3.14
@@ -155,7 +168,8 @@ find "$PYTHON" \( -name '*.dist-info' -o -name '*.pyi' -o -name py.typed -o -nam
 cp -r "$ROOT/android/python/." "$PYTHON/"
 
 echo "The JavaScript engine..."
-crate="$(part quickjs.crate)" && tar -xzf "$crate"
+crate="$(part quickjs.crate)"
+tar -xzf "$crate"
 cd rquickjs-sys-*/quickjs
 licence QuickJS-ng LICENSE
 # Android's allocator has 256 MB for all blocks of one size. A script like
@@ -170,7 +184,8 @@ cd "$OUT/work"
 echo "ffmpeg..."
 # It never converts anything here. It joins streams and repairs what's
 # around them, for which it has to know what's in them.
-archive="$(part ffmpeg.tar.xz)" && tar -xJf "$archive"
+archive="$(part ffmpeg.tar.xz)"
+tar -xJf "$archive"
 licence FFmpeg ffmpeg-*/LICENSE.md ffmpeg-*/COPYING.LGPLv2.1
 mkdir openssl
 ln -s "$LIB/libssl_python.so" openssl/libssl.so

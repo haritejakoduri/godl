@@ -157,8 +157,8 @@ godl serve ~/Public -p 8080 --username alice   # share a folder, over WebDAV + b
 godl status                 # live TUI dashboard
 godl web                    # the same, plus a video player, in its own window
 godl list                   # one-shot table, for scripts
-godl pause <job-id>
-godl resume <job-id>
+godl pause <job-id>         # or --all
+godl resume <job-id>        # or --all
 godl retry <job-id>         # re-run from scratch
 godl cancel <job-id>
 godl remove <job-id>        # drop from the list, keep the downloaded file
@@ -481,6 +481,11 @@ It exposes the directory two ways at once:
   selected (.zip)" to get them all in one archive, structure preserved,
   no mounting required.
 
+Shared from the web interface or the dashboard instead, the folder also
+gets a QR code. Whoever scans it is in without typing anything: the code
+carries a key for this one share, not the password, and is worth nothing
+once sharing stops.
+
 By default it binds every network interface (`--host 0.0.0.0`), and
 prints each interface's real, actually-connectable IP in the startup
 banner — `0.0.0.0` itself isn't something another device can connect
@@ -658,19 +663,29 @@ unattended" that would make it safe to forget about.
 
 ### `godl web` — the web interface
 
-Everything the dashboard does, in a window of its own: the live
-download list with bulk pause/resume/retry/cancel/remove, new downloads
-(links, videos, torrents with a file picker), the WebDAV browser,
-sharing a folder, and settings — plus a video player built into the
-page.
+Everything the dashboard does, in a window of its own and in the same four
+sections: Downloads, Servers, Share and Settings — plus a video player
+built into the page.
 
-It's one page for every screen. On a phone its sections sit along the
-bottom, within reach of a thumb; on a tablet they move to the side; and
-on a desktop a download opens beside the list, which has columns to sort
-by. It follows the device's light or dark setting. Paste a link anywhere
-on the page, or drop a link or a `.torrent` file on it, to add a
-download; `/` searches, and the player takes the usual keys (space,
-arrows, `f`, `m`).
+It's one page for every screen, and also what the Android app shows. On a
+phone the sections sit along the bottom, within reach of a thumb; on a
+computer they're at the side, and a download opens beside the list. It
+follows the device's light or dark setting. The water is what arrives: its
+surface moves with the speed of everything together, and each download
+fills up as it comes in.
+
+- **Adding.** Paste a link anywhere on the page, or drop a link or a
+  `.torrent` file on it. Before anything is downloaded, godl looks at the
+  link and shows its name and size, for a video its picture, title and
+  length, and for a torrent its files, to choose from.
+- **Pausing.** The button beside the speed pauses everything and resumes
+  it. A download that waits for its turn can be started right away.
+- **What's new.** A dot marks what has arrived and hasn't been opened yet.
+- **Films** go on where you stopped, on whichever device you open them.
+- **Sharing.** A shared folder comes with a code: another phone only has to
+  point its camera at it (see [`godl serve`](#godl-serve--share-a-local-folder-over-httpswebdav)).
+- **Keys.** `/` searches, and the player takes the usual ones (space,
+  arrows, `f`, `m`).
 
 ```sh
 godl web                                  # turn it on if needed, and open its window

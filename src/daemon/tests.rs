@@ -606,7 +606,7 @@ async fn torrent_job_from_add_to_purge() {
     for file in ["", "Show/a-episode.mkv", "Show/c-notes.txt"] {
         let src = rig.resolve_media(open(file)).await.unwrap();
         let (name, at) = if file.ends_with(".txt") { (file, 0.0) } else { ("Show/a-episode.mkv", 700.0) };
-        assert_eq!(src.address(), rig.out(name).display().to_string(), "gone on with from the disk");
+        assert_eq!(std::path::Path::new(&src.address()), rig.out(name), "gone on with from the disk");
         let place = src.place.unwrap();
         assert_eq!((place.file.as_str(), place.at), (name, at));
     }

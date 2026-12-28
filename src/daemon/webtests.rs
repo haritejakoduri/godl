@@ -123,19 +123,22 @@ async fn downloading_and_playing_from_the_page() {
     assert!(!payload.contains("topsecret") && !payload.contains("a=b") && !payload.contains('\n'));
 
     let files = format!("/api/jobs/{id}/files");
-    assert_eq!(b.call("GET", &files, Value::Null).await.1, json!({ "files": [{ "file": 1, "name": "clip.mp4", "size": 5000 }] }));
+    assert_eq!(b.call("GET", &files, Value::Null).await.1, json!({ "files": [{ "name": "clip.mp4", "size": 5000 }] }));
     let (_, r) = b.call("GET", &format!("/api/jobs/{id}/details"), Value::Null).await;
     assert_eq!(r["files"][0]["path"], "clip.mp4");
     let play = async |v| rig.resolve_media(serde_json::from_value(v).unwrap()).await;
     let src = play(json!({ "kind": "job", "job": id })).await.unwrap();
     assert!(src.name == "clip.mp4" && format!("{src:?}").contains(&format!("{out:?}")), "{src:?}");
     let place = src.place.unwrap();
-    assert_eq!((place.job.as_str(), place.number, place.file.as_str(), place.at), (&id[..], 1, "clip.mp4", 0.0));
+    assert_eq!((place.job.as_str(), place.file.as_str(), place.at), (&id[..], "clip.mp4", 0.0));
     rig.store.modify_job(&id, |j| j.options.leave("clip.mp4", 90.0, 200.0)).unwrap();
     let payload = String::from_utf8(rig.web_payload()).unwrap();
     assert!(!payload.contains("fresh") && payload.contains(r#""watched":{"at":90.0,"file":"clip.mp4","length":200.0}"#), "{payload}");
     assert_eq!(play(json!({ "kind": "job", "job": id })).await.unwrap().place.unwrap().at, 90.0);
-    assert!(play(json!({ "kind": "job", "job": id, "file": 2 })).await.is_err());
+    assert!(play(json!({ "kind": "job", "job": id, "file": "clip.mp4" })).await.is_ok());
+    for other in ["clip", "../clip.mp4", "/etc/passwd"] {
+        assert!(play(json!({ "kind": "job", "job": id, "file": other })).await.is_err(), "{other}");
+    }
     assert!(play(json!({ "kind": "disk", "path": "/etc/passwd" })).await.is_err());
 
     let act = |action: &str| json!({ "ids": [id, "nope"], "action": action, "purge": true });

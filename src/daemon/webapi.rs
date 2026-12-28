@@ -2,7 +2,7 @@
 //! through [`Daemon::handle`], as the command line's requests do, so the
 //! page can't do more than they can, or mean something else by it.
 
-use std::{cmp::Reverse, collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use axum::{
@@ -427,13 +427,24 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
 /// A file of a job that the player can be pointed at.
 #[derive(Clone, Serialize)]
 struct Playable {
-    /// From 1; what the page sends back to play it.
-    file: usize,
+    /// What the page sends back to play it: the same while a torrent is
+    /// being downloaded and once it has finished.
     name: String,
     size: i64,
-    /// Unset for one still being downloaded.
     #[serde(skip)]
-    path: Option<PathBuf>,
+    from: Origin,
+}
+
+#[derive(Clone)]
+enum Origin {
+    /// A running torrent, by the file's place in it.
+    Torrent(usize),
+    Disk(PathBuf),
+}
+
+fn by_name(mut files: Vec<Playable>) -> Vec<Playable> {
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    files
 }
 
 /// The sound and video among them, or all if there is none.
@@ -457,7 +468,8 @@ impl Daemon {
             let folder = job.resolved_paths.first().filter(|top| files.iter().any(|f| paths::usable(&f.path) != **top));
             let name = |f: &str| folder.map_or_else(|| paths::usable(f), |top| format!("{top}/{}", paths::usable(f)));
             let chosen = files.iter().filter(|f| !f.skipped);
-            return Ok(chosen.map(|f| Playable { file: f.index + 1, name: name(&f.path), size: f.length, path: None }).collect());
+            let chosen = chosen.map(|f| Playable { name: name(&f.path), size: f.length, from: Origin::Torrent(f.index) });
+            return Ok(by_name(chosen.collect()));
         }
         let mut found = vec![];
         for root in files::roots(&job) {
@@ -465,15 +477,13 @@ impl Daemon {
             files::walk(&root, &mut inside);
             found.extend(inside.into_iter().map(|(path, size)| {
                 let rel = root.parent().and_then(|dir| path.strip_prefix(dir).ok()).unwrap_or(&path);
-                Playable { file: 0, name: files::slashed(rel), size, path: Some(path) }
+                Playable { name: files::slashed(rel), size, from: Origin::Disk(path) }
             }));
         }
         if found.is_empty() {
             bail!("the downloaded file is no longer where godl saved it");
         }
-        found.sort_by(|a, b| a.name.cmp(&b.name));
-        found.iter_mut().zip(1..).for_each(|(f, n)| f.file = n);
-        Ok(found)
+        Ok(by_name(found))
     }
 
     /// What the player's "this job" or "that file on this server" means.
@@ -484,19 +494,18 @@ impl Daemon {
                 let files = self.playable(&req.job).await?;
                 let options = self.seen(&req.job)?.options;
                 let last = || files.iter().find(|f| options.watched.last().is_some_and(|w| w.file == f.name)).cloned();
-                let file = match req.file {
-                    // The one last watched, or else the main one.
-                    0 => last()
-                        .or_else(|| media(files).into_iter().max_by_key(|f| (f.size, Reverse(f.file))))
-                        .context("that job has no files")?,
-                    n => files.into_iter().find(|f| f.file == n).with_context(|| format!("that job has no file #{n}"))?,
+                let file = match req.file.as_str() {
+                    // The one last watched, or else the main one: the
+                    // first of the largest.
+                    "" => last().or_else(|| media(files).into_iter().rev().max_by_key(|f| f.size)).context("that job has no files")?,
+                    name => files.into_iter().find(|f| f.name == name).with_context(|| format!("that job has no file {name:?}"))?,
                 };
-                let src = match file.path {
-                    Some(p) => Source::file(base(&file.name), p),
-                    None => Source::url(base(&file.name), self.stream_torrent(&req.job, Some(file.file - 1)).await?.0),
+                let src = match file.from {
+                    Origin::Disk(p) => Source::file(base(&file.name), p),
+                    Origin::Torrent(n) => Source::url(base(&file.name), self.stream_torrent(&req.job, Some(n)).await?.0),
                 };
                 let at = options.left_at(&file.name).unwrap_or_default();
-                Ok(Source { place: Some(Place { job: req.job, number: file.file, file: file.name, at }), ..src })
+                Ok(Source { place: Some(Place { job: req.job, file: file.name, at }), ..src })
             }
             "webdav" => {
                 let conn = self.connections.get(&req.conn)?;

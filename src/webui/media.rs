@@ -39,9 +39,7 @@ pub struct Source {
 #[derive(Clone, Debug)]
 pub struct Place {
     pub job: String,
-    /// From 1, as the page asks for it.
-    pub number: usize,
-    /// Its name among the job's files.
+    /// Its name among the job's files, as the page asks for it.
     pub file: String,
     /// In seconds, 0 to start at the beginning.
     pub at: f64,
@@ -77,7 +75,7 @@ impl Source {
     }
 
     /// Its path or URL.
-    fn address(&self) -> String {
+    pub fn address(&self) -> String {
         match &self.input {
             Input::File(p) => p.display().to_string(),
             Input::Url(u) => u.clone(),

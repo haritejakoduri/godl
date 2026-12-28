@@ -2611,27 +2611,27 @@ async function loadFiles(jobID) {
     const { files } = await api('GET', 'api/jobs/' + encodeURIComponent(jobID) + '/files');
     if (files.length < 2 || !P.req || P.req.job !== jobID) return;
     const dir = commonFolder(files.map((f) => f.name));
-    P.files = files.map((f) => ({ n: f.file, name: f.name.slice(dir.length) })).sort((a, b) => collator.compare(a.name, b.name));
-    P.main = files.reduce((a, b) => (b.size > a.size ? b : a)).file;
-    $('p-file').replaceChildren(...P.files.map((f) => el('option', { value: String(f.n), text: f.name })));
+    P.files = files.map((f) => ({ file: f.name, name: f.name.slice(dir.length) })).sort((a, b) => collator.compare(a.name, b.name));
+    P.main = files.reduce((a, b) => (b.size > a.size ? b : a)).name;
+    $('p-file').replaceChildren(...P.files.map((f) => el('option', { value: f.file, text: f.name })));
     showFiles();
   } catch { /* the main file still plays */ }
 }
-const thisFile = () => P.files.find((f) => f.n === (P.req.file || (P.info && P.info.file) || P.main));
+const thisFile = () => P.files.find((f) => f.file === (P.req.file || (P.info && P.info.file) || P.main));
 function showFiles() {
   const many = P.files.length > 1, f = many && thisFile();
   $('p-file-wrap').hidden = !many;
   if (!f) return;
-  $('p-file').value = String(f.n);
+  $('p-file').value = f.file;
   $('p-title').textContent = f.name;
 }
-function playFile(n) {
+function playFile(file) {
   keepPlace();
-  P.req = Object.assign({}, P.req, { file: n });
+  P.req = Object.assign({}, P.req, { file });
   showFiles();
   startSession();
 }
-$('p-file').addEventListener('change', () => playFile(+$('p-file').value));
+$('p-file').addEventListener('change', () => playFile($('p-file').value));
 
 async function startSession() {
   const req = P.req;
@@ -2788,7 +2788,7 @@ const browserName = () => (state.info.android ? 'This app' : 'This browser');
 video.addEventListener('ended', () => {
   keepPlace();
   const next = P.files[P.files.indexOf(thisFile()) + 1];
-  if (P.info && !P.info.video && next) playFile(next.n);
+  if (P.info && !P.info.video && next) playFile(next.file);
 });
 
 const dragged = () => ($('p-seek').value / 1000) * duration();

@@ -579,9 +579,12 @@ async fn torrent_job_from_add_to_purge() {
     assert_eq!(get(&guess).await.unwrap().status(), 404);
 
     // The page's player asks for it by its place on disk to come.
-    let open = || serde_json::from_value(serde_json::json!({ "kind": "job", "job": id })).unwrap();
-    let place = rig.resolve_media(open()).await.unwrap().place.unwrap();
-    assert_eq!((place.file.as_str(), place.number, place.at), ("Show/a-episode.mkv", 1, 0.0));
+    let open = |file: &str| serde_json::from_value(serde_json::json!({ "kind": "job", "job": id, "file": file })).unwrap();
+    let place = rig.resolve_media(open("")).await.unwrap().place.unwrap();
+    assert_eq!((place.file.as_str(), place.at), ("Show/a-episode.mkv", 0.0));
+    let coming = rig.resolve_media(open(&place.file)).await.unwrap().address();
+    assert!(get(&coming).await.unwrap().bytes().await.unwrap()[..] == mkv[1000..2000], "whatever its place in the torrent");
+    assert!(rig.resolve_media(open("Show/c-notes.txt")).await.is_err(), "it wasn't chosen");
     rig.store.modify_job(&id, |j| j.options.leave(&place.file, 700.0, 1500.0)).unwrap();
 
     let paused = rig.ask(Request::job(Cmd::Pause, &id)).await.job.unwrap().job;
@@ -600,8 +603,13 @@ async fn torrent_job_from_add_to_purge() {
     rig.until(&id, "given up its slot", |_| rig.runtime(&id).is_none()).await;
     assert!(fs::read(rig.out("Show/a-episode.mkv")).unwrap() == *mkv);
     assert_eq!(rig.store.job(&id).unwrap().options.files, 2);
-    let place = rig.resolve_media(open()).await.unwrap().place.unwrap();
-    assert_eq!((place.file.as_str(), place.at), ("Show/a-episode.mkv", 700.0), "gone on with from the disk");
+    for file in ["", "Show/a-episode.mkv", "Show/c-notes.txt"] {
+        let src = rig.resolve_media(open(file)).await.unwrap();
+        let (name, at) = if file.ends_with(".txt") { (file, 0.0) } else { ("Show/a-episode.mkv", 700.0) };
+        assert_eq!(src.address(), rig.out(name).display().to_string(), "gone on with from the disk");
+        let place = src.place.unwrap();
+        assert_eq!((place.file.as_str(), place.at), (name, at));
+    }
     assert!(!rig.out("Show/b-info.nfo").exists());
     assert_eq!(rig.ask(Request::job(Cmd::Pause, &id)).await.job.unwrap().job.status, JobStatus::Completed);
 

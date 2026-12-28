@@ -65,9 +65,9 @@ pub struct OpenRequest {
     pub kind: String,
     #[serde(deserialize_with = "nullable")]
     pub job: String,
-    /// A torrent job's file, from 1; 0 is the main one.
+    /// One of a job's files, by its name; empty is the main one.
     #[serde(deserialize_with = "nullable")]
-    pub file: usize,
+    pub file: String,
     #[serde(deserialize_with = "nullable")]
     pub conn: String,
     #[serde(deserialize_with = "nullable")]
@@ -298,7 +298,7 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
     .or_status(StatusCode::BAD_GATEWAY)?;
 
     let client = Transfer::new(src.insecure).or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
-    let (file, at) = src.place.as_ref().map_or((0, 0.0), |p| (p.number, p.at));
+    let (file, at) = src.place.as_ref().map_or_else(Default::default, |p| (p.file.clone(), p.at));
     let session = Session { src, info: info.clone(), relayed: OnceCell::new(), client };
     let id = p.open.lock().unwrap().add(session);
 
@@ -308,7 +308,7 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
         #[serde(flatten)]
         info: Info,
         /// Which of the job's files it is, and where it was left.
-        file: usize,
+        file: String,
         at: f64,
     }
     Ok(json(Opened { id, info, file, at }))
@@ -524,7 +524,7 @@ mod tests {
                 "" => bail!("nothing there"),
                 u if u.starts_with("http") => Ok(Source { auth: "Basic abc".into(), ..Source::url("a b.mp4".into(), u.into()) }),
                 f if !r.job.is_empty() => {
-                    let place = Place { job: r.job, number: 2, file: "a b.mp4".into(), at: 61.5 };
+                    let place = Place { job: r.job, file: "a b.mp4".into(), at: 61.5 };
                     Ok(Source { place: Some(place), ..Source::file("a b.mp4".into(), f.into()) })
                 }
                 f => Ok(Source::file("a b.mp4".into(), f.into())),
@@ -576,14 +576,14 @@ mod tests {
     async fn a_film_is_gone_on_with() {
         let r = rig("true").await;
         let (_, info) = r.post("/api/play/open", json!({ "kind": "job", "job": "j1", "path": "/x" })).await;
-        assert_eq!((&info["at"], &info["file"]), (&json!(61.5), &json!(2)));
+        assert_eq!((&info["at"], &info["file"]), (&json!(61.5), &json!("a b.mp4")));
         let at = format!("/api/play/{}/at", info["id"].as_str().unwrap());
         assert_eq!(r.post(&at, json!({ "t": 70, "length": 100.5 })).await.0, 200);
         r.post(&at, json!({ "t": 71.5, "length": null })).await;
         assert_eq!(*r.left.lock().unwrap(), ["j1 a b.mp4 70 100.5", "j1 a b.mp4 71.5 9"], "or as long as ffprobe says");
         // What isn't a job's is for the page itself to remember.
         let (_, info) = r.post("/api/play/open", json!({ "kind": "webdav", "path": "/x" })).await;
-        assert_eq!((&info["at"], &info["file"]), (&json!(0.0), &json!(0)));
+        assert_eq!((&info["at"], &info["file"]), (&json!(0.0), &json!("")));
         assert_eq!(r.post(&format!("/api/play/{}/at", info["id"].as_str().unwrap()), json!({ "t": 70 })).await.0, 200);
         assert_eq!(r.left.lock().unwrap().len(), 2);
         assert_eq!(r.post("/api/play/nope/at", json!({ "t": 70 })).await.0, 404);

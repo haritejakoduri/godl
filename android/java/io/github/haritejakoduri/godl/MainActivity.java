@@ -2,6 +2,7 @@ package io.github.haritejakoduri.godl;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -87,7 +88,14 @@ public final class MainActivity extends Activity {
             fit();
             return Build.VERSION.SDK_INT >= 30 ? WindowInsets.CONSUMED : in.consumeSystemWindowInsets();
         });
-        addPage();
+        try {
+            addPage();
+        } catch (RuntimeException e) {
+            // It's what shows the page, and Android may be putting a newer one in its place just now.
+            new AlertDialog.Builder(this).setMessage("godl can’t be shown: Android System WebView is missing or being updated. Try again in a minute.")
+                    .setPositiveButton("Close", null).setOnDismissListener(d -> finish()).show();
+            return;
+        }
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
@@ -125,7 +133,7 @@ public final class MainActivity extends Activity {
     /** Has the page take on the phone's light or dark colours. */
     private void colour() {
         // Later versions go by the app's theme.
-        if (Build.VERSION.SDK_INT >= 29 && Build.VERSION.SDK_INT < 33) {
+        if (web != null && Build.VERSION.SDK_INT >= 29 && Build.VERSION.SDK_INT < 33) {
             web.getSettings().setForceDark(getResources().getBoolean(R.bool.night) ? WebSettings.FORCE_DARK_ON : WebSettings.FORCE_DARK_OFF);
         }
     }
@@ -238,7 +246,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         root.removeAllViews();
-        web.destroy();
+        if (web != null) {
+            web.destroy();
+        }
         super.onDestroy();
     }
 

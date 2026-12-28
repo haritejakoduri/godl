@@ -655,15 +655,17 @@ mod tests {
     async fn a_password_alone_is_for_any_name() {
         let d = tree();
         let share = start(Config { password: "secret".into(), ..cfg(d.path()) }).await.unwrap();
-        let get =
-            async |name: &str, pass| http().get(&share.urls()[0]).basic_auth(name, Some(pass)).send().await.unwrap().status().as_u16();
+        // One for all of them, as making one takes a while on a busy computer.
+        let c = http();
+        let get = async |name: &str, pass| c.get(&share.urls()[0]).basic_auth(name, Some(pass)).send().await.unwrap().status().as_u16();
         assert_eq!((get("", "secret").await, get("anyone", "secret").await, get("", "Secret").await), (200, 200, 401));
         // Wrong ones wait, a few at a time, and hold up nobody else.
         let start = std::time::Instant::now();
         let guesses = futures_util::future::join_all((0..WRONG_AT_ONCE * 2).map(|_| get("", "guess")));
         let (wrong, right) = tokio::join!(guesses, async {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            (get("", "secret").await, start.elapsed())
+            let asked = std::time::Instant::now();
+            (get("", "secret").await, asked.elapsed())
         });
         assert!(wrong.iter().all(|s| *s == 401) && start.elapsed() >= WRONG_PASSWORD * 2);
         assert!(right.0 == 200 && right.1 < WRONG_PASSWORD, "{right:?}");

@@ -8,30 +8,35 @@
 // One message or overlay exists at a time; boxing them would save nothing.
 #![allow(clippy::large_enum_variant)]
 
+mod add;
 mod anim;
 mod browse;
 mod details;
 mod effects;
+mod files;
 mod form;
 mod input;
+mod list;
 mod model;
-mod newjob;
 mod page;
-mod serve;
+mod paint;
 mod settings;
+mod share;
 mod sort;
-mod table;
+mod words;
 
 #[cfg(test)]
 mod tests;
 
+use std::{io, time::Duration};
+
 use anyhow::{Context, Result};
 use crossterm::{
-    event::{DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEventKind},
+    event::{DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEventKind},
     execute,
     terminal::is_raw_mode_enabled,
 };
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use ratatui::DefaultTerminal;
 use tokio::task::JoinSet;
 
@@ -48,7 +53,10 @@ pub async fn run() -> Result<()> {
     // Also restores the terminal on a panic, before the message prints.
     let mut terminal = ratatui::try_init().context("setting up the terminal")?;
     let _restore = Restore;
-    execute!(std::io::stdout(), EnableBracketedPaste)?;
+    // On Windows it's told by how fast it comes, see `gather`.
+    if cfg!(not(windows)) {
+        execute!(io::stdout(), EnableBracketedPaste)?;
+    }
     drive(&mut terminal, model).await
 }
 
@@ -56,7 +64,7 @@ struct Restore;
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
         // Not after a panic, which did: leaving the alternate screen
         // twice moves the cursor back over the message.
         if is_raw_mode_enabled().unwrap_or(true) {
@@ -77,26 +85,59 @@ async fn drive(terminal: &mut DefaultTerminal, mut model: Model) -> Result<()> {
         if is_raw_mode_enabled()? {
             terminal.draw(|f| model.draw(f))?;
         }
-        let msg = tokio::select! {
-            e = events.next() => match e.context("the terminal closed")?? {
-                Event::Key(k) if k.kind != KeyEventKind::Release => Msg::Key(k),
-                Event::Paste(s) => Msg::Paste(s),
-                Event::Resize(w, h) => Msg::Resize(w, h),
-                _ => continue,
+        let msgs = tokio::select! {
+            e = events.next() => match read(e.context("the terminal closed")??) {
+                Some(msg @ Msg::Key(_)) if cfg!(windows) => gather(msg, &mut events).await,
+                msg => msg.into_iter().collect(),
             },
-            Some(u) = updates.recv() => match u {
+            Some(u) = updates.recv() => vec![match u {
                 Update::Jobs(jobs) => Msg::Jobs(jobs),
                 Update::Lost(e) => Msg::Lost(e),
-            },
+            }],
             // Ends on a panic, there being no screen left to carry on with.
-            Some(done) = tasks.join_next() => done?,
+            Some(done) = tasks.join_next() => vec![done?],
             _ = terminated() => return Ok(()),
         };
-        if let Some(effect) = model.update(msg) {
+        for effect in msgs.into_iter().filter_map(|msg| model.update(msg)) {
             tasks.spawn(effect.run());
         }
     }
     Ok(())
+}
+
+fn read(e: Event) -> Option<Msg> {
+    match e {
+        Event::Key(k) if k.kind != KeyEventKind::Release => Some(Msg::Key(k)),
+        Event::Paste(s) => Some(Msg::Paste(s)),
+        Event::Resize(w, h) => Some(Msg::Resize(w, h)),
+        _ => None,
+    }
+}
+
+/// Nobody presses the next key as soon as this.
+const TYPED: Duration = Duration::from_millis(10);
+
+/// Windows doesn't say that something is pasted. It types it, faster than
+/// anyone could, and a link would then pause everything with its "p" and go
+/// on from there. So what comes all at once with a link in it was pasted.
+async fn gather(first: Msg, events: &mut (impl Stream<Item = io::Result<Event>> + Unpin)) -> Vec<Msg> {
+    let mut all = vec![first];
+    while let Ok(Some(Ok(e))) = tokio::time::timeout(TYPED, events.next()).await {
+        all.extend(read(e));
+    }
+    let letter = |msg: &Msg| match msg {
+        Msg::Key(k) => match k.code {
+            KeyCode::Char(c) => Some(c),
+            KeyCode::Enter => Some('\n'),
+            KeyCode::Tab => Some('\t'),
+            _ => None,
+        },
+        _ => None,
+    };
+    match all.iter().map(letter).collect::<Option<String>>() {
+        Some(text) if text.contains("://") || text.contains("magnet:") => vec![Msg::Paste(text)],
+        _ => all,
+    }
 }
 
 /// Resolves when the process is asked to end, so that it does so with

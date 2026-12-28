@@ -119,7 +119,7 @@ impl Response {
 pub struct Url {
     #[command(flatten)]
     links: Links,
-    /// Output file path (default: your Downloads folder, with a name derived from the URL or the server's Content-Disposition/Content-Type); with several links, the directory they're saved into
+    /// Output file path, or the folder to save into (default: your Downloads folder), with a name derived from the URL or the server's Content-Disposition/Content-Type
     #[arg(short, long, default_value = "", hide_default_value = true)]
     output: String,
     /// Number of concurrent chunks (ignored if the server can't do ranges)
@@ -153,7 +153,7 @@ impl Url {
         let limit_rate = limit_rate(&self.limit_rate)?;
         let options = self.request.options()?;
         let headers = HeaderSet::build(&options.headers, &options.cookies_file)?;
-        let names = if all.len() == 1 && !self.output.is_empty() {
+        let names = if all.len() == 1 && jobreq::names_file(&self.output) {
             // The output names the file already; no need to ask the server.
             vec![String::new()]
         } else {
@@ -293,7 +293,7 @@ pub struct Torrent {
     /// Download it through TorBox (needs your TorBox API key in Settings)
     #[arg(long)]
     torbox: bool,
-    /// Download it straight from peers, even with "Use TorBox for new torrents" on
+    /// Download it straight from peers, even with "Fetch torrents through TorBox" on
     #[arg(long)]
     p2p: bool,
 }

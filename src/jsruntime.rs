@@ -81,7 +81,7 @@ fn extract(archive: &Path, dest: &Path) -> Result<()> {
     let mut zip = zip::ZipArchive::new(fs::File::open(archive)?)?;
     for i in 0..zip.len() {
         let f = zip.by_index(i)?;
-        if paths::base_name(f.name()) == name {
+        if paths::base_name(&f.name()?) == name {
             return ghrelease::write_executable(dest, f);
         }
     }

@@ -2,8 +2,10 @@
 //! whichever comes second stands down.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    thread,
 };
 
 #[cfg(unix)]
@@ -21,8 +23,23 @@ pub struct AlreadyRunning;
 /// file: a killed tray can't leave one behind that looks alive.
 #[derive(Debug)]
 pub struct Lock {
-    _listener: UnixListener,
+    listener: UnixListener,
     path: PathBuf,
+}
+
+impl Lock {
+    /// Calls `f` once somebody asks for the icon to go.
+    pub fn when_dismissed(&self, f: impl FnOnce() + Send + 'static) {
+        let Ok(listener) = self.listener.try_clone() else { return };
+        thread::spawn(move || {
+            // Another tray only looks whether there's one, and says nothing.
+            while let Ok((mut c, _)) = listener.accept() {
+                if matches!(c.read(&mut [0]), Ok(1)) {
+                    return f();
+                }
+            }
+        });
+    }
 }
 
 impl Drop for Lock {
@@ -36,6 +53,11 @@ pub fn path() -> PathBuf {
     crate::paths::socket_path().with_file_name("godl-tray.sock")
 }
 
+/// Has the icon behind the lock at `path` go, if there is one.
+pub fn dismiss(path: &Path) {
+    let _ = UnixStream::connect(path).and_then(|mut c| c.write_all(b"x"));
+}
+
 pub fn claim(path: &Path) -> Result<Lock> {
     let listener = UnixListener::bind(path).or_else(|e| {
         // Held by a live tray, or left over from a dead one.
@@ -46,7 +68,7 @@ pub fn claim(path: &Path) -> Result<Lock> {
         UnixListener::bind(path)
     });
     match listener {
-        Ok(l) => Ok(Lock { _listener: l, path: path.into() }),
+        Ok(l) => Ok(Lock { listener: l, path: path.into() }),
         Err(e) if e.get_ref().is_some_and(|e| e.is::<AlreadyRunning>()) => Err(AlreadyRunning.into()),
         Err(e) => Err(e).with_context(|| format!("claiming {}", path.display())),
     }
@@ -54,6 +76,8 @@ pub fn claim(path: &Path) -> Result<Lock> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -65,6 +89,20 @@ mod tests {
         drop(first);
         assert!(!path.exists());
         drop(claim(&path).unwrap());
+    }
+
+    #[test]
+    fn an_icon_goes_when_asked_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sock");
+        dismiss(&path);
+        let lock = claim(&path).unwrap();
+        let (went, goes) = std::sync::mpsc::channel();
+        lock.when_dismissed(move || went.send(()).unwrap());
+        assert!(claim(&path).is_err());
+        assert!(goes.recv_timeout(Duration::from_millis(50)).is_err());
+        dismiss(&path);
+        goes.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     #[test]

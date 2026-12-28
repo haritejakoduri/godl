@@ -6,16 +6,17 @@ mod events;
 mod link;
 mod media;
 mod player;
+mod preview;
 mod relay;
 
-use std::{net::IpAddr, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{
     Router,
     body::Body,
     extract::{FromRequest, Query, Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -23,8 +24,9 @@ use serde::{Serialize, de::DeserializeOwned};
 
 pub use self::{
     events::Broadcaster,
-    media::{Source, is_media},
+    media::{Place, Source, is_media, is_sound},
     player::{OpenRequest, Player},
+    preview::{Preview, preview},
 };
 use crate::{
     httpserve::{self, random_token, same, text},
@@ -95,11 +97,8 @@ async fn check(State(gate): State<Arc<Gate>>, req: Request, next: Next) -> Respo
 impl Gate {
     fn refuse(&self, req: &Request) -> Option<Response> {
         let headers = req.headers();
-        let host = req.uri().authority().map(|a| a.as_str()).or_else(|| headers.get(header::HOST)?.to_str().ok()).unwrap_or_default();
-        // A website can point its own hostname at this machine and so
-        // become same-origin with the page. It can't do that with an
-        // address.
-        if !is_address(host) {
+        let host = httpserve::host(req.uri(), headers);
+        if !httpserve::is_address(host) {
             return Some(text(StatusCode::FORBIDDEN, "godl: open this page by IP address or localhost"));
         }
         // Browsers put an Origin on everything another site makes them
@@ -124,7 +123,7 @@ impl Gate {
                 Some(r)
             }
             Auth::Token(token) => {
-                if cookie(headers).is_some_and(|c| same(c, token)) {
+                if httpserve::cookie(headers, COOKIE).is_some_and(|c| same(c, token)) {
                     return None;
                 }
                 let given = Query::<std::collections::HashMap<String, String>>::try_from_uri(req.uri()).ok();
@@ -150,19 +149,6 @@ fn log_in(token: &str, path: &str) -> Response {
     (StatusCode::SEE_OTHER, [(header::SET_COOKIE, cookie), (header::LOCATION, path)]).into_response()
 }
 
-fn cookie(headers: &HeaderMap) -> Option<&str> {
-    let all = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
-    all.filter_map(|c| c.trim().split_once('=')).find(|(k, _)| *k == COOKIE).map(|(_, v)| v)
-}
-
-fn is_address(host: &str) -> bool {
-    let name = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
-    };
-    name == "localhost" || name.parse::<IpAddr>().is_ok()
-}
-
 macro_rules! assets {
     ($($name:literal: $kind:literal),* $(,)?) => {
         &[$(($name, $kind, include_bytes!(concat!("static/", $name)))),*]
@@ -176,10 +162,10 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "app.css": "text/css; charset=utf-8",
     // With "nosniff", a browser ignores one served as anything else.
     "manifest.webmanifest": "application/manifest+json",
-    "font-400.woff2": "font/woff2",
-    "font-600.woff2": "font/woff2",
-    "font-700.woff2": "font/woff2",
-    "font-license.txt": "text/plain; charset=utf-8",
+    "font.woff2": "font/woff2",
+    "font-ext.woff2": "font/woff2",
+    "font-vi.woff2": "font/woff2",
+    "licenses.txt": "text/plain; charset=utf-8",
     "favicon.ico": "image/x-icon",
     "icon-180.png": "image/png",
     "icon-192.png": "image/png",
@@ -192,6 +178,11 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
 pub const PUBLIC_PATHS: &[&str] =
     &["/manifest.webmanifest", "/favicon.ico", "/icon-180.png", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png"];
 
+/// One of the page's files and its kind, for another page that looks like it.
+pub fn asset(name: &str) -> Option<(&'static str, &'static [u8])> {
+    STATIC.iter().find(|(n, ..)| *n == name).map(|(_, kind, data)| (*kind, *data))
+}
+
 /// Serves the page's own files, as a router's fallback.
 pub async fn static_files(req: Request) -> Response {
     if !matches!(*req.method(), Method::GET | Method::HEAD) {
@@ -201,9 +192,9 @@ pub async fn static_files(req: Request) -> Response {
         "" => "index.html",
         n => n,
     };
-    match STATIC.iter().find(|(n, ..)| *n == name) {
+    match asset(name) {
         // Checked on every load: an old script against a new godl breaks.
-        Some((_, kind, data)) => ([(header::CONTENT_TYPE, *kind), (header::CACHE_CONTROL, "no-cache")], *data).into_response(),
+        Some((kind, data)) => ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache")], data).into_response(),
         None => text(StatusCode::NOT_FOUND, "not found"),
     }
 }

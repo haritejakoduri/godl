@@ -37,15 +37,15 @@ impl std::ops::Deref for Rig {
 }
 
 pub(super) async fn rig() -> Rig {
-    rig_with_peers(vec![]).await
+    rig_with(vec![], Duration::from_millis(5)).await
 }
 
-async fn rig_with_peers(peers: Vec<std::net::SocketAddr>) -> Rig {
+async fn rig_with(peers: Vec<std::net::SocketAddr>, retry: Duration) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let p = |n: &str| dir.path().join(n);
     fs::create_dir(p("out")).unwrap();
     let ms = Duration::from_millis;
-    let timing = Timing { torbox_poll: ms(15), torbox_queue_poll: ms(15), torbox_meta: ms(100), retry: ms(5) };
+    let timing = Timing { torbox_poll: ms(15), torbox_queue_poll: ms(15), torbox_meta: ms(100), retry };
     let engine = Engine::isolated(p("torrent"), peers);
     let d = Daemon::build(dir.path().into(), &p("godl.db"), Book::at(p("connections.json")), engine, timing).unwrap();
     Rig { d, dir }
@@ -124,7 +124,10 @@ async fn url_job_from_add_to_purge() {
     let srv = file_server(data.clone()).await;
     let id = rig.add(Cmd::AddUrl, &srv.url("/f"), &rig.out("f.bin"), |r| r.concurrency = 4).await;
     let j = rig.completed(&id).await;
-    assert_eq!((j.bytes_done, j.bytes_total), (300_000, 300_000));
+    assert_eq!((j.bytes_done, j.bytes_total, j.options.files), (300_000, 300_000, 0));
+    assert!((0..60).contains(&(chrono::Local::now().timestamp() - j.options.ended)), "{}", j.options.ended);
+    // New to the user until it's opened.
+    assert!(j.options.fresh && !rig.ask(Request::job(Cmd::Seen, &id)).await.job.unwrap().job.options.fresh);
     assert!(fs::read(rig.out("f.bin")).unwrap() == data);
     let files = rig.ask(Request::job(Cmd::JobFiles, &id)).await;
     assert_eq!((files.files[0].path.as_str(), files.files[0].length, files.live), ("f.bin", 300_000, false));
@@ -181,6 +184,59 @@ async fn the_concurrency_setting_queues_the_rest() {
     // Raising the limit starts what was waiting, at once.
     rig.apply_settings(Settings { max_concurrent: 2, ..rig.settings() }).await.unwrap();
     assert_eq!(statuses(), [JobStatus::Active, JobStatus::Active, JobStatus::Queued]);
+    go.store(true, Ordering::SeqCst);
+    for id in &ids {
+        rig.completed(id).await;
+    }
+}
+
+/// Nothing takes the place of what stops, and nothing starts by itself
+/// afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn everything_pauses_and_resumes_at_once() {
+    let go = Arc::new(AtomicBool::new(false));
+    let (srv, gone) = (stuck_server(go.clone(), body(10)).await, serve(|_| Reply::status(404)).await);
+    let rig = rig_with(vec![], Duration::from_secs(60)).await;
+    rig.set(|s| (s.max_concurrent, s.auto_retry, s.auto_retry_max_attempts) = (2, true, 3));
+    let failed = rig.add(Cmd::AddUrl, &gone.url("/f"), &rig.out("failed"), |_| {}).await;
+    let v = rig.until(&failed, "failed", |v| v.job.status == JobStatus::Failed && v.retry_in > 0).await;
+    assert!((55..=60).contains(&v.retry_in), "{v:?}");
+    let mut ids = vec![];
+    for i in 0..4 {
+        ids.push(rig.add(Cmd::AddUrl, &srv.url("/f"), &rig.out(&i.to_string()), |_| {}).await);
+    }
+    rig.ask(Request::job(Cmd::Cancel, &ids[0])).await;
+    ids[0] = failed;
+
+    let statuses = || ids.iter().map(|id| rig.store.job(id).unwrap().status).collect::<Vec<_>>();
+    assert!(rig.ask(Request::new(Cmd::PauseAll)).await.ok);
+    assert_eq!(statuses(), [JobStatus::Paused; 4]);
+    assert_eq!(rig.view(rig.store.job(&ids[0]).unwrap()).retry_in, 0);
+    rig.start_queued();
+    assert!(ids.iter().all(|id| rig.runtime(id).is_none()));
+
+    assert!(rig.ask(Request::new(Cmd::ResumeAll)).await.ok);
+    assert!(statuses()[1..].iter().filter(|s| **s == JobStatus::Queued).count() >= 1, "no more at once than before");
+    go.store(true, Ordering::SeqCst);
+    for id in &ids[1..] {
+        rig.completed(id).await;
+    }
+    rig.until(&ids[0], "failed again", |v| v.job.status == JobStatus::Failed && v.retry_in > 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_waits_can_be_started_now() {
+    let go = Arc::new(AtomicBool::new(false));
+    let (rig, srv) = (rig().await, stuck_server(go.clone(), body(10)).await);
+    rig.set(|s| s.max_concurrent = 1);
+    let mut ids = vec![];
+    for i in 0..3 {
+        ids.push(rig.add(Cmd::AddUrl, &srv.url("/f"), &rig.out(&i.to_string()), |_| {}).await);
+    }
+    let statuses = || ids.iter().map(|id| rig.store.job(id).unwrap().status).collect::<Vec<_>>();
+    assert_eq!(statuses(), [JobStatus::Active, JobStatus::Queued, JobStatus::Queued]);
+    assert_eq!(rig.ask(Request::job(Cmd::Resume, &ids[2])).await.job.unwrap().job.status, JobStatus::Active);
+    assert_eq!(statuses(), [JobStatus::Active, JobStatus::Queued, JobStatus::Active]);
     go.store(true, Ordering::SeqCst);
     for id in &ids {
         rig.completed(id).await;
@@ -465,7 +521,7 @@ async fn torbox_job_fetches_the_chosen_files_and_takes_a_new_choice() {
     let id = rig.add(Cmd::AddTorrent, MAGNET, &rig.out(""), add).await;
     let j = rig.completed(&id).await;
     assert_eq!((j.bytes_total, j.bytes_done, j.info_hash.as_str()), (500_000, 500_000, "abc"));
-    assert_eq!((j.resolved_paths, j.options.torbox_id), (vec!["Pack".to_string()], 0));
+    assert_eq!((j.resolved_paths, j.options.torbox_id, j.options.files), (vec!["Pack".to_string()], 0, 2));
     assert!(fs::read(rig.out("Pack/sub/b.bin")).unwrap() == body(200_000));
     assert!(!rig.out("Pack/c.nfo").exists());
     assert_eq!(fake.deleted.load(Ordering::SeqCst), 1, "it should be gone from the account");
@@ -475,7 +531,7 @@ async fn torbox_job_fetches_the_chosen_files_and_takes_a_new_choice() {
     let mut req = Request::job(Cmd::SelectFiles, &id);
     req.options.torrent_files = String::new();
     assert!(rig.ask(req).await.ok);
-    rig.completed(&id).await;
+    assert_eq!(rig.completed(&id).await.options.files, 3);
     assert_eq!(fs::read(rig.out("Pack/c.nfo")).unwrap(), b"info");
     assert_eq!(fake.fetched.load(Ordering::SeqCst), 1 << 2);
     drop(fake.srv);
@@ -496,7 +552,7 @@ async fn torbox_giving_up_fails_the_job() {
 #[tokio::test(flavor = "multi_thread")]
 async fn torrent_job_from_add_to_purge() {
     let seed = torrent::tests::seed().await;
-    let rig = rig_with_peers(vec![seed.engine.listen_addr().await]).await;
+    let rig = rig_with(vec![seed.engine.listen_addr().await], Duration::from_millis(5)).await;
     let listed = rig.ask(Request { source: seed.torrent.clone(), ..Request::new(Cmd::TorrentFiles) }).await;
     assert_eq!((listed.name.as_str(), listed.files.len()), ("Show", 3));
 
@@ -522,6 +578,15 @@ async fn torrent_job_from_add_to_purge() {
     let guess = play.stream_url.replace(token, &random_token());
     assert_eq!(get(&guess).await.unwrap().status(), 404);
 
+    // The page's player asks for it by its place on disk to come.
+    let open = |file: &str| serde_json::from_value(serde_json::json!({ "kind": "job", "job": id, "file": file })).unwrap();
+    let place = rig.resolve_media(open("")).await.unwrap().place.unwrap();
+    assert_eq!((place.file.as_str(), place.at), ("Show/a-episode.mkv", 0.0));
+    let coming = rig.resolve_media(open(&place.file)).await.unwrap().address();
+    assert!(get(&coming).await.unwrap().bytes().await.unwrap()[..] == mkv[1000..2000], "whatever its place in the torrent");
+    assert!(rig.resolve_media(open("Show/c-notes.txt")).await.is_err(), "it wasn't chosen");
+    rig.store.modify_job(&id, |j| j.options.leave(&place.file, 700.0, 1500.0)).unwrap();
+
     let paused = rig.ask(Request::job(Cmd::Pause, &id)).await.job.unwrap().job;
     assert_eq!((paused.status, paused.bytes_total), (JobStatus::Paused, mkv.len() as i64));
     assert!(get(&play.stream_url).await.unwrap().status() == 404, "nothing to play while paused");
@@ -537,6 +602,14 @@ async fn torrent_job_from_add_to_purge() {
     rig.until(&id, "started seeding", |v| v.job.status == JobStatus::Seeding).await;
     rig.until(&id, "given up its slot", |_| rig.runtime(&id).is_none()).await;
     assert!(fs::read(rig.out("Show/a-episode.mkv")).unwrap() == *mkv);
+    assert_eq!(rig.store.job(&id).unwrap().options.files, 2);
+    for file in ["", "Show/a-episode.mkv", "Show/c-notes.txt"] {
+        let src = rig.resolve_media(open(file)).await.unwrap();
+        let (name, at) = if file.ends_with(".txt") { (file, 0.0) } else { ("Show/a-episode.mkv", 700.0) };
+        assert_eq!(std::path::Path::new(&src.address()), rig.out(name), "gone on with from the disk");
+        let place = src.place.unwrap();
+        assert_eq!((place.file.as_str(), place.at), (name, at));
+    }
     assert!(!rig.out("Show/b-info.nfo").exists());
     assert_eq!(rig.ask(Request::job(Cmd::Pause, &id)).await.job.unwrap().job.status, JobStatus::Completed);
 

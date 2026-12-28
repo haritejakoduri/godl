@@ -12,32 +12,14 @@ use crate::{
     },
     notify, paths,
     selfupdate::{self, Outcome},
-    store::{DEFAULT_WEBUI_PORT, JobStatus, Settings},
-    webui,
+    store::{DEFAULT_WEBUI_PORT, Settings},
+    summary, webui,
 };
 
-/// Sends `cmd` for every job in one of `statuses`. One that ended or was
-/// removed meanwhile mustn't stop the rest, and is no news to the user.
-async fn bulk(cmd: Cmd, statuses: &[JobStatus]) -> Result<()> {
-    for j in client::call(Request::new(Cmd::List)).await?.jobs {
-        if statuses.contains(&j.job.status) {
-            let _ = client::call(Request::job(cmd, &j.job.id)).await;
-        }
-    }
-    Ok(())
-}
-
-pub async fn pause_all() -> Result<()> {
-    bulk(Cmd::Pause, &[JobStatus::Active, JobStatus::Queued]).await
-}
-
-pub async fn resume_all() -> Result<()> {
-    bulk(Cmd::Resume, &[JobStatus::Paused]).await
-}
-
-/// Turns the web interface on if it's off: for someone who never opens a
-/// terminal, this is the only way to it.
+/// Starts godl if it isn't running, and turns the web interface on if it's
+/// off: for someone who never opens a terminal, this is the only way to it.
 pub async fn open_web_ui() -> Result<()> {
+    client::ensure_running().await?;
     let mut s = client::call(Request::new(Cmd::GetSettings)).await?.settings.context("the daemon returned no settings")?;
     if !s.webui {
         s.webui = true;
@@ -55,36 +37,37 @@ fn web_ui_url(s: &Settings, token: Option<&str>) -> String {
     format!("{scheme}://127.0.0.1:{port}/{query}")
 }
 
-/// Says so either way: the menu blinking is no different from a crash.
-pub async fn restart_daemon() -> Result<()> {
-    let r = client::restart().await;
-    let said = match &r {
-        Ok(()) => "Background daemon restarted. Downloads carry on from where they were.".into(),
-        Err(e) => format!("Couldn't restart the daemon: {e:#}"),
-    };
-    notify::send("godl", &said).await;
-    r
-}
-
-/// What "godl update" does to godl itself, reported as a notification.
+/// What "godl update" does to godl itself. A message says how it went, as a
+/// menu has no place to.
 pub async fn check_for_updates() -> Result<()> {
     let update = tokio::time::timeout(Duration::from_secs(15 * 60), selfupdate::force_update(&|_| {}));
-    let said = match update.await.context("timed out").and_then(|r| r) {
-        Err(e) => {
-            notify::send("godl", &format!("Update check failed: {e:#}")).await;
-            return Err(e);
+    let mut r = update.await.context("it took too long").and_then(|r| r);
+    let (title, mut text) = said(&r);
+    // Only a restart puts the new version to work.
+    if let Ok((Outcome::Updated, _)) = r
+        && let Err(e) = client::restart().await
+    {
+        text = "It didn’t start by itself. “Open godl” starts it.".into();
+        r = Err(e.context("starting the new version"));
+    }
+    notify::send(&title, &text).await;
+    r.map(drop)
+}
+
+fn said(r: &Result<(Outcome, String)>) -> (String, String) {
+    let (title, text) = match r {
+        Err(e) => ("Updating godl didn’t work".into(), summary::why(&e.root_cause().to_string())),
+        Ok((Outcome::Updated, v)) => (format!("godl {v} is here"), "Your downloads go on from where they were.".into()),
+        Ok((Outcome::AlreadyLatest, v)) => ("godl is up to date".into(), format!("{v} is the newest there is.")),
+        Ok((Outcome::Managed, _)) => {
+            ("Your system updates godl".into(), "It was installed as a package, and is updated like the others.".into())
         }
-        Ok((Outcome::Updated, latest)) => {
-            // Only a restart puts the new version to work.
-            notify::send("godl", &format!("Updated to {latest}. Restarting the daemon…")).await;
-            return restart_daemon().await;
-        }
-        Ok((Outcome::Managed, _)) => "Your package manager installed godl, and is what updates it.",
-        Ok((Outcome::Unsupported, _)) => "This build can't update itself. Reinstall to upgrade.",
-        Ok((Outcome::AlreadyLatest, _)) => "godl is already up to date.",
+        Ok((Outcome::Unsupported, v)) => (
+            format!("godl {v} is out"),
+            concat!("This one can’t update itself. Get it from ", env!("CARGO_PKG_REPOSITORY"), "/releases").into(),
+        ),
     };
-    notify::send("godl", said).await;
-    Ok(())
+    (title, text)
 }
 
 #[cfg(test)]

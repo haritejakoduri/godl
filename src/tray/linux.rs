@@ -2,20 +2,18 @@
 
 use anyhow::{Error, Result};
 use ksni::{Icon, MenuItem, ToolTip, TrayMethods, menu::StandardItem};
-use tokio::{
-    runtime::Runtime,
-    sync::mpsc::{self, UnboundedSender},
-};
+use tokio::{runtime::Runtime, sync::mpsc::UnboundedSender};
 
 use super::{
     Unavailable,
+    instance::Lock,
     menu::{self, Item, Summary},
 };
 
 struct Tray {
-    attached: bool,
     summary: Summary,
-    icons: Vec<Icon>,
+    /// While nothing is on the way, and while something is.
+    icons: [Vec<Icon>; 2],
     clicks: UnboundedSender<Item>,
 }
 
@@ -30,7 +28,7 @@ impl ksni::Tray for Tray {
         "godl".into()
     }
     fn icon_pixmap(&self) -> Vec<Icon> {
-        self.icons.clone()
+        self.icons[(self.summary.active > 0) as usize].clone()
     }
     fn tool_tip(&self) -> ToolTip {
         ToolTip { title: self.summary.tooltip(), ..Default::default() }
@@ -38,9 +36,9 @@ impl ksni::Tray for Tray {
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let mut out = vec![StandardItem { label: self.summary.line(), enabled: false, ..Default::default() }.into()];
-        for group in menu::groups(self.attached) {
+        for group in menu::GROUPS {
             out.push(MenuItem::Separator);
-            out.extend(group.into_iter().map(|item| {
+            out.extend(group.iter().map(|&item| {
                 StandardItem {
                     label: item.label().into(),
                     enabled: item.enabled(&self.summary),
@@ -57,15 +55,20 @@ impl ksni::Tray for Tray {
 }
 
 /// Several sizes, for the desktop to pick from.
-fn icons() -> Vec<Icon> {
+fn icons(on_the_way: bool) -> Vec<Icon> {
     [
-        &include_bytes!("../icons/app24.png")[..],
+        &include_bytes!("../icons/app16.png")[..],
+        include_bytes!("../icons/app22.png"),
+        include_bytes!("../icons/app24.png"),
         include_bytes!("../icons/app32.png"),
         include_bytes!("../icons/app48.png"),
         include_bytes!("../icons/app64.png"),
     ]
     .map(|png| {
         let (mut data, w, h) = super::rgba(png);
+        if on_the_way {
+            super::dot(&mut data, w, (w as f32 * 0.18).round(), super::ORANGE);
+        }
         // The protocol wants ARGB.
         data.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px.rotate_right(1));
         Icon { width: w as i32, height: h as i32, data }
@@ -73,10 +76,10 @@ fn icons() -> Vec<Icon> {
     .into()
 }
 
-pub fn show(attached: bool) -> Result<()> {
+pub fn show(attached: bool, lock: &Lock) -> Result<()> {
     Runtime::new()?.block_on(async {
-        let (clicks, clicked) = mpsc::unbounded_channel();
-        let tray = Tray { attached, summary: Summary::default(), icons: icons(), clicks };
+        let (clicks, clicked) = menu::clicks(lock);
+        let tray = Tray { summary: Summary::default(), icons: [false, true].map(icons), clicks };
         // Fails at once where nothing shows icons. Otherwise the daemon
         // would leave an invisible process behind at every start.
         let tray = tray.spawn().await.map_err(|e| {

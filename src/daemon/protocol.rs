@@ -17,6 +17,12 @@ pub enum Cmd {
     AddWebDav,
     Pause,
     Resume,
+    /// Everything that's downloading or waiting to.
+    PauseAll,
+    /// Everything that's paused.
+    ResumeAll,
+    /// The user has opened what it downloaded.
+    Seen,
     Retry,
     Cancel,
     Remove,
@@ -119,6 +125,9 @@ pub struct JobView {
     /// files come "from TorBox".
     #[serde(default, skip_serializing_if = "unset")]
     pub phase: String,
+    /// Seconds until a failed job is tried again, if it's going to be.
+    #[serde(default, skip_serializing_if = "unset")]
+    pub retry_in: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,501 +1,631 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>godl User Guide</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>godl user guide</title>
+<script>document.documentElement.className = 'js';</script>
 <style>
-/* Layout: a contents rail beside one reading column of task-first
-   sections; every command sits in its own copyable terminal block. The
-   colours are those of the web interface. Android's older web views have
-   no gaps in flex boxes, hence the grids. */
-:root {
-  --field: #1b5cd0;
-  --bg: #ffffff;
-  --sunk: #f2f3f5;
-  --fg: #11151b;
-  --muted: #59626f;
-  --line: #dfe2e7;
-  --edge: #868e9a;
-  --accent: #1b5cd0;
-  --accent-soft: #e6eefc;
-  --term-bg: #151a21;
-  --term-fg: #e4e9f0;
-  --term-dim: #97a3b2;
-  --st-queued: #97a3b2;
-  --st-paused: #e8a63c;
-  --st-active: #7fb0ff;
-  --st-seeding: #4fc3dc;
-  --st-done: #57c785;
-  --st-failed: #ff7b72;
-  --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, "DejaVu Sans Mono", monospace;
-  --sans: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
-}
+/* water.css goes here (see guide.rs), so that the guide is one file. */
+
+/* ---------- the guide's own ---------- */
+
+html { scroll-padding: 16px 0; }
+.lead { max-width: 580px; margin-top: 10px; padding-left: 4px; font-size: 19px; line-height: 1.4; color: var(--soft); }
+/* What stays in sight while the rest scrolls can't be in a box that cuts off. */
+.sea { overflow: visible; padding-bottom: calc(var(--foot) + 24px); }
+.sheet, .toc { padding: 24px 20px; background: var(--thick); }
+.sheet { margin-top: 16px; font-size: 17px; line-height: 1.55; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4), 0 10px 24px -12px rgba(3, 24, 74, 0.5); }
+.sheet::after { display: none; }
+h2 { font-size: 30px; line-height: 1.12; font-weight: 700; letter-spacing: -0.015em; font-variation-settings: "ROND" 100; }
+h3 { margin: 30px 0 0; font-size: 20px; line-height: 1.25; font-weight: 680; }
+.sheet p, .sheet ul, .sheet ol { margin-top: 12px; }
+.sheet ol { padding: 0; list-style: none; counter-reset: step; }
+.sheet ul > li, .sheet ol > li { position: relative; margin-top: 9px; padding-left: 24px; }
+.sheet ul > li::before { content: ""; position: absolute; left: 5px; top: 10px; width: 8px; height: 8px; border-radius: 50%; background: var(--ring); }
+.sheet ol > li { padding-left: 38px; counter-increment: step; }
+.sheet ol > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; color: #fff; background: #0e57d6; font-size: 15px; line-height: 26px; font-weight: 700; text-align: center; }
+.sheet a:not(.x) { color: var(--go); text-decoration: underline; text-underline-offset: 3px; }
+b, strong { font-weight: 680; }
+code, kbd, pre { font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", "Roboto Mono", monospace; }
+code { padding: 2px 6px; border-radius: 7px; background: var(--hair); font-size: 0.86em; overflow-wrap: anywhere; word-break: break-word; }
+kbd { display: inline-block; min-width: 26px; padding: 1px 7px 2px; border-radius: 8px; background: var(--well); box-shadow: inset 0 0 0 1px var(--hair), 0 1.5px 0 1px var(--hair); font-size: 14px; line-height: 1.5; text-align: center; white-space: nowrap; }
+
+/* Contents: at the top on a phone, beside the text on a computer. */
+.toc ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 8px; }
+.toc a { display: flex; align-items: center; min-height: 44px; padding: 4px 8px; border-radius: 16px; font-weight: 600; line-height: 1.2; }
+.up { position: -webkit-sticky; position: sticky; z-index: 20; bottom: var(--foot); display: flex; justify-content: center; margin-top: 20px; pointer-events: none; }
+.up .chip { background: var(--thick); pointer-events: auto; transition: opacity 0.2s, visibility 0.2s; }
+.up.off .chip { opacity: 0; visibility: hidden; }
+
+/* What there is to do, each a way to its part. */
+.ways { margin: 18px -8px 0 !important; }
+.ways > .row { margin: 0 !important; padding: 8px !important; }
+.ways > .row::before { left: 66px !important; right: 8px !important; top: 0 !important; width: auto !important; height: 1px !important; border-radius: 0 !important; background: var(--hair) !important; }
+.ways > .row:first-child::before { display: none; }
+.ways .t { display: flex; align-items: center; justify-content: center; color: #fff; }
+.ways code { padding: 0; background: none; font-size: 14px; }
+
+/* A name for something, and what it is. */
+dl { margin: 14px 0 0; }
+dl > div { padding: 11px 0; border-top: 1px solid var(--hair); }
+dl > div:first-child { border-top: 0; }
+dt { font-weight: 660; }
+dt .i { display: inline-block; width: 22px; height: 22px; margin: 0 10px 0 0; vertical-align: -5px; color: var(--go); }
+dd { margin: 2px 0 0; }
+
+/* Commands, each with what it does below it. */
+.term { margin-top: 16px; padding: 8px 6px 8px 18px; border-radius: 22px; color: #eaf4ff; background: linear-gradient(180deg, #0b2a5e, #071c42); }
+.term pre { margin: 0; font-size: 14.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.term .c { display: inline-block; width: 100%; padding-bottom: 7px; color: #a9d0ff; font-family: "Google Sans Flex", system-ui, sans-serif; font-size: 15px; line-height: 1.35; white-space: normal; }
+.term .l { display: flex; align-items: flex-start; }
+.term .l > span { flex: 1; min-width: 0; padding: 9px 0; }
+.term .l .c { padding: 2px 0 0; }
+/* An option stays with what it's given, and isn't torn apart at its dashes. */
+.term .word { display: inline-block; max-width: 100%; }
+.term button { position: relative; display: flex; align-items: center; justify-content: center; flex: none; width: 44px; height: 44px; border-radius: 50%; color: #a9d0ff; }
+.term button .i { width: 20px; height: 20px; }
+.term button.did { color: #7ef0b0; }
+.said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- pictures of it ---------- */
+
+.shot { margin: 18px 0 0; padding: 18px 14px; border-radius: 26px; background: linear-gradient(180deg, #37a6ff, #1266e3 78%, #0b4cc8); font-size: 15px; line-height: 1.35; }
+.shot .gl { border-radius: 24px; background: var(--glass); }
+.shot .gl + .gl { margin-top: 9px; }
+.shot .row { min-height: 60px; padding: 8px 12px; }
+.shot .t { width: 42px; height: 42px; border-radius: 14px; }
+.shot .x span { color: var(--soft); }
+.shot .cta { min-height: 50px; margin-top: 12px; font-size: 16px; }
+.shot .rb { width: 38px; height: 38px; background: var(--well); }
+.shot .rb .i { width: 20px; height: 20px; }
+.shot .drop { flex: none; width: 10px; height: 10px; margin: 0 10px 0 6px; border-radius: 50%; background: #e0480b; box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.5); }
+.picks { display: flex; flex-wrap: wrap; padding: 4px 9px 9px; }
+.picks span { margin: 4px 3px; padding: 7px 13px; border-radius: 17px; background: var(--well); font-size: 14px; font-weight: 620; }
+.picks .on { color: #fff; background: linear-gradient(180deg, #2479ee, #0e57d6); }
+.fills { overflow: hidden; }
+.fills .w { transform: translateX(-24%); }
+.fills .x, .fills .t, .fills .rb { position: relative; }
+.code { width: 190px; margin: 0 auto 14px; padding: 16px; border-radius: 28px; background: #fff; box-shadow: var(--cast); }
+.code svg { display: block; width: 100%; fill: #05234d; }
+.shot .line { display: flex; align-items: center; min-height: 48px; padding: 6px 8px 6px 18px; font-weight: 650; }
+.shot .line > span { flex: 1; min-width: 0; }
+.shot .line em { padding: 8px 14px; border-radius: 18px; background: var(--well); font-size: 14px; font-style: normal; }
+.told { padding: 13px 16px; border-radius: 24px; color: var(--ink); background: var(--thick); }
+.told + .told { margin-top: 9px; }
+.told strong, .told span { display: block; }
+.told small { display: flex; align-items: center; margin-bottom: 5px; font-size: 13px; color: var(--soft); }
+.told small .i { width: 16px; height: 16px; margin-right: 6px; color: var(--go); }
+.told .bar { height: 5px; margin-top: 10px; border-radius: 3px; background: var(--hair); overflow: hidden; }
+.told .bar i { display: block; width: 62%; height: 100%; background: var(--ring); }
+.told em { display: inline-block; margin: 10px 20px 0 0; font-style: normal; font-weight: 660; color: var(--go); }
+/* The terminal looks so by day and night. */
+.tty { padding: 0; overflow: hidden; color: #f2f8ff; font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", "Roboto Mono", monospace; font-size: 13px; line-height: 1.5; }
+.tty > div { padding: 16px 16px 14px; background: linear-gradient(180deg, #071833, #0c2c5e); }
+.tty > div + div { border-top: 4px solid #6db7ff; background: linear-gradient(180deg, #1152be, #0b3c98 40%, #051f56); }
+.tty p { margin: 0 !important; }
+.tty .tabs span { display: inline-block; margin-right: 14px; color: #c8defc; }
+.tty .tabs .on { padding: 2px 8px; color: #fff; background: #2a6be8; font-weight: 700; }
+.tty .big { padding-top: 10px; font-size: 14px; line-height: 1.3; }
+.tty .big strong { font-size: 34px; letter-spacing: -0.02em; }
+.tty .job { position: relative; display: flex; margin-bottom: 8px !important; padding: 5px 10px; background: rgba(255, 255, 255, 0.13); }
+.tty .job i { position: absolute; left: 0; top: 0; bottom: 0; background: #7cc6ff; }
+.tty .job .held { background: #ffc55c; }
+.tty .job strong, .tty .job span { position: relative; color: #05234d; }
+.tty .job strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tty .job .far-off { color: #f2f8ff; }
+.tty .ready { padding: 8px 0 14px; }
+.tty .ready::first-line { font-weight: 700; }
+.tty .keys { color: #c8defc; }
+.tty .keys span { display: inline-block; margin-right: 14px; }
+.tty .keys strong { color: #fff; }
+
+footer { padding: 26px 8px 0; color: #fff; font-size: 14px; line-height: 1.5; text-align: center; }
+footer a { text-decoration: underline; text-underline-offset: 3px; }
+
 @media (prefers-color-scheme: dark) {
-  :root {
-    --field: #173f8f;
-    --bg: #101215;
-    --sunk: #1e2227;
-    --fg: #edf0f4;
-    --muted: #a3acb9;
-    --line: #2c3138;
-    --edge: #6d7683;
-    --accent: #7fb0ff;
-    --accent-soft: #17294a;
-    --term-bg: #1b1f24;
-    color-scheme: dark;
-  }
+  .sheet { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 10px 24px -12px rgba(0, 0, 0, 0.7); }
+  .shot { background: linear-gradient(180deg, #1152be, #0b3c98 60%, #072b72); }
+  .shot .drop { background: #ff8a50; box-shadow: 0 0 0 3px rgba(255, 138, 80, 0.3); }
+  .term { background: linear-gradient(180deg, #04142f, #030f26); }
 }
-
-* { box-sizing: border-box; }
-html { scroll-behavior: smooth; scroll-padding-top: 1.5rem; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 var(--sans); }
-a { color: var(--accent); }
-a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-
-.page { display: grid; grid-template-columns: 15rem minmax(0, 1fr); }
-nav.toc {
-  position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; padding: 1.5rem 0;
-  background: var(--field); color: #fff;
+@media (min-width: 700px) {
+  .lead { font-size: 21px; }
+  .sheet { padding: 32px 34px 36px; }
+  .toc ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ways { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ways > .row:nth-child(2)::before { display: none; }
+  dl > div { display: flex; }
+  dt { flex: none; width: 236px; padding-right: 20px; }
+  dd { flex: 1; min-width: 0; margin: 0; }
+  dl.short dt { width: 150px; }
+  /* Text, and a picture of what it's about beside it. */
+  .by { display: grid; grid-template-columns: minmax(0, 1fr) 316px; grid-gap: 0 30px; align-items: start; }
+  .by .shot { margin-top: 4px; }
+  .tty { padding: 0; font-size: 15px; }
+  .tty > div { padding: 20px 24px 18px; }
 }
-nav.toc a { color: #fff; text-decoration: none; }
-nav.toc a:focus-visible { outline-color: #fff; outline-offset: -3px; }
-nav.toc .brand { display: block; padding: 0 1.25rem; font-size: 1.5rem; font-weight: 700; line-height: 1.2; }
-nav.toc .tag { margin: 0 0 1rem; padding: 0 1.25rem; opacity: 0.85; }
-nav.toc ol { list-style: none; margin: 0; padding: 0; }
-nav.toc li a { display: block; padding: 0.4rem 1.25rem; font-weight: 600; }
-nav.toc li a:hover { background: rgba(255, 255, 255, 0.15); }
-
-main { display: grid; grid-template-columns: minmax(0, 1fr); grid-gap: 3.25rem; max-width: 56rem; padding: 2.5rem 3rem 5rem; }
-section, header.intro { display: grid; grid-template-columns: minmax(0, 1fr); grid-gap: 0.9rem; }
-section > *, header.intro > * { margin: 0; }
-h1 { font-size: 2.125rem; font-weight: 700; line-height: 1.15; letter-spacing: -0.01em; }
-h2 { font-size: 1.5rem; font-weight: 700; line-height: 1.25; }
-h3 { font-size: 1.0625rem; font-weight: 600; line-height: 1.3; margin-top: 0.6rem; }
-p, li { max-width: 68ch; }
-.lead { font-size: 1.125rem; color: var(--muted); }
-ul { margin: 0; padding-left: 1.2rem; }
-li + li { margin-top: 0.35rem; }
-code, kbd { font-family: var(--mono); font-size: 0.88em; }
-p code, li code, td code { background: var(--sunk); padding: 0.1em 0.35em; border-radius: 3px; overflow-wrap: anywhere; }
-kbd {
-  display: inline-block; min-width: 1.6em; padding: 0.05em 0.4em; text-align: center; white-space: nowrap;
-  background: var(--bg); border: 1px solid var(--edge); border-bottom-width: 2px; border-radius: 4px;
+@media (min-width: 1000px) {
+  .page { display: grid; grid-template-columns: 232px minmax(0, 1fr); grid-gap: 0 22px; align-items: start; }
+  .page main { min-width: 0; }
+  .sheet:first-child { margin-top: 0; }
+  .toc { position: -webkit-sticky; position: sticky; top: 16px; max-height: calc(100vh - 32px); padding: 16px 10px; overflow-y: auto; }
+  .toc h2 { padding: 0 10px; font-size: 20px; }
+  .toc ul { display: block; margin-top: 6px; }
+  .toc a { min-height: 40px; padding: 4px 12px; }
+  .toc a[aria-current] { color: #fff; background: linear-gradient(180deg, #2479ee, #0e57d6); }
+  .up { display: none; }
 }
-
-/* A command block: what you'd type, with a copy button. */
-.term { position: relative; background: var(--term-bg); border-radius: 4px; }
-.term pre { margin: 0; padding: 0.9rem 5.5rem 0.9rem 1rem; overflow-x: auto; color: var(--term-fg); font: 0.875rem/1.65 var(--mono); }
-.term .c { color: var(--term-dim); }
-.term button {
-  position: absolute; top: 0.4rem; right: 0.4rem; min-height: 2.25rem; padding: 0 0.75rem; cursor: pointer;
-  font: 600 0.875rem/1 var(--sans); color: var(--term-fg); background: var(--term-bg); border: 1px solid var(--term-dim); border-radius: 4px;
-  box-shadow: 0 0 0 0.4rem var(--term-bg);
+@media (hover: hover) and (pointer: fine) {
+  .toc a:not([aria-current]):hover { background: var(--well); }
+  .term button { opacity: 0.8; }
+  .term .l:hover button, .term button:focus { opacity: 1; }
 }
-.term button:hover { border-color: var(--term-fg); }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+@media (forced-colors: active) { .sheet, .shot, .term, .told { border: 1px solid; } .fills .w, .tty .job i { display: none; } .tty .job strong, .tty .job span { color: inherit; } }
 
-.note { background: var(--accent-soft); padding: 0.75rem 1rem; border-radius: 4px; max-width: 68ch; }
-
-/* The job-type picker at the top. */
-.pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr)); grid-gap: 0.75rem; }
-.pick a { display: block; padding: 0.75rem 1rem; border: 1px solid var(--edge); border-radius: 4px; text-decoration: none; color: var(--fg); }
-.pick a:hover { background: var(--accent-soft); }
-.pick strong, .pick span { display: block; }
-.pick a span { color: var(--muted); font-size: 0.9375rem; }
-.pick a code { color: var(--accent); font-size: 0.9375rem; }
-
-/* A still of the dashboard, in the terminal's own colours. */
-.dash { background: var(--term-bg); border-radius: 4px; overflow-x: auto; }
-.dash pre { margin: 0; padding: 1rem; color: var(--term-fg); font: 0.8rem/1.7 var(--mono); min-width: 44rem; }
-.dash .dim { color: var(--term-dim); }
-.dash .sel { background: #24364a; }
-.q { color: var(--st-queued); } .pa { color: var(--st-paused); } .ac { color: var(--st-active); }
-.se { color: var(--st-seeding); } .ok { color: var(--st-done); } .fa { color: var(--st-failed); }
-.legend { display: flex; flex-wrap: wrap; list-style: none; padding: 0; font-size: 0.9375rem; }
-.legend li { display: flex; align-items: center; margin: 0 1.2rem 0.4rem 0; }
-.legend i { width: 0.7rem; height: 0.7rem; margin-right: 0.45rem; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 1px var(--edge); }
-
-.tablewrap { overflow-x: auto; }
-table { border-collapse: collapse; width: 100%; font-size: 0.9375rem; }
-th, td { text-align: left; vertical-align: top; padding: 0.5rem 0.75rem 0.5rem 0; border-bottom: 1px solid var(--line); }
-th { color: var(--muted); font-weight: 600; }
-td:first-child { white-space: nowrap; }
-
-footer { color: var(--muted); font-size: 0.9375rem; border-top: 1px solid var(--line); padding-top: 1rem; }
-
-@media (max-width: 52rem) {
+/* On paper: the words, dark on white, and nothing that floats. */
+@media print {
+  :root { color-scheme: light; --ink: #000; --soft: #333; --go: #000; --hair: #ccc; --well: #fff; --thick: none; --sky: none; --air: #fff; }
+  html, body, .sea { background: none !important; }
+  body { font-size: 11pt; }
+  .in { max-width: none; padding: 0; }
+  .surf, .rays, .up, .shot, .term button, dt .i { display: none !important; }
+  .top, .sea { padding: 0; }
+  h1 { font-size: 26pt; }
+  h2 { font-size: 18pt; }
   .page { display: block; }
-  nav.toc { position: static; height: auto; padding: 1rem; }
-  nav.toc .brand, nav.toc .tag { padding: 0; }
-  nav.toc ol { display: flex; flex-wrap: wrap; margin: 0 -0.5rem -0.5rem 0; }
-  nav.toc li { margin: 0 0.5rem 0.5rem 0; }
-  nav.toc li a { padding: 0.45rem 0.75rem; border: 1px solid rgba(255, 255, 255, 0.5); border-radius: 4px; }
-  main { padding: 1.5rem 1rem 3rem; }
-  h1 { font-size: 1.75rem; }
-  td:first-child { white-space: normal; }
+  .toc { position: static; max-height: none; margin-top: 14pt; padding: 0; box-shadow: none; }
+  .toc ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .toc a { min-height: 0; padding: 2pt 0; color: #000 !important; background: none !important; font-weight: 400; }
+  .toc::after { display: none; }
+  .sheet { margin-top: 18pt; padding: 0; box-shadow: none; font-size: 11pt; line-height: 1.45; }
+  .by { display: block; }
+  /* Backgrounds aren't printed, so nothing may be only that. */
+  .sheet ul > li::before { content: "•"; top: 0; background: none; }
+  .sheet ol > li::before { color: #000; background: none; }
+  .ways { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 6pt 0 0 !important; }
+  .ways > .row { min-height: 0; padding: 4pt 0 !important; }
+  .ways > .row::before, .ways .t { display: none !important; }
+  .ways .x { margin: 0; }
+  dl > div { display: flex; padding: 4pt 0; }
+  dt { flex: none; width: 160pt; padding-right: 12pt; }
+  dd { flex: 1; margin: 0; }
+  dl.short dt { width: 90pt; }
+  .term { padding: 6pt 10pt; border: 1px solid #999; border-radius: 6pt; color: #000; background: none !important; }
+  .term .l > span { padding: 2pt 0; }
+  .term .c { color: #333; }
+  .term, dl > div, li, .row { page-break-inside: avoid; break-inside: avoid; }
+  h2, h3 { page-break-after: avoid; break-after: avoid; }
+  a[href^="http"]::after { content: " (" attr(href) ")"; }
+  footer { color: #000; text-align: left; }
 }
 </style>
 </head>
 <body>
-<div class="page">
-
-<nav class="toc" aria-label="Contents">
-  <a class="brand" href="#top">godl</a>
-  <p class="tag">User guide</p>
-  <ol>
-    <li><a href="#start">Start here</a></li>
-    <li><a href="#url">Download a file</a></li>
-    <li><a href="#social">Save a video or audio</a></li>
-    <li><a href="#play">Watch without saving</a></li>
-    <li><a href="#torrent">Torrents</a></li>
-    <li><a href="#webdav">Remote storage</a></li>
-    <li><a href="#serve">Share a folder</a></li>
-    <li><a href="#jobs">Manage downloads</a></li>
-    <li><a href="#dashboard">The dashboard</a></li>
-    <li><a href="#web">In your browser</a></li>
-    <li><a href="#settings">Settings</a></li>
-    <li><a href="#update">Stay up to date</a></li>
-    <li><a href="#know">Good to know</a></li>
-  </ol>
-</nav>
-
-<main id="top">
-
-<header class="intro">
-  <h1>What you can do with godl</h1>
-  <p class="lead">godl downloads things from the terminal: plain links, videos from sites like YouTube, torrents, and files on a WebDAV server. Downloads run in the background, so they keep going after you close the terminal.</p>
-  <div class="pick">
-    <a href="#url"><strong>A file from a link</strong><span>Any direct http(s) address</span><code>godl url</code></a>
-    <a href="#social"><strong>A video or its audio</strong><span>YouTube and other sites</span><code>godl social</code></a>
-    <a href="#play"><strong>Just watch it</strong><span>Stream it, save nothing</span><code>godl play</code></a>
-    <a href="#torrent"><strong>A torrent</strong><span>Magnet link or .torrent file</span><code>godl torrent</code></a>
-    <a href="#webdav"><strong>Files on a server</strong><span>Your NAS or cloud over WebDAV</span><code>godl webdav</code></a>
-    <a href="#serve"><strong>Share a folder</strong><span>To other devices on your network</span><code>godl serve</code></a>
-  </div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><!-- Material Symbols, under the Apache License 2.0. -->
+<symbol id="i-godl" viewBox="0 0 64 64"><path fill="none" stroke="currentColor" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round" d="M32 7v27M19.5 23.5 32 36l12.5-12.5"/><path fill="none" stroke="currentColor" stroke-width="7.5" stroke-linecap="round" d="M9 51c5.75 0 5.75-4 11.5-4s5.75 4 11.5 4 5.75-4 11.5-4 5.75 4 11.5 4"/></symbol>
+<symbol id="i-server" viewBox="0 -960 960 960"><path d="M286.88-724.17q-20.88 0-35.38 14.61-14.5 14.62-14.5 35.5 0 20.89 14.62 35.39t35.5 14.5q20.88 0 35.38-14.62 14.5-14.62 14.5-35.5 0-20.88-14.62-35.38-14.62-14.5-35.5-14.5Zm0 426.19q-20.88 0-35.38 14.62-14.5 14.62-14.5 35.5 0 20.88 14.62 35.38 14.62 14.5 35.5 14.5 20.88 0 35.38-14.62 14.5-14.61 14.5-35.5 0-20.88-14.62-35.38-14.62-14.5-35.5-14.5ZM152.09-852.39h654.82q17.83 0 28.57 10.81 10.74 10.82 10.74 29.05v271.31q0 19.56-10.74 32.79t-28.57 13.23H152.09q-16.86 0-27.47-13.23-10.6-13.23-10.6-32.79v-271.31q0-18.23 10.6-29.05 10.61-10.81 27.47-10.81Zm0 425.19h650.82q16.83 0 30.07 14.02 13.24 14.01 13.24 32.27v266.61q0 21.96-13.24 33.63Q819.74-69 802.91-69H157.09q-17.86 0-30.47-11.67-12.6-11.67-12.6-33.63v-266.61q0-18.26 10.6-32.27 10.61-14.02 27.47-14.02Z"/></symbol>
+<symbol id="i-share" viewBox="0 -960 960 960"><path d="M686.7-74.02q-49.63 0-84.56-34.87-34.92-34.86-34.92-84.39 0-8 4.76-32.29L279.2-397.02q-17 17.34-38.66 27.05-21.67 9.71-47.02 9.71-49.79 0-84.64-34.67Q74.02-429.61 74.02-480q0-50.39 34.86-85.07 34.85-34.67 84.64-34.67 24.48 0 45.94 9.3 21.46 9.29 38.21 25.7l294.07-168.93q-1.76-7.76-3.14-16.03-1.38-8.26-1.38-16.78 0-49.63 34.94-84.68 34.93-35.06 84.57-35.06 49.64 0 84.56 35.06 34.93 35.06 34.93 84.7 0 49.63-34.89 84.56-34.89 34.92-84.73 34.92-23.96 0-45-9.24-21.03-9.24-37.75-24.48L307.5-516.48q3 8.21 4.5 17.9 1.5 9.69 1.5 18.25 0 8.57-1 16.43-1 7.86-3.24 15.86l295.35 168.21q16.72-15.49 37.58-24.34 20.85-8.85 44.69-8.85 50.21 0 84.77 34.87 34.57 34.88 34.57 84.7t-34.94 84.62q-34.94 34.81-84.58 34.81Z"/></symbol>
+<symbol id="i-settings" viewBox="0 -960 960 960"><path d="M417.65-74.02q-14.92 0-26.55-9.39-11.64-9.39-13.6-24.29l-15-94.23q-17.57-6.29-37.49-17.69-19.92-11.4-34.73-23.45l-85.76 40q-14.69 6.24-29.61 1.65-14.93-4.59-23.26-18.6L90.3-330.24q-8.47-13.48-4.85-28.31 3.62-14.84 16.33-24.32l79.76-59q-1.76-8.29-2.26-19.06-.5-10.78-.5-19.07 0-8.29.5-19.07.5-10.77 2.26-19.06l-79.76-58.76q-12.95-9.48-16.45-24.32-3.5-14.83 4.97-28.55l61.44-110.26q8.15-13.44 22.99-18.3 14.84-4.85 29.55 1.39l86.48 40q14.57-11.81 34.37-23.09 19.8-11.28 37.37-16.81l15-95.13q2-15.3 13.62-24.78 11.63-9.48 26.53-9.48h124.7q14.92 0 26.55 9.46 11.64 9.46 13.6 24.69l15 94.24q17.52 6.54 37.85 17.31 20.32 10.78 34.37 23.59l85.76-40q14.72-6.24 29.17-1.39 14.46 4.86 22.67 18.3l62.64 110.3q8.21 13.68 4.71 29.01-3.5 15.34-16.45 23.82l-80 56.76q1.76 9.28 2.38 20.06.62 10.79.62 20.08t-.62 19.56q-.62 10.27-2.38 19.56l80 57.76q12.95 8.48 16.45 23.82 3.5 15.33-4.7 28.95l-61.62 110.32q-8.33 13.77-23.14 18.48-14.8 4.71-29.49-1.53l-86.24-40q-14.81 12.05-34.11 23.83-19.3 11.78-37.87 17.31l-15 94.23q-1.96 14.9-13.6 24.29-11.63 9.39-26.55 9.39h-124.7ZM479.52-350q54 0 92-38t38-92q0-54-38-92t-92-38q-54 0-92 38t-38 92q0 54 38 92t92 38Z"/></symbol>
+<symbol id="i-download" viewBox="0 -960 960 960"><path d="M467.34-331.32q-5.95-2.48-11.45-7.94L302.26-492.89q-10.19-10.47-9.69-24.51.5-14.04 10.3-24.23 10.68-10.23 24.81-10.1 14.12.14 24.32 10.34l93.93 94.69v-325.21q0-14.4 9.88-24.35 9.87-9.96 24.37-9.96 14.49 0 24.19 9.96 9.7 9.95 9.7 24.35v325.21L609-541.39q10-10.2 23.61-9.96 13.62.25 24.23 10.46 10.09 10.22 9.98 24.47-.12 14.25-10.32 24.53L504.11-339.26q-5.52 5.46-11.62 7.94-6.09 2.49-12.65 2.49-6.56 0-12.5-2.49Zm-245.19 177.3q-27.6 0-47.86-20.27-20.27-20.26-20.27-47.86v-108.94q0-14.42 9.87-24.24 9.87-9.82 24.37-9.82 14.5 0 24.2 9.82 9.69 9.82 9.69 24.24v108.94h515.7v-108.94q0-14.42 9.87-24.24 9.87-9.82 24.35-9.82 14.48 0 24.31 9.82 9.84 9.82 9.84 24.24v108.94q0 27.6-20.34 47.86-20.33 20.27-48.03 20.27h-515.7Z"/></symbol>
+<symbol id="i-torrent" viewBox="0 -960 960 960"><path d="M147.86-66.56q-34.56-34.69-34.56-84.82 0-50.14 34.62-84.7 34.61-34.55 84.65-34.55 14 0 25.09 2.38 11.1 2.38 21.86 7.14l81.65-102.65q-18.28-22.76-28.28-52.02t-5.24-60.55l-116.93-40.76q-15.48 25.24-40.88 39.48-25.4 14.24-58.47 14.24-50.13 0-84.82-34.61-34.68-34.62-34.68-84.65 0-50.13 34.69-84.94 34.69-34.8 84.82-34.8 50.14 0 84.7 34.8 34.55 34.81 34.55 84.94v3.28l117.7 42q18-31.52 43.38-48.4 25.38-16.88 55.66-24.12v-125.17q-39-11.24-62.94-44.44-23.93-33.19-23.93-70.59 0-50.13 34.69-84.93 34.69-34.8 84.82-34.8 50.14 0 84.82 34.8 34.67 34.8 34.67 84.93 0 37.4-24.32 70.59-24.31 33.2-62.55 44.44v125.17q30.28 7.24 56.16 24.24 25.88 17 44.12 48.28l116.46-42v-3.28q0-50.13 34.61-84.94 34.62-34.8 84.65-34.8 50.13 0 84.94 34.81 34.8 34.81 34.8 84.94 0 50.14-34.8 84.7-34.81 34.55-84.94 34.55-33.05 0-58.96-14.24-25.91-14.24-40.63-39.72l-116.69 41q4.28 31.53-4.98 60.67-9.26 29.14-28.54 51.9l81.89 103.13q10.76-5 21.74-7.5 10.97-2.5 24.97-2.5 50.04 0 84.77 34.55 34.73 34.56 34.73 84.7 0 50.13-34.67 84.82-34.67 34.69-84.81 34.69t-84.83-34.68q-34.69-34.69-34.69-84.82 0-20.77 5.62-37.46t15.62-31.93l-81.41-102.41q-32 16.28-68.26 16.28-36.26 0-68.02-16.28l-80.65 103.41q10 15.24 15.62 31.43 5.62 16.19 5.62 36.96 0 50.13-34.69 84.82-34.69 34.68-84.83 34.68t-84.69-34.69Z"/></symbol>
+<symbol id="i-copy" viewBox="0 -960 960 960"><path d="M306.22-198.09q-27.6 0-47.87-20.26-20.26-20.27-20.26-47.87v-555.69q0-27.7 20.26-48.04 20.27-20.33 47.87-20.33h435.69q27.7 0 48.04 20.33 20.33 20.34 20.33 48.04v555.69q0 27.6-20.33 47.87-20.34 20.26-48.04 20.26H306.22ZM178.09-69.72q-27.7 0-48.04-20.33-20.33-20.34-20.33-48.04v-589.76q0-14.67 9.69-24.37 9.7-9.69 24.49-9.69 14.8 0 24.49 9.69 9.7 9.7 9.7 24.37v589.76h469.76q14.67 0 24.37 9.7 9.69 9.69 9.69 24.49 0 14.79-9.69 24.49-9.7 9.69-24.37 9.69H178.09Z"/></symbol>
+<symbol id="i-check" viewBox="0 -960 960 960"><path d="m378-338.22 359.89-359.65q10.2-10.2 24.49-10.2t24.49 10.2q10.2 10.2 10.2 24.49t-10.2 24.49L402.11-264.37q-10.2 10.2-24.11 10.2t-24.11-10.2L172.37-445.89q-10.2-10.2-9.82-24.49.38-14.29 10.58-24.49t24.49-10.2q14.29 0 24.49 10.2L378-338.22Z"/></symbol>
+<symbol id="i-pause" viewBox="0 -960 960 960"><path d="M620.42-189q-28.17 0-48.23-20.08-20.06-20.09-20.06-48.29v-445.26q0-28.2 20.06-48.29Q592.25-771 620.43-771h55q28.17 0 48.18 20.08 20.02 20.09 20.02 48.29v445.26q0 28.2-20.02 48.29Q703.59-189 675.42-189h-55Zm-335.76 0q-28.18 0-48.23-20.08-20.06-20.09-20.06-48.29v-445.26q0-28.2 20.06-48.29Q256.49-771 284.66-771h55q28.18 0 48.19 20.08 20.02 20.09 20.02 48.29v445.26q0 28.2-20.02 48.29Q367.83-189 339.66-189h-55Z"/></symbol>
+<symbol id="i-play" viewBox="0 -960 960 960"><path d="M314.02-254.65v-456.7q0-15.91 10.21-25.11 10.22-9.19 23.75-9.19 4.53 0 9.16 1.12 4.62 1.12 9.31 3.58l359.29 229.6q7.84 5.48 11.87 12.44 4.04 6.95 4.04 15.91t-4.04 15.91q-4.03 6.96-11.87 12.44l-359.29 229.6q-4.69 2.46-9.32 3.46t-9.16 1q-13.56 0-23.75-9.02-10.2-9.02-10.2-25.04Z"/></symbol>
+<symbol id="i-list" viewBox="0 -960 960 960"><path d="M147.85-314.7q-14.51 0-24.17-9.87-9.66-9.87-9.66-24.42 0-14.56 9.66-24.08 9.66-9.52 24.17-9.52h240.02q14.51 0 24.29 9.87 9.77 9.88 9.77 24.43 0 14.56-9.77 24.08-9.78 9.51-24.29 9.51H147.85Zm0-170.26q-14.51 0-24.17-9.87-9.66-9.87-9.66-24.43 0-14.55 9.66-24.19t24.17-9.64h405.82q14.51 0 24.29 9.87 9.78 9.88 9.78 24.55 0 14.68-9.78 24.2-9.78 9.51-24.29 9.51H147.85Zm0-170.5q-14.51 0-24.17-9.87-9.66-9.87-9.66-24.43 0-14.55 9.66-24.07t24.17-9.52h405.82q14.51 0 24.29 9.87t9.78 24.43q0 14.56-9.78 24.08-9.78 9.51-24.29 9.51H147.85Zm535.76 522.24q-4.48 3.24-9.08 3.62-4.6.38-8.95-1.74-4.36-2.12-6.6-6.29-2.24-4.17-2.24-9.5v-261.76q0-5.28 2.24-9.6 2.24-4.31 6.6-6.43 4.35-2.12 8.95-1.74 4.6.38 9.08 3.62l182.54 131q3.81 2.47 5.51 5.86 1.69 3.38 1.69 8.07 0 4.7-1.69 8.06-1.7 3.35-5.51 5.59L683.61-133.22Z"/></symbol>
+</svg>
+<header class="in top">
+<div class="from"><svg class="i mark-of" aria-hidden="true"><use href="#i-godl"/></svg><p>godl</p></div>
+<h1>User guide</h1>
+<p class="lead">Give it a link. It does the rest. This is what else it can do, and how to ask for it.</p>
 </header>
+<div class="surf" aria-hidden="true"><svg><path class="far" d="M0 24.6l10 .5 10 .8 10 1.3 10 1.5 10 1.6 10 1.6 10 1.6 10 1.4 10 1.3 10 1.1 10 1 10 .8 10 .8 10 .7 10 .7 10 .6 10 .3 10 .1 10-.2 10-.7 10-1.3 10-1.7 10-2.2 10-2.6 10-2.8 10-2.9 10-2.7 10-2.4 10-1.8 10-1.2 10-.5 10 .2 10 .9 10 1.4 10 1.9 10 2 10 2.1 10 2 10 1.8 10 1.5 10 1.2 10 1.1 10 .8 10 .7 10 .6 10 .5 10 .6 10 .4 10 .4 10 .2 10-.1 10-.3 10-.6 10-1 10-1.2 10-1.4 10-1.4 10-1.3 10-1.2 10-.8 10-.5 10-.1 10 .3 10 .5 10 .7 10 .7 10 .5 10 .2 10-.1 10-.5 10-.8 10-1.2 10-1.3 10-1.4 10-1.2 10-.9 10-.5 10-.1 10 .5 10 .8 10 1.3 10 1.5 10 1.6 10 1.6 10 1.6 10 1.4 10 1.3 10 1.1 10 1 10 .8 10 .8 10 .7 10 .7 10 .6 10 .3 10 .1 10-.2 10-.7 10-1.3 10-1.7 10-2.2 10-2.6 10-2.8 10-2.9 10-2.7 10-2.4 10-1.8 10-1.2 10-.5 10 .2 10 .9 10 1.4 10 1.9 10 2 10 2.1 10 2 10 1.8 10 1.5 10 1.2 10 1.1 10 .8 10 .7 10 .6 10 .5 10 .6 10 .4 10 .4 10 .2 10-.1 10-.3 10-.6 10-1 10-1.2 10-1.4 10-1.4 10-1.3 10-1.2 10-.8 10-.5 10-.1 10 .3 10 .5 10 .7 10 .7 10 .5 10 .2 10-.1 10-.5 10-.8 10-1.2 10-1.3 10-1.4 10-1.2 10-.9 10-.5 10-.1 10 .5 10 .8 10 1.3 10 1.5 10 1.6 10 1.6 10 1.6 10 1.4 10 1.3 10 1.1 10 1 10 .8 10 .8 10 .7 10 .7 10 .6 10 .3 10 .1 10-.2 10-.7 10-1.3 10-1.7 10-2.2 10-2.6 10-2.8 10-2.9 10-2.7 10-2.4 10-1.8 10-1.2 10-.5 10 .2 10 .9 10 1.4 10 1.9 10 2 10 2.1 10 2 10 1.8 10 1.5 10 1.2 10 1.1 10 .8 10 .7 10 .6 10 .5 10 .6 10 .4 10 .4 10 .2 10-.1 10-.3 10-.6 10-1 10-1.2 10-1.4 10-1.4 10-1.3 10-1.2 10-.8 10-.5 10-.1 10 .3 10 .5 10 .7 10 .7 10 .5 10 .2 10-.1 10-.5 10-.8 10-1.2 10-1.3 10-1.4 10-1.2 10-.9 10-.5 10-.1 10 .5 10 .8 10 1.3 10 1.5 10 1.6 10 1.6 10 1.6 10 1.4 10 1.3 10 1.1 10 1 10 .8 10 .8 10 .7 10 .7 10 .6 10 .3 10 .1 10-.2 10-.7 10-1.3 10-1.7 10-2.2 10-2.6 10-2.8 10-2.9 10-2.7 10-2.4 10-1.8 10-1.2 10-.5 10 .2 10 .9 10 1.4 10 1.9 10 2 10 2.1 10 2 10 1.8 10 1.5 10 1.2 10 1.1 10 .8 10 .7 10 .6 10 .5 10 .6 10 .4 10 .4 10 .2 10-.1 10-.3 10-.6 10-1 10-1.2 10-1.4 10-1.4 10-1.3 10-1.2 10-.8 10-.5 10-.1 10 .3 10 .5 10 .7 10 .7 10 .5 10 .2 10-.1 10-.5 10-.8 10-1.2 10-1.3 10-1.4 10-1.2 10-.9 10-.5 10-.1 10 .5 10 .8 10 1.3 10 1.5 10 1.6 10 1.6 10 1.6 10 1.4 10 1.3 10 1.1 10 1 10 .8 10 .8 10 .7 10 .7 10 .6 10 .3 10 .1 10-.2 10-.7 10-1.3 10-1.7 10-2.2 10-2.6 10-2.8 10-2.9 10-2.7 10-2.4 10-1.8 10-1.2 10-.5 10 .2 10 .9 10 1.4 10 1.9 10 2 10 2.1 10 2 10 1.8 10 1.5 10 1.2 10 1.1 10 .8 10 .7 10 .6 10 .5 10 .6 10 .4 10 .4 10 .2 10-.1 10-.3 10-.6 10-1 10-1.2 10-1.4 10-1.4 10-1.3 10-1.2 10-.8 10-.5 10-.1 10 .3 10 .5 10 .7 10 .7 10 .5 10 .2 10-.1 10-.5 10-.8 10-1.2 10-1.3 10-1.4 10-1.2 10-.9 10-.5 10-.1V76H0z"/><path class="near" d="M-8 80V28L0 28.3l10-1.2 10-.3 10 .1 10 .2 10 0 10-.3 10-.2 10-.1 10 .3 10 .8 10 .8 10 .8 10 .3 10-.5 10-1 10-1.4 10-1.3 10-.6 10 .4 10 1.5 10 2.4 10 2.9 10 3 10 2.7 10 2.2 10 1.7 10 1.3 10 1.2 10 1.2 10 1 10 .6 10-.2 10-1.2 10-2.4 10-3.2 10-3.6 10-3.4 10-2.8 10-1.7 10-.7 10 0 10 .6 10 .5 10 .4 10 .1 10 .1 10 .3 10 .7 10 1 10 1.2 10 1 10 .5 10-.3 10-.9 10-1.3 10-1.1 10-.6 10 .4 10 1.5 10 2.4 10 2.9 10 2.9 10 2.6 10 2 10 1.4 10 1.2 10 1 10 .9 10 .7 10 .2 10-.5 10-1.6 10-2.7 10-3.6 10-4.1 10-3.8 10-3.2 10-2.1 10-1.2 10-.3 10 .1 10 .2 10 0 10-.3 10-.2 10-.1 10 .3 10 .8 10 .8 10 .8 10 .3 10-.5 10-1 10-1.4 10-1.3 10-.6 10 .4 10 1.5 10 2.4 10 2.9 10 3 10 2.7 10 2.2 10 1.7 10 1.3 10 1.2 10 1.2 10 1 10 .6 10-.2 10-1.2 10-2.4 10-3.2 10-3.6 10-3.4 10-2.8 10-1.7 10-.7 10 0 10 .6 10 .5 10 .4 10 .1 10 .1 10 .3 10 .7 10 1 10 1.2 10 1 10 .5 10-.3 10-.9 10-1.3 10-1.1 10-.6 10 .4 10 1.5 10 2.4 10 2.9 10 2.9 10 2.6 10 2 10 1.4 10 1.2 10 1 10 .9 10 .7 10 .2 10-.5 10-1.6 10-2.7 10-3.6 10-4.1 10-3.8 10-3.2 10-2.1 10-1.2 10-.3 10 .1 10 .2 10 0 10-.3 10-.2 10-.1 10 .3 10 .8 10 .8 10 .8 10 .3 10-.5 10-1 10-1.4 10-1.3 10-.6 10 .4 10 1.5 10 2.4 10 2.9 10 3 10 2.7 10 2.2 10 1.7 10 1.3 10 1.2 10 1.2 10 1 10 .6 10-.2 10-1.2 10-2.4 10-3.2 10-3.6 10-3.4 10-2.8 10-1.7 10-.7 10 0 10 .6 10 .5 10 .4 10 .1 10 .1 10 .3 10 .7 10 1 10 1.2 10 1 10 .5 10-.3 10-.9 10-1.3 10-1.1 10-.6 10 .4 10 1.5 10 2.4 10 2.9 10 2.9 10 2.6 10 2 10 1.4 10 1.2 10 1 10 .9 10 .7 10 .2 10-.5 10-1.6 10-2.7 10-3.6 10-4.1 10-3.8 10-3.2 10-2.1 10-1.2 10-.3 10 .1 10 .2 10 0 10-.3 10-.2 10-.1 10 .3 10 .8 10 .8 10 .8 10 .3 10-.5 10-1 10-1.4 10-1.3 10-.6 10 .4 10 1.5 10 2.4 10 2.9 10 3 10 2.7 10 2.2 10 1.7 10 1.3 10 1.2 10 1.2 10 1 10 .6 10-.2 10-1.2 10-2.4 10-3.2 10-3.6 10-3.4 10-2.8 10-1.7 10-.7 10 0 10 .6 10 .5 10 .4 10 .1 10 .1 10 .3 10 .7 10 1 10 1.2 10 1 10 .5 10-.3 10-.9 10-1.3 10-1.1 10-.6 10 .4 10 1.5 10 2.4 10 2.9 10 2.9 10 2.6 10 2 10 1.4 10 1.2 10 1 10 .9 10 .7 10 .2 10-.5 10-1.6 10-2.7 10-3.6 10-4.1 10-3.8 10-3.2 10-2.1 10-1.2 10-.3 10 .1 10 .2 10 0 10-.3 10-.2 10-.1 10 .3 10 .8 10 .8 10 .8 10 .3 10-.5 10-1 10-1.4 10-1.3 10-.6 10 .4 10 1.5 10 2.4 10 2.9 10 3 10 2.7 10 2.2 10 1.7 10 1.3 10 1.2 10 1.2 10 1 10 .6 10-.2 10-1.2 10-2.4 10-3.2 10-3.6 10-3.4 10-2.8 10-1.7 10-.7 10 0 10 .6 10 .5 10 .4 10 .1 10 .1 10 .3 10 .7 10 1 10 1.2 10 1 10 .5 10-.3 10-.9 10-1.3 10-1.1 10-.6 10 .4 10 1.5 10 2.4 10 2.9 10 2.9 10 2.6 10 2 10 1.4 10 1.2 10 1 10 .9 10 .7 10 .2 10-.5 10-1.6 10-2.7 10-3.6 10-4.1 10-3.8 10-3.2 10-2.1V80z"/></svg></div>
+<div class="sea">
+<svg class="rays" viewBox="0 0 390 560" preserveAspectRatio="none" aria-hidden="true"><linearGradient id="ray" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="0"/><stop offset=".22" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><path fill="url(#ray)" d="M23 0h39l172 560H117zM117 0h23l172 560h-55zM203 0h62l242 560H382zM328 0h23l242 560h-63z"/></svg>
+<div class="in page">
+<nav class="gl toc" id="contents" aria-label="Contents">
+<h2>Contents</h2>
+<ul>
+<li><a href="#start">Start here</a></li>
+<li><a href="#url">Download something</a></li>
+<li><a href="#social">Videos and sound</a></li>
+<li><a href="#play">Watch without saving</a></li>
+<li><a href="#torrent">Torrents</a></li>
+<li><a href="#jobs">Your downloads</a></li>
+<li><a href="#watch">Films and songs</a></li>
+<li><a href="#webdav">Your own server</a></li>
+<li><a href="#serve">Share a folder</a></li>
+<li><a href="#phone">Your phone</a></li>
+<li><a href="#dashboard">The terminal</a></li>
+<li><a href="#settings">Settings</a></li>
+<li><a href="#update">Stay up to date</a></li>
+<li><a href="#know">Good to know</a></li>
+</ul>
+</nav>
+<main>
 
-<section id="start">
-  <h2>Start here</h2>
-  <p>Run <code>godl</code> with nothing after it. That opens the dashboard: a full-screen list of your downloads with live progress. Press <kbd>n</kbd> to start a download, <kbd>q</kbd> to leave. Leaving does not stop anything.</p>
-  <div class="term"><pre>godl</pre></div>
-  <p>Everything the dashboard does also exists as a command, which is what the rest of this guide shows. Three things hold for every kind of download:</p>
-  <ul>
-    <li><strong>It runs in the background.</strong> The command returns at once and prints a job ID. Check on it with <code>godl</code> or <code>godl list</code>.</li>
-    <li><strong>It lands in your Downloads folder</strong> unless you pass <code>-o</code> with another place.</li>
-    <li><strong>It can be paused, resumed and retried</strong> by its job ID. See <a href="#jobs">Manage downloads</a>.</li>
-  </ul>
-  <p class="note">Stuck on a command? Add <code>--help</code> to it, for example <code>godl torrent --help</code>, for the full list of options.</p>
+<section class="gl sheet" id="start">
+<h2>Start here</h2>
+<p>godl fetches files from links, videos, torrents, and what’s on your own server. It does that in the background: close the page or the terminal, and it keeps going.</p>
+<p>There are three ways to use it:</p>
+<ul>
+<li><strong>The page.</strong> Open godl from your applications, or with <code>godl web</code>. It comes in a window of its own.</li>
+<li><strong>The terminal.</strong> Run <code>godl</code> with nothing after it, or use the commands in this guide. It shows the same downloads as the page.</li>
+<li><strong>Your phone.</strong> Android has an app, which is all of godl on the phone itself. Any other phone can open the page of the godl on your computer. <a href="#phone">How to do that</a></li>
+</ul>
+<p>The page has four parts, and <b>Add</b> on each of them:</p>
+<dl class="short">
+<div><dt><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>Downloads</dt><dd>What’s on the way, and what’s ready to open.</dd></div>
+<div><dt><svg class="i" aria-hidden="true"><use href="#i-server"/></svg>Servers</dt><dd>The folders on your NAS or cloud, to watch from and to download from.</dd></div>
+<div><dt><svg class="i" aria-hidden="true"><use href="#i-share"/></svg>Share</dt><dd>A folder of yours, for others at home to open.</dd></div>
+<div><dt><svg class="i" aria-hidden="true"><use href="#i-settings"/></svg>Settings</dt><dd>Each is kept as soon as you change it.</dd></div>
+</dl>
+<h3>What do you want to do?</h3>
+<ul class="ways">
+<li class="row"><i class="t file"></i><a class="x" href="#url"><strong>Download a file</strong><span><code>godl url</code></span></a></li>
+<li class="row"><i class="t film"></i><a class="x" href="#social"><strong>Save a video, or its sound</strong><span><code>godl social</code></span></a></li>
+<li class="row"><i class="t" style="background-color:#c93b8e"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></i><a class="x" href="#play"><strong>Watch, and save nothing</strong><span><code>godl play</code></span></a></li>
+<li class="row"><i class="t" style="background-color:#6a57d6"><svg class="i" aria-hidden="true"><use href="#i-torrent"/></svg></i><a class="x" href="#torrent"><strong>Fetch a torrent</strong><span><code>godl torrent</code></span></a></li>
+<li class="row"><i class="t" style="background-color:#2f6fd0"><svg class="i" aria-hidden="true"><use href="#i-server"/></svg></i><a class="x" href="#webdav"><strong>Get something from your server</strong><span><code>godl webdav</code></span></a></li>
+<li class="row"><i class="t" style="background-color:#0c8f7a"><svg class="i" aria-hidden="true"><use href="#i-share"/></svg></i><a class="x" href="#serve"><strong>Share a folder</strong><span><code>godl serve</code></span></a></li>
+</ul>
+<p>Add <code>--help</code> to any command to see all it can do, as in <code>godl torrent --help</code>.</p>
 </section>
 
-<section id="url">
-  <h2>Download a file from a link</h2>
-  <p>For any direct http(s) address. A download that gets interrupted resumes where it stopped, and large files are fetched in several pieces at once when the server allows it.</p>
-  <div class="term"><pre>godl url https://example.com/big-file.iso
-godl url https://example.com/big-file.iso -o ~/isos/big.iso   <span class="c"># choose where it is saved</span>
-godl url https://example.com/big-file.iso -c 8                <span class="c"># 8 pieces at once (default 4)</span>
-godl url https://example.com/big-file.iso -R 2M               <span class="c"># cap the speed at 2 MiB/s</span></pre></div>
-
-  <h3>Check the file is intact</h3>
-  <p>If the site publishes a SHA-256 checksum, pass it. godl compares it once the download finishes, and deletes the file and fails the job if it does not match.</p>
-  <div class="term"><pre>godl url https://example.com/big-file.iso --sha256 &lt;64-character-checksum&gt;</pre></div>
-
-  <h3>Files behind a login</h3>
-  <p>Send a token, a cookie, or the cookies exported from your browser. They are saved with the job, so resume and retry keep working.</p>
-  <div class="term"><pre>godl url &lt;link&gt; -H "Authorization: Bearer abc"
-godl url &lt;link&gt; --cookie "session=abc"
-godl url &lt;link&gt; --cookies cookies.txt                         <span class="c"># a browser's cookies.txt export</span>
+<section class="gl sheet" id="url">
+<h2>Download something</h2>
+<div class="by"><div>
+<p>Press <b>Add</b> and paste a link. Or paste it anywhere on the page, or drop it there. Several links go into the same box, one on each line.</p>
+<p>godl has a look before it fetches anything, and shows what you’d get: its name, how big it is, and for a video its picture and how long it runs. Then you choose:</p>
+<ul>
+<li><b>Quality</b> for a video, or <b>Pieces at once</b> for a file. More pieces can be faster.</li>
+<li><b>Save to</b>, with the folders you used before, and <b>Another folder</b> for any other.</li>
+<li><b>More options</b>: a speed limit, a checksum, signing in.</li>
+</ul>
+<p>Then press <b>Download</b>. If it’s cut off on the way, it goes on from where it stopped.</p>
+</div>
+<div class="shot" role="img" aria-label="What godl shows for a link before it fetches anything: the video’s name, how long it is, a choice of quality, and a button that says how big it will be.">
+<div class="gl"><div class="row"><i class="t film"></i><div class="x"><strong>Big Buck Bunny</strong><span>9 min 56 s · vimeo.com</span></div></div>
+<div class="picks"><span class="on">Best · 4K</span><span>1080p</span><span>720p</span><span>480p</span><span>Sound only</span></div></div>
+<div class="cta">Download · 612 MiB</div>
+</div></div>
+<h3>In a terminal</h3>
+<div class="term"><pre>godl url https://example.com/big.iso
+godl url https://example.com/big.iso -o ~/isos/big.iso <span class="c"># choose where it’s saved</span>
+godl url https://example.com/big.iso -c 8 <span class="c"># 8 pieces at once, not 4</span>
+godl url https://example.com/big.iso -R 2M <span class="c"># no faster than 2 MiB a second</span>
+godl url -i links.txt -o ~/Downloads/batch <span class="c"># a file with a link on each line, into one folder</span></pre></div>
+<h3>Check that it’s whole</h3>
+<p>Some sites give a SHA-256 checksum, a long code that only the right file has. Put it into <b>SHA-256 checksum</b> under <b>More options</b>. If the file turns out to be another, godl says so and deletes it.</p>
+<div class="term"><pre>godl url https://example.com/big.iso --sha256 &lt;64-character-checksum&gt;</pre></div>
+<h3>Files behind a login</h3>
+<p>Give godl what your browser would send: a cookie, a <code>cookies.txt</code> with all of a browser’s cookies, or a header. They’re under <b>More options</b>, too. godl keeps them with the download, so it can still go on later.</p>
+<div class="term"><pre>godl url &lt;link&gt; --cookie "session=abc"
+godl url &lt;link&gt; --cookies cookies.txt <span class="c"># as browser extensions export it</span>
+godl url &lt;link&gt; -H "Authorization: Bearer abc"
 godl url &lt;link&gt; --user-agent "Mozilla/5.0" --referer https://example.com/</pre></div>
-
-  <h3>Many links at once</h3>
-  <p>Put one link per line in a text file. Each becomes its own download, and one bad link does not stop the others. With several links, <code>-o</code> is the folder they go into.</p>
-  <div class="term"><pre>godl url -i links.txt -o ~/Downloads/batch</pre></div>
 </section>
 
-<section id="social">
-  <h2>Save a video or its audio</h2>
-  <p>For YouTube and the many other sites <a href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a> supports. godl fetches and maintains its own copy of yt-dlp and ffmpeg the first time they are needed. You install nothing.</p>
-  <div class="term"><pre>godl social &lt;link&gt;                 <span class="c"># best quality</span>
-godl social &lt;link&gt; -p 1080p        <span class="c"># at most 1080p</span>
-godl social &lt;link&gt; -p 720p
-godl social &lt;link&gt; -p audio        <span class="c"># audio only</span>
-godl social &lt;link&gt; -o ~/Videos</pre></div>
-  <p>The quality names are <code>best</code>, <code>1080p</code>, <code>720p</code>, <code>480p</code>, <code>worst</code> and <code>audio</code>. An upright video counts by its width, and a link with nothing as small as you ask for gets the smallest it has. To see exactly what a link offers before downloading:</p>
-  <div class="term"><pre>godl social &lt;link&gt; --list-formats</pre></div>
-
-  <h3>Private, members-only or age-restricted videos</h3>
-  <p>These usually just need the cookies of a browser where you are logged in.</p>
-  <div class="term"><pre>godl social &lt;link&gt; --cookies-from-browser firefox</pre></div>
-
-  <h3>A whole list</h3>
-  <div class="term"><pre>godl social -i links.txt -p 720p</pre></div>
+<section class="gl sheet" id="social">
+<h2>Videos and sound</h2>
+<p>From YouTube, and the many other sites yt-dlp knows. godl brings yt-dlp and ffmpeg itself and keeps them up to date, so there’s nothing to install.</p>
+<p>Paste the link as for any download. <b>Quality</b> goes from <b>Best</b> to <b>Smallest</b>, and <b>Sound only</b> leaves out the picture. If the video is in a list, choose <b>Only this video</b> or <b>The whole list</b>.</p>
+<h3>In a terminal</h3>
+<div class="term"><pre>godl social &lt;link&gt; <span class="c"># the best there is</span>
+godl social &lt;link&gt; -p 1080p <span class="c"># at most 1080p</span>
+godl social &lt;link&gt; -p audio <span class="c"># only the sound</span>
+godl social &lt;link&gt; -o ~/Videos
+godl social &lt;link&gt; --list-formats <span class="c"># see all it’s offered in, and download nothing</span>
+godl social -i links.txt -p 720p <span class="c"># many at once</span></pre></div>
+<p>After <code>-p</code> you can write best, 1080p, 720p, 480p, worst or audio. An upright video counts by its width.</p>
+<h3>Videos only you can see</h3>
+<p>For private videos, or those for members or adults, godl can use the browser you’re signed in with. On the page that’s <b>Signed in with this browser</b>, under <b>More options</b>.</p>
+<div class="term"><pre>godl social &lt;link&gt; --cookies-from-browser firefox</pre></div>
 </section>
 
-<section id="play">
-  <h2>Watch without saving</h2>
-  <p>Streams the link straight into a player window. No download is created and nothing is written to disk. The quality names are the same as above.</p>
-  <div class="term"><pre>godl play &lt;link&gt;
+<section class="gl sheet" id="play">
+<h2>Watch without saving</h2>
+<p>Paste the link on the page and press <b>Watch without saving it</b>. It plays right there, and nothing is kept.</p>
+<p>From a terminal it opens in mpv or VLC, so one of them has to be installed.</p>
+<div class="term"><pre>godl play &lt;link&gt;
 godl play &lt;link&gt; -p 720p
 godl play &lt;link&gt; -p audio</pre></div>
-  <p class="note">This needs <a href="https://mpv.io">mpv</a> or <a href="https://www.videolan.org/vlc/">VLC</a> installed. godl uses mpv when both are present. It does not install a player for you.</p>
 </section>
 
-<section id="torrent">
-  <h2>Torrents</h2>
-  <p>Give it a magnet link, or a <code>.torrent</code> file: its path, or its address on a website. Quote magnet links, because they contain characters the shell would otherwise interpret.</p>
-  <div class="term"><pre>godl torrent "magnet:?xt=urn:btih:..."
-godl torrent ~/Downloads/ubuntu.torrent -o ~/isos</pre></div>
-
-  <h3>Take only some of the files</h3>
-  <p>List what is inside first, then choose by number, by range, or by name pattern.</p>
-  <div class="term"><pre>godl torrent &lt;magnet&gt; --list-files
-godl torrent &lt;magnet&gt; --files 2,5-7
-godl torrent &lt;magnet&gt; --files "*.mkv"</pre></div>
-
-  <h3>Watch while it downloads</h3>
-  <p>godl fetches the part you are about to watch first, so playback starts within seconds. Use the job ID printed when the torrent started. This also needs mpv or VLC.</p>
-  <div class="term"><pre>godl stream &lt;job-id&gt;
-godl stream &lt;job-id&gt; --file 3      <span class="c"># a specific file, numbered as in --list-files</span></pre></div>
-
-  <h3>Keep sharing afterwards</h3>
-  <p>By default a torrent stops uploading the moment it finishes. To seed, set a ratio, a time, or both; whichever is reached first ends it.</p>
-  <div class="term"><pre>godl torrent &lt;magnet&gt; --seed-ratio 1.5
+<section class="gl sheet" id="torrent">
+<h2>Torrents</h2>
+<p>Paste a magnet link, press <b>Open a .torrent file</b>, or drop the file onto the page. After its look godl lists every file in the torrent, and you tick those you want. You can still change that while it downloads: open it, and tick others.</p>
+<p>A film in it plays before the rest has arrived. Press <b>Watch now</b>, and godl fetches what you’re about to see first.</p>
+<h3>In a terminal</h3>
+<div class="term"><pre>godl torrent "magnet:?xt=urn:btih:..." <span class="c"># in quotes, or the terminal misreads it</span>
+godl torrent ~/Downloads/ubuntu.torrent -o ~/isos
+godl torrent &lt;magnet&gt; --list-files <span class="c"># what’s in it, with numbers</span>
+godl torrent &lt;magnet&gt; --files 2,5-7 <span class="c"># only these</span>
+godl torrent &lt;magnet&gt; --files "*.mkv" <span class="c"># only those with such a name</span></pre></div>
+<p>Leave a .torrent file where it is until its download is done: godl reads it again when it goes on.</p>
+<h3>Give something back</h3>
+<p>A torrent stops uploading once it’s done. To go on for others, set <b>Keep uploading to ratio</b> or <b>Keep uploading for</b> under <b>More options</b>. Whichever comes first ends it, and <b>Stop uploading</b> does at any time.</p>
+<div class="term"><pre>godl torrent &lt;magnet&gt; --seed-ratio 1.5 <span class="c"># until one and a half times its size has gone out</span>
 godl torrent &lt;magnet&gt; --seed-time 2h</pre></div>
-
-  <h3>Faster, through TorBox</h3>
-  <p>With a <a href="https://torbox.app">TorBox</a> account, TorBox can download the torrent on its servers first; godl then fetches the files from TorBox over a fast direct connection. That is usually much quicker when a torrent has few peers, and instant when TorBox already has it. Save your TorBox API key in Settings first. The dashboard and the web page then ask, for each torrent, whether to use TorBox or this computer.</p>
-  <div class="term"><pre>godl torrent &lt;magnet&gt; --torbox
-godl torrent &lt;magnet&gt; --p2p         <span class="c"># skip TorBox when it is the default</span></pre></div>
-
-  <ul>
-    <li>Keep a <code>.torrent</code> file where it is until the download finishes. godl reads it again when a job resumes.</li>
-    <li>The address of a <code>.torrent</code> file on a website works too: godl fetches the file, then downloads the torrent.</li>
-    <li>A speed limit (<code>-R</code>) on one torrent applies to all running torrents together.</li>
-  </ul>
+<h3>Faster, with TorBox</h3>
+<p>With a TorBox account, its servers fetch the torrent first and send it to you over a fast direct connection. That’s quicker when few people have the torrent, and immediate when TorBox already has it. Connect your account once under <b>Settings</b>. From then on, <b>Download with</b> lets you choose <b>TorBox</b> or <b>Directly</b> for each torrent.</p>
+<div class="term"><pre>godl torrent &lt;magnet&gt; --torbox
+godl torrent &lt;magnet&gt; --p2p <span class="c"># directly, even if TorBox is what you usually choose</span></pre></div>
 </section>
 
-<section id="webdav">
-  <h2>Files on your own server</h2>
-  <p>For a NAS, Nextcloud, or any storage that speaks WebDAV. Save the server once under a short name. You are asked for the password, and it is stored readable only by your user account.</p>
-  <div class="term"><pre>godl connection add mynas --url https://dav.example.com/files/alice/ --username alice
-godl connection list
-godl connection remove mynas</pre></div>
-  <p>Then download a single file, or a whole folder with everything inside it:</p>
-  <div class="term"><pre>godl webdav mynas /Photos/2024/beach.jpg
-godl webdav mynas /Photos -o ~/Pictures     <span class="c"># the whole folder, structure kept</span></pre></div>
-  <p>Browsing is easier in the dashboard: press <kbd>w</kbd> there to walk through the server's folders, tick what you want, and download it. See <a href="#dashboard">The dashboard</a>.</p>
-</section>
-
-<section id="serve">
-  <h2>Share a folder with other devices</h2>
-  <p>The other direction: turn a folder on this machine into a small server, so a phone or another computer on your network can fetch files from it.</p>
-  <div class="term"><pre>godl serve ~/Public --username alice         <span class="c"># asks for a password, then prints the addresses</span>
-godl serve ~/Public --host 127.0.0.1         <span class="c"># this machine only, no password needed</span>
-godl serve ~/Public --self-signed --username alice   <span class="c"># https</span></pre></div>
-  <p>godl prints the addresses other devices can use. Each one offers two things:</p>
-  <ul>
-    <li><strong>A web page.</strong> Open the address in any browser, tick files or folders, and download them as one zip.</li>
-    <li><strong>A network drive.</strong> The same address with <code>/dav/</code> on the end can be mounted in Windows Explorer, macOS Finder or a Linux file manager.</li>
-  </ul>
-  <ul>
-    <li>It is read-only unless you add <code>--allow-write</code>.</li>
-    <li>It refuses to start on your network without a username and password, so nobody can browse the folder by accident.</li>
-    <li>It runs until you press <kbd>Ctrl</kbd>+<kbd>C</kbd>.</li>
-  </ul>
-</section>
-
-<section id="jobs">
-  <h2>Manage downloads</h2>
-  <p>Every download is a job with a short ID. <code>godl list</code> shows them all.</p>
-  <div class="term"><pre>godl list                   <span class="c"># every job, its state and its ID</span>
+<section class="gl sheet" id="jobs">
+<h2>Your downloads</h2>
+<div class="by"><div>
+<p>The big number says how fast everything is coming in. Below it is how much is on the way, and how long that will take.</p>
+<ul>
+<li><b>Pause all</b> stops everything at once, when you need the connection for something else. <b>Resume all</b> goes on.</li>
+<li>If only a few may run at the same time, the others wait. <b>Start now</b> lets one go right away.</li>
+<li>One that failed says why. <b>Try again</b> goes on with what’s already here.</li>
+<li>A dot marks what you haven’t opened yet.</li>
+</ul>
+</div>
+<div class="shot" role="img" aria-label="Three downloads: one that is filling up and can be paused, one that waits and can be started, and one that is ready to open, with a dot because it wasn’t opened yet.">
+<div class="gl row fills"><div class="w"><i class="full"></i><i class="back"></i><i class="front"></i></div><i class="t disc"></i><div class="x"><strong>ubuntu-26.04.1.iso</strong><span>78% · 70 s left</span></div><i class="rb"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg></i></div>
+<div class="gl row"><i class="t note"></i><div class="x"><strong>Night train.mp3</strong><span>Waiting</span></div><i class="rb"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></i></div>
+<div class="gl row"><i class="t film"></i><div class="x"><strong>Big Buck Bunny 4K.mkv</strong><span>1.2 GiB</span></div><i class="drop"></i><i class="rb"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></i></div>
+</div></div>
+<h3>Find things, and tidy up</h3>
+<p>Search with the glass at the top, or the <kbd>/</kbd> key. The menu beside it changes the order, shows only some of the list, or lets you <b>Select</b> several, to pause or remove them together. On a phone, hold your finger on one instead. On a computer, click with <kbd>Shift</kbd> held.</p>
+<p><b>Remove</b> asks first: <b>Remove from the list</b> keeps the files, <b>Remove and delete the files</b> doesn’t.</p>
+<p>Open a download to see where it’s from, where it’s saved, and every file in it. Its own menu can <b>Copy the link</b>, <b>Start over</b>, or <b>Download again</b>.</p>
+<h3>In a terminal</h3>
+<div class="term"><pre>godl list <span class="c"># all of them, each with its job ID</span>
 godl pause &lt;job-id&gt;
-godl resume &lt;job-id&gt;        <span class="c"># continue from where it stopped</span>
-godl retry &lt;job-id&gt;         <span class="c"># start over from scratch</span>
+godl pause --all <span class="c"># everything at once</span>
+godl resume &lt;job-id&gt; <span class="c"># go on, or start one that waits right now</span>
+godl resume --all
+godl retry &lt;job-id&gt; <span class="c"># from the beginning</span>
 godl cancel &lt;job-id&gt;
-godl remove &lt;job-id&gt;        <span class="c"># take it off the list, keep the file</span>
-godl remove &lt;job-id&gt; --purge   <span class="c"># take it off the list and delete the file</span></pre></div>
-  <p>A job is always in one of these states. The dashboard uses the same colours:</p>
-  <ul class="legend">
-    <li class="q"><i></i>queued</li>
-    <li class="ac"><i></i>active</li>
-    <li class="pa"><i></i>paused</li>
-    <li class="se"><i></i>seeding</li>
-    <li class="ok"><i></i>completed</li>
-    <li class="fa"><i></i>failed</li>
-    <li class="q"><i></i>canceled</li>
-  </ul>
+godl remove &lt;job-id&gt; <span class="c"># off the list; the files stay</span>
+godl remove &lt;job-id&gt; --purge <span class="c"># and the files go, too</span></pre></div>
+<p>What <code>godl list</code> calls them:</p>
+<dl class="short">
+<div><dt>queued</dt><dd>Waiting for its turn.</dd></div>
+<div><dt>active</dt><dd>On the way.</dd></div>
+<div><dt>paused</dt><dd>Stopped, until you let it go on.</dd></div>
+<div><dt>completed</dt><dd>Ready to open.</dd></div>
+<div><dt>seeding</dt><dd>Ready to open, and still uploading for others.</dd></div>
+<div><dt>failed</dt><dd>Something went wrong. What it was stands beside it.</dd></div>
+<div><dt>canceled</dt><dd>You called it off.</dd></div>
+</dl>
 </section>
 
-<section id="dashboard">
-  <h2>The dashboard</h2>
-  <p>Open it with <code>godl</code>. It lists every job, newest first, with progress, speed, time left and where the file is going.</p>
-  <div class="dash" role="img" aria-label="Illustration of the godl dashboard with five jobs in different states"><pre><span class="dim">godl — 5 jobs   1 active  1 seeding  1 paused  1 done  1 failed        ↓ 6.4 MiB/s</span>
-
-<span class="dim">    ID        Type     Status        Progress                 Speed       ETA</span>
-<span class="sel">  [ ] 4f2a91c0  url      active        ████████████░░░░░░  68%  6.4 MiB/s   0:42 </span>
-  [ ] 1b77e3d2  torrent  <span class="se">⇅ seeding</span>     ██████████████████ 100%  ↑ 310 KiB/s  ratio 0.8
-  [x] a90c14f7  social   <span class="pa">Ⅱ paused</span>      ███████░░░░░░░░░░░  41%  —           —
-  [ ] 77d05b1e  webdav   <span class="ok">✓ completed</span>   ██████████████████ 100%  —           —
-  [ ] c3e8a652  url      <span class="fa">✗ failed</span>      ███░░░░░░░░░░░░░░░  17%  —           —
-
-<span class="dim">n new  space select  p pause  r resume  x cancel  R retry  d remove  o play  w webdav  s settings  q quit</span></pre></div>
-  <p style="color:var(--muted);font-size:0.9rem">An illustration of the layout. Your terminal shows your own jobs.</p>
-
-  <div class="tablewrap">
-  <table>
-    <thead><tr><th>Key</th><th>What it does</th></tr></thead>
-    <tbody>
-      <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Move between jobs.</td></tr>
-      <tr><td><kbd>n</kbd></td><td>Start something new: a link, a video, a torrent, or just play a video link. It asks for the link, then an optional destination and speed limit.</td></tr>
-      <tr><td><kbd>space</kbd></td><td>Tick a job. With jobs ticked, the keys below act on all of them at once.</td></tr>
-      <tr><td><kbd>p</kbd> <kbd>r</kbd></td><td>Pause, resume.</td></tr>
-      <tr><td><kbd>x</kbd> <kbd>R</kbd></td><td>Cancel, retry from scratch.</td></tr>
-      <tr><td><kbd>d</kbd></td><td>Remove from the list and keep the file. Asks first.</td></tr>
-      <tr><td><kbd>D</kbd></td><td>Remove from the list and delete the file. Asks first.</td></tr>
-      <tr><td><kbd>t</kbd> <kbd>T</kbd></td><td>Change how the list is sorted: newest, name, status, progress, size, speed or time left. <kbd>T</kbd> reverses it. The web page has the same in a menu at the top, and a heading over each column.</td></tr>
-      <tr><td><kbd>i</kbd></td><td>Show a download's details: where it came from, where it's saved, and for a torrent or a server folder every file with its own progress. On the web page, click a download's name.</td></tr>
-      <tr><td><kbd>o</kbd></td><td>Play the job in mpv or VLC. A finished job plays from disk; one still downloading is streamed.</td></tr>
-      <tr><td><kbd>w</kbd></td><td>Browse a saved WebDAV server.</td></tr>
-      <tr><td><kbd>s</kbd></td><td>Open settings.</td></tr>
-      <tr><td><kbd>S</kbd></td><td>Share a folder, like <code>godl serve</code>, for as long as that screen stays open.</td></tr>
-      <tr><td><kbd>q</kbd></td><td>Quit the dashboard. Downloads keep running.</td></tr>
-    </tbody>
-  </table>
-  </div>
-
-  <h3>Inside the WebDAV browser</h3>
-  <p>On the first screen, <kbd>a</kbd> adds a server and <kbd>d</kbd> removes one. Inside a server:</p>
-  <div class="tablewrap">
-  <table>
-    <thead><tr><th>Key</th><th>What it does</th></tr></thead>
-    <tbody>
-      <tr><td><kbd>enter</kbd> <kbd>←</kbd></td><td>Open a folder, go back up.</td></tr>
-      <tr><td><kbd>space</kbd></td><td>Tick a file or folder.</td></tr>
-      <tr><td><kbd>/</kbd></td><td>Search the current folder by name.</td></tr>
-      <tr><td><kbd>t</kbd> <kbd>T</kbd></td><td>Sort by name, size or date modified, or reverse it. Folders stay on top.</td></tr>
-      <tr><td><kbd>d</kbd></td><td>Download what is ticked, or the entry under the cursor.</td></tr>
-      <tr><td><kbd>D</kbd></td><td>Download the whole folder you are in.</td></tr>
-      <tr><td><kbd>o</kbd></td><td>Play the file under the cursor straight from the server.</td></tr>
-    </tbody>
-  </table>
-  </div>
+<section class="gl sheet" id="watch">
+<h2>Films and songs</h2>
+<p>What you’ve downloaded plays right on the page: press <b>Play</b>. You needn’t wait for all of it. <b>Watch now</b> plays what’s still arriving.</p>
+<p>A film goes on where you left it, on any device that opens the same page. The ring around its button shows how far you got, and the list says how much is left. Only sound that’s shorter than 20 minutes starts from the beginning each time.</p>
+<ul>
+<li><b>Sound</b> and <b>Subtitles</b> change the language, and <b>What to play</b> picks one of several files.</li>
+<li><b>Play it in another app</b> gives you an address for VLC or any other player. It works for 12 hours.</li>
+</ul>
+<h3>Keys while it plays</h3>
+<dl class="short">
+<div><dt><kbd>space</kbd> or <kbd>k</kbd></dt><dd>Pause, or go on.</dd></div>
+<div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>10 seconds back or forward.</dd></div>
+<div><dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Louder, quieter.</dd></div>
+<div><dt><kbd>m</kbd></dt><dd>Sound off, and on again.</dd></div>
+<div><dt><kbd>f</kbd></dt><dd>Fill the screen.</dd></div>
+<div><dt><kbd>Esc</kbd></dt><dd>Close it.</dd></div>
+</dl>
+<h3>In a terminal</h3>
+<div class="term"><pre>godl stream &lt;job-id&gt; <span class="c"># a torrent that’s still arriving, in mpv or VLC</span>
+godl stream &lt;job-id&gt; --file 3 <span class="c"># one of its files, by its number in --list-files</span></pre></div>
 </section>
 
-<section id="settings">
-  <h2>Settings</h2>
-  <p>Press <kbd>s</kbd> in the dashboard. Changes are saved as you make them.</p>
-  <div class="tablewrap">
-  <table>
-    <thead><tr><th>Setting</th><th>What it controls</th></tr></thead>
-    <tbody>
-      <tr><td>Max concurrent downloads</td><td>How many jobs run at once. The rest wait as <em>queued</em> and start on their own, oldest first. 0 means no limit.</td></tr>
-      <tr><td>Default rate limit</td><td>The speed cap for each new job that does not set its own with <code>-R</code>, such as <code>2M</code>.</td></tr>
-      <tr><td>Global bandwidth limit</td><td>A cap on link and WebDAV downloads combined. Torrents and videos are each held to it separately.</td></tr>
-      <tr><td>Auto-retry on failure</td><td>Retries a failed job by itself after a growing wait, up to the number of attempts you set.</td></tr>
-      <tr><td>Notify on completion</td><td>Shows a desktop notification when a job finishes. Works on Linux and macOS.</td></tr>
-      <tr><td>TorBox API key</td><td>Lets torrents go through TorBox. Copy it from torbox.app → Settings.</td></tr>
-      <tr><td>Use TorBox for new torrents</td><td>Makes TorBox the pre-picked choice when adding a torrent.</td></tr>
-      <tr><td>Keep torrents in TorBox</td><td>Off: godl deletes a torrent from your TorBox account once its files are downloaded. On: it stays there.</td></tr>
-    </tbody>
-  </table>
-  </div>
+<section class="gl sheet" id="webdav">
+<h2>Your own server</h2>
+<p>For a NAS, Nextcloud, or anything else that speaks WebDAV. Under <b>Servers</b>, press <b>Add a server</b>. It needs the address, a short name, and how you sign in there.</p>
+<p>Then look through its folders as if they were on your computer. Films and songs play straight from the server. Tick what you want to have, choose where to save it, and press <b>Download</b>. A folder comes with everything in it.</p>
+<h3>In a terminal</h3>
+<div class="term"><pre>godl connection add mynas --url https://dav.example.com/files/alice/ --username alice <span class="c"># asks for the password</span>
+godl connection list
+godl connection remove mynas
+godl webdav mynas /Photos/2024/beach.jpg
+godl webdav mynas /Photos -o ~/Pictures <span class="c"># the whole folder</span></pre></div>
+<p>The password stays on this computer, where only your own account can read it.</p>
 </section>
 
-<section id="web">
-  <h2>Use it from your browser</h2>
-  <p>Everything the dashboard does also works in a web page, with a video player on top: watch finished downloads, torrents while they download, files on your server, or a YouTube link, and pick the audio language.</p>
-  <div class="term"><pre>godl web                                <span class="c"># turn it on and open it</span>
-godl web --off                          <span class="c"># turn it off</span></pre></div>
-  <p>It is off until you turn it on, and only this machine can use it. To open it on your phone or another computer at home, give it a username and password:</p>
-  <div class="term"><pre>godl web --network --username alice     <span class="c"># asks for a password</span>
-godl web --local                        <span class="c"># back to this machine only</span></pre></div>
-  <ul>
-    <li>Then open <code>http://&lt;this computer's address&gt;:8787</code> on the other device. <code>godl web</code> prints the addresses.</li>
-    <li>If a browser can't show a video, the player gives you an address to open in VLC or another app, and a download button.</li>
-    <li>On a phone, choose <em>Add to Home Screen</em> in the browser's menu to keep it with your apps. Android also has an app of its own, on the Releases page.</li>
-    <li>Use network mode on your home network, not across the internet: it is plain http.</li>
-  </ul>
+<section class="gl sheet" id="serve">
+<h2>Share a folder</h2>
+<div class="by"><div>
+<p>This is the other way round: a folder of yours, for a phone or another computer at home.</p>
+<ol>
+<li>Under <b>Share</b>, choose the folder.</li>
+<li>Choose who can open it: <b>With a password</b>, <b>Anyone nearby</b> or <b>Only this computer</b>.</li>
+<li>Press <b>Start sharing</b>, and point the other phone’s camera at the code.</li>
+</ol>
+<p>The code opens the folder with nothing to type. Without a camera, type in the address and the password.</p>
+<p>The others see a page with what’s in the folder. They can open and play things there, and download everything as one zip, or only what they tick. If <b>Others can add and delete</b> is on, they can also add files and delete them. You can change that at any time, and <b>Stop sharing</b> ends it all.</p>
+</div>
+<div class="shot" role="img" aria-label="A shared folder’s code for another phone’s camera, with its address below.">
+<div class="code"><svg viewBox="0 0 25 25" shape-rendering="crispEdges"><path d="M0 0h7v1h-7zM8 0h7v1h-7zM18 0h7v1h-7zM0 1h1v1h-1zM6 1h1v1h-1zM12 1h3v1h-3zM18 1h1v1h-1zM24 1h1v1h-1zM0 2h1v1h-1zM2 2h3v1h-3zM6 2h1v1h-1zM9 2h3v1h-3zM13 2h4v1h-4zM18 2h1v1h-1zM20 2h3v1h-3zM24 2h1v1h-1zM0 3h1v1h-1zM2 3h3v1h-3zM6 3h1v1h-1zM10 3h4v1h-4zM15 3h2v1h-2zM18 3h1v1h-1zM20 3h3v1h-3zM24 3h1v1h-1zM0 4h1v1h-1zM2 4h3v1h-3zM6 4h1v1h-1zM12 4h1v1h-1zM16 4h1v1h-1zM18 4h1v1h-1zM20 4h3v1h-3zM24 4h1v1h-1zM0 5h1v1h-1zM6 5h1v1h-1zM9 5h1v1h-1zM11 5h3v1h-3zM18 5h1v1h-1zM24 5h1v1h-1zM0 6h7v1h-7zM8 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM14 6h1v1h-1zM16 6h1v1h-1zM18 6h7v1h-7zM8 7h2v1h-2zM13 7h3v1h-3zM0 8h2v1h-2zM3 8h2v1h-2zM6 8h1v1h-1zM9 8h1v1h-1zM11 8h2v1h-2zM14 8h2v1h-2zM18 8h1v1h-1zM24 8h1v1h-1zM1 9h2v1h-2zM7 9h2v1h-2zM10 9h2v1h-2zM14 9h1v1h-1zM17 9h1v1h-1zM19 9h5v1h-5zM0 10h1v1h-1zM2 10h1v1h-1zM4 10h3v1h-3zM9 10h1v1h-1zM11 10h2v1h-2zM15 10h1v1h-1zM18 10h1v1h-1zM20 10h1v1h-1zM24 10h1v1h-1zM1 11h1v1h-1zM4 11h2v1h-2zM11 11h1v1h-1zM14 11h1v1h-1zM16 11h1v1h-1zM18 11h1v1h-1zM21 11h2v1h-2zM0 12h1v1h-1zM2 12h2v1h-2zM5 12h3v1h-3zM9 12h4v1h-4zM14 12h3v1h-3zM18 12h2v1h-2zM0 13h2v1h-2zM5 13h1v1h-1zM7 13h1v1h-1zM9 13h3v1h-3zM13 13h3v1h-3zM19 13h2v1h-2zM0 14h5v1h-5zM6 14h1v1h-1zM13 14h1v1h-1zM15 14h3v1h-3zM20 14h2v1h-2zM23 14h2v1h-2zM0 15h1v1h-1zM2 15h2v1h-2zM9 15h1v1h-1zM11 15h1v1h-1zM14 15h3v1h-3zM20 15h5v1h-5zM0 16h1v1h-1zM2 16h1v1h-1zM4 16h3v1h-3zM8 16h3v1h-3zM12 16h2v1h-2zM15 16h6v1h-6zM22 16h2v1h-2zM8 17h1v1h-1zM10 17h1v1h-1zM13 17h1v1h-1zM15 17h2v1h-2zM20 17h1v1h-1zM22 17h1v1h-1zM24 17h1v1h-1zM0 18h7v1h-7zM11 18h1v1h-1zM13 18h2v1h-2zM16 18h1v1h-1zM18 18h1v1h-1zM20 18h1v1h-1zM24 18h1v1h-1zM0 19h1v1h-1zM6 19h1v1h-1zM9 19h1v1h-1zM11 19h1v1h-1zM13 19h1v1h-1zM15 19h2v1h-2zM20 19h1v1h-1zM23 19h2v1h-2zM0 20h1v1h-1zM2 20h3v1h-3zM6 20h1v1h-1zM8 20h1v1h-1zM10 20h1v1h-1zM12 20h1v1h-1zM14 20h8v1h-8zM23 20h1v1h-1zM0 21h1v1h-1zM2 21h3v1h-3zM6 21h1v1h-1zM8 21h2v1h-2zM11 21h1v1h-1zM13 21h7v1h-7zM22 21h3v1h-3zM0 22h1v1h-1zM2 22h3v1h-3zM6 22h1v1h-1zM9 22h1v1h-1zM11 22h3v1h-3zM17 22h1v1h-1zM19 22h3v1h-3zM23 22h2v1h-2zM0 23h1v1h-1zM6 23h1v1h-1zM8 23h5v1h-5zM18 23h2v1h-2zM21 23h4v1h-4zM0 24h7v1h-7zM8 24h2v1h-2zM11 24h2v1h-2zM14 24h1v1h-1zM16 24h4v1h-4zM21 24h1v1h-1zM24 24h1v1h-1z"/></svg></div>
+<div class="gl line"><span>192.168.1.23:8080</span><em>Copy</em></div>
+<div class="gl line"><span>Password</span><em>Show</em></div>
+</div></div>
+<h3>As a drive</h3>
+<p>With <code>/dav/</code> at its end, the same address opens as a drive in Windows Explorer, in the Finder on a Mac, and in the file managers of Linux.</p>
+<h3>In a terminal</h3>
+<div class="term"><pre>godl serve ~/Public --username alice <span class="c"># asks for a password</span>
+godl serve ~/Public --password "blue boat 7" <span class="c"># any username will do</span>
+godl serve ~/Public --username alice --allow-write <span class="c"># others can add and delete</span>
+godl serve ~/Public --username alice --self-signed <span class="c"># over https, with a certificate that browsers warn about</span>
+godl serve ~/Public --host 127.0.0.1 <span class="c"># only this computer, so without a password</span></pre></div>
+<p>This shows the addresses and the code, and shares the folder until you press <kbd>Ctrl</kbd> <kbd>C</kbd>. Without a password, godl won’t open a folder to your network, so that nobody can look into it by accident.</p>
 </section>
 
-<section id="update">
-  <h2>Stay up to date</h2>
-  <p>One command checks for a newer godl, yt-dlp and ffmpeg and installs what it finds. Try it first when video downloads start failing: video sites change often, and an old yt-dlp is the usual cause.</p>
-  <div class="term"><pre>godl update</pre></div>
-  <div class="tablewrap">
-  <table>
-    <thead><tr><th>How you installed godl</th><th>What <code>godl update</code> does for godl itself</th></tr></thead>
-    <tbody>
-      <tr><td>Fedora / RHEL package (.rpm)</td><td>Downloads the new package and installs it. Asks for your sudo password.</td></tr>
-      <tr><td>Install script, on Linux or an Apple-silicon Mac</td><td>Replaces the program in place.</td></tr>
-      <tr><td>Debian / Ubuntu package (.deb)</td><td>Leaves godl alone. Install the new .deb from the Releases page.</td></tr>
-      <tr><td>Windows installer</td><td>Tells you a new version exists. Run the new installer from the Releases page.</td></tr>
-    </tbody>
-  </table>
-  </div>
-  <p>After an update, godl's background part restarts by itself the next time you run any godl command, and running downloads carry on. To restart it yourself:</p>
-  <div class="term"><pre>godl restart</pre></div>
-  <p>New versions are published at <a href="https://github.com/haritejakoduri/godl/releases/latest">github.com/haritejakoduri/godl/releases</a>.</p>
+<section class="gl sheet" id="phone">
+<h2>Your phone</h2>
+<div class="by"><div>
+<h3>With Android</h3>
+<p>On the phone, download the file that ends in <code>.apk</code> from <a href="https://github.com/haritejakoduri/godl/releases">the Releases page</a>, and open it. It needs Android 8 or later. A newer one installs over it and keeps your downloads.</p>
+<p>In your browser, a video app or any other, press Share and choose <strong>Download with godl</strong>. The link is then filled in already.</p>
+<p>While something is on the way, a message shows how much and for how long, with <b>Pause all</b> and <b>Add</b>. Once it’s here, the next one has <b>Watch</b> or <b>Open</b>, and <b>Share</b> to send it on.</p>
+</div>
+<div class="shot" role="img" aria-label="Two of the phone’s messages. The first says that two downloads are on the way, with the buttons Pause all and Add. The second says that a film is here, with the buttons Watch and Share.">
+<div class="told"><small><svg class="i" aria-hidden="true"><use href="#i-godl"/></svg>godl</small><strong>2 on the way · 24 min left</strong><span>25.4 MiB/s</span><div class="bar"><i></i></div><em>Pause all</em><em>Add</em></div>
+<div class="told"><small><svg class="i" aria-hidden="true"><use href="#i-godl"/></svg>godl</small><strong>Big Buck Bunny 4K.mkv is here</strong><span>1.2 GiB, in Films</span><em>Watch</em><em>Share</em></div>
+</div></div>
+<h3>Any other phone, tablet or computer</h3>
+<p>They can open the page of the godl on your computer. Under <b>Settings</b>, turn on <b>Open this from my other devices</b>, with a username and a password, and godl shows the address to open. In the phone’s browser, <strong>Add to Home Screen</strong> puts it among your apps.</p>
+<p>What’s sent isn’t encrypted, so do this only on a network you trust, such as the one at home.</p>
+<div class="term"><pre>godl web <span class="c"># turn the page on, and open it</span>
+godl web --network --username alice <span class="c"># for your other devices; asks for a password</span>
+godl web --local <span class="c"># only for this computer again</span>
+godl web --off</pre></div>
 </section>
 
-<section id="know">
-  <h2>Good to know</h2>
-  <ul>
-    <li><strong>Speed limits</strong> are written as <code>500K</code> or <code>2M</code>, per second.</li>
-    <li><strong>Job history and settings</strong> live in <code>~/.local/share/godl</code>. Uninstalling godl leaves that folder alone.</li>
-    <li><strong>Playing anything</strong> (<code>godl play</code>, <code>godl stream</code>, <kbd>o</kbd>) needs mpv or VLC already installed.</li>
-    <li><strong>Closing the terminal</strong> never stops a download. Restarting the computer interrupts them; they pick up again the next time you run godl.</li>
-  </ul>
-  <h3>Environment variables</h3>
-  <div class="tablewrap">
-  <table>
-    <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
-    <tbody>
-      <tr><td><code>GODL_DOWNLOADS_DIR</code></td><td>Where downloads go when you do not pass <code>-o</code>.</td></tr>
-      <tr><td><code>GODL_DATA_DIR</code></td><td>Where godl keeps job history, settings and its own yt-dlp and ffmpeg.</td></tr>
-      <tr><td><code>GODL_NO_ANIMATION=1</code></td><td>Turns off the dashboard's animations.</td></tr>
-    </tbody>
-  </table>
-  </div>
-  <p>Reopen this guide any time with <code>godl guide</code>.</p>
+<section class="gl sheet" id="dashboard">
+<h2>The terminal</h2>
+<p>Run <code>godl</code>. You see the same downloads and the same four parts as on the page. <kbd>?</kbd> shows the keys, and <kbd>q</kbd> leaves, while your downloads go on.</p>
+<div class="shot tty" role="img" aria-label="godl in a terminal: how fast it all comes in, bars that fill up with each download, what’s ready to open, and the keys at the foot.">
+<div><p class="tabs"><strong>godl</strong>&nbsp; <span class="on">Downloads</span><span>Servers</span><span>Share</span><span>Settings</span></p>
+<p class="big"><strong>25.4</strong> MiB/s<br>2 on the way · 24 min left</p></div>
+<div><p class="job"><i style="width:78%"></i><strong>ubuntu-26.04.1.iso</strong><span class="far-off">78%</span></p>
+<p class="job"><i style="width:46%"></i><strong>Sintel.mkv</strong><span class="far-off">46%</span></p>
+<p class="job"><i class="held" style="width:62%"></i><strong>holiday.zip</strong><span class="far-off">Paused</span></p>
+<p class="ready">Ready to open<br>✓ Big Buck Bunny 4K.mkv</p>
+<p class="keys"><span><strong>space</strong> pause</span><span><strong>p</strong> pause all</span><span><strong>enter</strong> open</span><span><strong>a</strong> add</span><span><strong>/</strong> search</span><span><strong>?</strong> help</span><span><strong>q</strong> quit</span></p></div>
+</div>
+<h3>Keys for downloads</h3>
+<dl class="short keys-of">
+<div><dt><kbd>space</kbd></dt><dd>Pause, resume, start now or try again.</dd></div>
+<div><dt><kbd>p</kbd></dt><dd>Pause all, or resume all.</dd></div>
+<div><dt><kbd>enter</kbd></dt><dd>Open it, and see its files.</dd></div>
+<div><dt><kbd>o</kbd></dt><dd>Watch it or listen to it, in mpv or VLC.</dd></div>
+<div><dt><kbd>a</kbd></dt><dd>Add a download. You can also just paste its link.</dd></div>
+<div><dt><kbd>d</kbd> <kbd>D</kbd></dt><dd>Remove it, or its files too. Both ask first.</dd></div>
+<div><dt><kbd>x</kbd> <kbd>R</kbd></dt><dd>Cancel it, or start it over.</dd></div>
+<div><dt><kbd>v</kbd> <kbd>V</kbd></dt><dd>Choose several, or all. The keys above are then for all of them.</dd></div>
+<div><dt><kbd>/</kbd></dt><dd>Search.</dd></div>
+<div><dt><kbd>t</kbd> <kbd>T</kbd></dt><dd>Sort by something else, or the other way round.</dd></div>
+<div><dt><kbd>1</kbd> to <kbd>4</kbd></dt><dd>Downloads, Servers, Share, Settings. <kbd>tab</kbd> goes to the next.</dd></div>
+</dl>
+<h3>Keys in a server’s folder</h3>
+<dl class="short keys-of">
+<div><dt><kbd>enter</kbd> <kbd>←</kbd></dt><dd>Open a folder, or go back up.</dd></div>
+<div><dt><kbd>space</kbd></dt><dd>Choose it, or not.</dd></div>
+<div><dt><kbd>d</kbd> <kbd>D</kbd></dt><dd>Download what’s chosen, or this whole folder.</dd></div>
+<div><dt><kbd>o</kbd></dt><dd>Watch it without downloading.</dd></div>
+</dl>
 </section>
 
-<footer>godl is open source under the MIT licence. Source and issue tracker: <a href="https://github.com/haritejakoduri/godl">github.com/haritejakoduri/godl</a></footer>
+<section class="gl sheet" id="settings">
+<h2>Settings</h2>
+<p>They’re the same on the page and in the terminal. There’s nothing to save: each is kept as soon as you change it.</p>
+<dl>
+<div><dt><b>At the same time</b></dt><dd>How many downloads run at once. The others wait, and start by themselves.</dd></div>
+<div><dt><b>Speed limit</b></dt><dd>For everything from links and servers together. Torrents are held to it on their own, and so is each video.</dd></div>
+<div><dt><b>Limit for each new download</b></dt><dd>For those that aren’t given one of their own.</dd></div>
+<div><dt><b>Try again when one fails</b></dt><dd>By itself, after a wait that grows each time. <b>How many times</b> says when it gives up.</dd></div>
+<div><dt><b>Tell me when one is ready</b></dt><dd>With a message, on a computer and on the phone. It also tells you when one has failed.</dd></div>
+<div><dt><b>Show godl beside the clock</b></dt><dd>An icon in the tray, or the menu bar of a Mac, with a menu to pause everything or open godl.</dd></div>
+<div><dt><b>Open this from my other devices</b></dt><dd>For <a href="#phone">phones and other computers</a>.</dd></div>
+<div><dt><b>Turn this page off</b></dt><dd><code>godl web</code> turns it on again.</dd></div>
+<div><dt><b>Fetch torrents through TorBox</b></dt><dd>Makes TorBox the usual choice. It’s there once you’ve connected your account with the key from torbox.app.</dd></div>
+<div><dt><b>Keep them in my TorBox account</b></dt><dd>Otherwise they’re removed there once they’re here.</dd></div>
+</dl>
+</section>
 
+<section class="gl sheet" id="update">
+<h2>Stay up to date</h2>
+<p>One command looks for a newer godl, yt-dlp and ffmpeg, and installs what it finds. Try it first when videos stop working: their sites change often.</p>
+<div class="term"><pre>godl update</pre></div>
+<p>What it does for godl itself depends on how you installed it:</p>
+<dl>
+<div><dt>Install script, on Linux or a Mac</dt><dd>Puts the new one in its place.</dd></div>
+<div><dt>Fedora, RHEL (.rpm)</dt><dd>Installs the new package, and asks for your sudo password.</dd></div>
+<div><dt>Debian, Ubuntu (.deb)</dt><dd>Leaves godl as it is. Get the new .deb from <a href="https://github.com/haritejakoduri/godl/releases">the Releases page</a>.</dd></div>
+<div><dt>Windows, Android</dt><dd>Get the new installer or app from there, too. It keeps your downloads and settings.</dd></div>
+</dl>
+<p>Afterwards godl starts afresh the next time you use it, and downloads go on where they were. If it ever seems stuck, you can do that yourself:</p>
+<div class="term"><pre>godl restart</pre></div>
+</section>
+
+<section class="gl sheet" id="know">
+<h2>Good to know</h2>
+<ul>
+<li>Downloads go to your Downloads folder, unless you choose another.</li>
+<li>Speed limits are written like 500K or 2M, for each second.</li>
+<li>Closing the page or the terminal never stops a download. Turning off the computer does, and they go on the next time you open godl.</li>
+<li>The list and the settings are in <code>~/.local/share/godl</code>. They stay there if you uninstall godl.</li>
+<li>Playing something from the terminal needs mpv or VLC. The page needs neither.</li>
+</ul>
+<h3>For scripts</h3>
+<dl>
+<div><dt><code>GODL_DOWNLOADS_DIR</code></dt><dd>Where downloads go when no folder is given.</dd></div>
+<div><dt><code>GODL_DATA_DIR</code></dt><dd>Where godl keeps its list, its settings, yt-dlp and ffmpeg.</dd></div>
+<div><dt><code>GODL_SERVE_PASSWORD</code></dt><dd>The password for <code>godl serve</code>. <code>GODL_WEB_PASSWORD</code> is the one for <code>godl web</code>, and <code>GODL_WEBDAV_PASSWORD</code> the one for <code>godl connection add</code>.</dd></div>
+<div><dt><code>GODL_NO_ANIMATION=1</code></dt><dd>Nothing moves in the terminal.</dd></div>
+</dl>
+<p>Open this guide at any time with <code>godl guide</code>, or keep it as a file with <code>godl guide -o guide.html</code>.</p>
+</section>
+
+<p class="up"><a class="chip gl" href="#contents"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg>Contents</a></p>
 </main>
 </div>
-
+<footer class="in">
+<p>godl is open source, under the MIT licence: <a href="https://github.com/haritejakoduri/godl">github.com/haritejakoduri/godl</a></p>
+<p>Letters: Google Sans Flex, under the SIL Open Font License 1.1.</p>
+</footer>
+</div>
 <script>
-// Add a copy button to each command block. The comments after "#" are
-// for the reader, so they are stripped from what gets copied.
-document.querySelectorAll('.term').forEach(function (block) {
-  var pre = block.querySelector('pre');
-  var btn = document.createElement('button');
-  btn.type = 'button';
-  btn.textContent = 'Copy';
-  btn.addEventListener('click', function () {
-    var clone = pre.cloneNode(true);
-    clone.querySelectorAll('.c').forEach(function (c) { c.remove(); });
-    var text = clone.textContent.split('\n').map(function (l) { return l.replace(/\s+$/, ''); }).join('\n');
-    var done = function () {
-      btn.textContent = 'Copied';
-      setTimeout(function () { btn.textContent = 'Copy'; }, 1400);
-    };
-    var select = function () {
-      var range = document.createRange();
-      range.selectNodeContents(pre);
-      var sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(range);
-      btn.textContent = 'Selected';
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done, select);
-    } else {
-      select();
-    }
+// Each command gets a button that copies it, without what it says about it.
+document.querySelectorAll('.term pre').forEach((pre) => {
+  const lines = pre.innerHTML.split('\n'), whole = (cmd) => cmd.replace(/(-[^ ]+ )?(?!-)("[^"]*"|[^ ]+)|[^ ]+/g, '<span class="word">$&</span>');
+  pre.innerHTML = lines.map((l) => '<span class="l"><span>' + l.replace(/^[^<]+/, whole) + '</span></span>').join('');
+  pre.querySelectorAll('.l').forEach((l) => {
+    const cmd = l.firstChild.cloneNode(true), b = document.createElement('button');
+    cmd.querySelectorAll('.c').forEach((c) => c.remove());
+    b.type = 'button';
+    b.title = 'Copy';
+    b.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-copy"/></svg><span class="said" role="status">Copy</span>';
+    b.addEventListener('click', () => copy(cmd.textContent.trim(), b, l.firstChild));
+    l.append(b);
   });
-  block.appendChild(btn);
 });
+async function copy(text, b, shown) {
+  const now = (icon, said) => {
+    b.querySelector('use').setAttribute('href', '#i-' + icon);
+    b.querySelector('.said').textContent = said;
+    b.classList.toggle('did', icon === 'check');
+  };
+  try {
+    await navigator.clipboard.writeText(text);
+    now('check', 'Copied');
+    setTimeout(() => now('copy', 'Copy'), 1500);
+  } catch {
+    // Not every page may: then it's selected, to be copied by hand.
+    getSelection().selectAllChildren(shown);
+  }
+}
+
+// Beside the text, the contents show which part this is.
+const links = [...document.querySelectorAll('.toc a')], parts = links.map((a) => document.querySelector(a.hash));
+const contents = document.getElementById('contents'), up = document.querySelector('.up');
+let due = 0;
+function where() {
+  due = 0;
+  let at = parts.findIndex((p) => p.getBoundingClientRect().bottom > 140);
+  if (at < 0 || scrollY + innerHeight > document.documentElement.scrollHeight - 4) at = parts.length - 1;
+  links.forEach((a, i) => (i === at ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current')));
+  // No way back to them is needed while they're in sight.
+  up.classList.toggle('off', contents.getBoundingClientRect().bottom > 80);
+}
+addEventListener('scroll', () => { due = due || requestAnimationFrame(where); }, { passive: true });
+addEventListener('resize', where);
+where();
+
+// A ring shows where the keyboard is, not where a finger was.
+addEventListener('keydown', () => document.documentElement.classList.add('keys'), true);
+addEventListener('pointerdown', () => document.documentElement.classList.remove('keys'), true);
 </script>
 </body>
 </html>

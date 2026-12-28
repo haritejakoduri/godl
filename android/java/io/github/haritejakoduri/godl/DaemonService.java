@@ -8,81 +8,166 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.media.MediaMetadataRetriever;
 import android.media.MediaScannerConnection;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.service.notification.StatusBarNotification;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
- * Keeps downloads going while the app isn't on screen. Goes away by itself once there are none and the app has been left; the
- * phone is kept awake only while there are some.
+ * Keeps downloads going while the app isn't on screen, and tells of them. Goes away by itself once there are none and the app has
+ * been left; the phone is kept awake only while there are some.
  */
 public final class DaemonService extends Service {
-    private static final String CHANNEL = "downloads";
-    private static final int NOTIFICATION = 1;
-    private static final long EVERY_MS = 5000;
+    /** The kinds of messages: of what's on the way, of what's here, and of what isn't going to be. */
+    private static final String GOING = "downloads", READY = "ready", FAILED = "failed";
+    /** The message that stays while there's something to do. Of the others there's one for each download, and a heading for several. */
+    private static final int ONGOING = 1, ONE = 2, HEADING = 3;
+    private static final String PAUSE = "pause", RESUME = "resume", AGAIN = "again", UNSHARE = "unshare";
+    private static final long EVERY_MS = 3000, WATCHED_MS = 1000;
+    /** How many times in a row there has to be nothing to do. */
+    private static final int IDLE = 3;
+    private static final int PICTURE_PX = 512;
 
-    /** Whether the app is on screen. */
-    static volatile boolean visible;
+    private static final ExecutorService PICTURES = Executors.newSingleThreadExecutor();
+    /** Is notified when there may be something new to say. */
+    private static final Object TURN = new Object();
+    /** The app's window, while it's on screen. */
+    private static volatile MainActivity window;
 
     private volatile boolean stopped;
+    /** Whether it was here that everything was paused: then it's here that it can be resumed. */
+    private volatile boolean pausedHere;
+    /** Whether Android has been told that this mustn't be stopped, which takes a message. */
+    private boolean inFront;
+    private volatile JSONObject last = new JSONObject();
     private PowerManager.WakeLock awake;
     private WifiManager.WifiLock wifi;
-    private int shown = -1;
+    private NotificationManager messages;
 
-    @Override
-    public void onCreate() {
-        getSystemService(NotificationManager.class)
-                .createNotificationChannel(new NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW));
-        awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "godl:downloads");
-        wifi = ((WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE))
-                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "godl:downloads");
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION, notification(0), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(NOTIFICATION, notification(0));
+    /** Called when the app comes on screen, and with null when it goes. */
+    static void seen(Context c, MainActivity w) {
+        window = w;
+        if (w != null) {
+            // The app shows it all now.
+            c.getSystemService(NotificationManager.class).cancelAll();
+            Intent i = new Intent(c, DaemonService.class);
+            try {
+                c.startService(i);
+            } catch (IllegalStateException e) {
+                // Not quite on screen yet, going by Android.
+                c.startForegroundService(i.setAction(""));
+            }
         }
-        new Thread(this::watch, "watch").start();
+        synchronized (TURN) {
+            TURN.notifyAll();
+        }
     }
 
     @Override
+    public void onCreate() {
+        messages = getSystemService(NotificationManager.class);
+        messages.createNotificationChannel(new NotificationChannel(GOING, "On the way", NotificationManager.IMPORTANCE_LOW));
+        messages.createNotificationChannel(new NotificationChannel(READY, "Ready to open", NotificationManager.IMPORTANCE_DEFAULT));
+        messages.createNotificationChannel(new NotificationChannel(FAILED, "Didn’t arrive", NotificationManager.IMPORTANCE_DEFAULT));
+        awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "godl:downloads");
+        wifi = ((WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE))
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "godl:downloads");
+        new Thread(this::watch, "watch").start();
+    }
+
+    /** @param intent has an action when it comes from a message, and is null if Android had to kill the app: godl then picks up where it was. */
+    @Override
     public int onStartCommand(Intent intent, int flags, int id) {
-        // Restarted if Android had to kill it: the daemon then picks up where it was.
+        String action = intent == null ? "" : intent.getAction();
+        if (action != null) {
+            front();   // Android gives it five seconds for that
+        }
+        if (action != null && !action.isEmpty()) {
+            String job = intent.getStringExtra(MainActivity.JOB);
+            pausedHere = PAUSE.equals(action);
+            if (job != null) {
+                messages.cancel(job, ONE);
+            }
+            new Thread(() -> {
+                try {
+                    Native.open(this);
+                    switch (action) {
+                        case AGAIN: Native.again(job); break;
+                        case UNSHARE: Native.unshare(); break;
+                        default: Native.all(RESUME.equals(action));
+                    }
+                } catch (Exception | UnsatisfiedLinkError e) {
+                    // The message goes on saying what's true.
+                }
+                synchronized (TURN) {
+                    TURN.notifyAll();
+                }
+            }, action).start();
+        }
         return START_STICKY;
     }
 
     private void watch() {
         try {
             Native.open(this);
-        } catch (Exception e) {
+        } catch (Exception | UnsatisfiedLinkError e) {
             // The app shows why, when it's opened.
             stopSelf();
             return;
         }
-        int idle = 0;
-        while (!stopped) {
-            int n = Native.active();
-            hold(n > 0);
-            String files = Native.finished();
-            if (!files.isEmpty()) {
-                // The gallery only knows of files it's told about.
-                MediaScannerConnection.scanFile(this, files.split("\n"), null, null);
+        String said = "";
+        for (int idle = 0; !stopped && idle <= IDLE;) {
+            MainActivity w = window;
+            String now = Native.status();
+            JSONObject status = parse(now);
+            // -1 if godl can't say, as while it stops.
+            int busy = status.optInt("busy", -1);
+            hold(busy > 0);
+            if (busy > 0 && !now.equals(said)) {
+                said = now;
+                last = status;
+                front();
+            } else if (busy == 0) {
+                said = "";
+                last = status;
+                back();
             }
-            if (n >= 0 && n != shown) {
-                shown = n;
-                getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(n));
+            news(Native.ended());
+            if (busy > 0 && w != null) {
+                w.runOnUiThread(w::mayTell);
             }
-            idle = n > 0 || visible ? 0 : idle + 1;
-            if (idle > 2) {
-                stopSelf();
-                return;
+            idle = busy > 0 || w != null ? 0 : idle + 1;
+            synchronized (TURN) {
+                try {
+                    TURN.wait(w != null && !inFront ? WATCHED_MS : EVERY_MS);
+                } catch (InterruptedException e) {
+                    return;
+                }
             }
-            try {
-                Thread.sleep(EVERY_MS);
-            } catch (InterruptedException e) {
-                return;
-            }
+        }
+        stopSelf();
+    }
+
+    private static JSONObject parse(String json) {
+        try {
+            return new JSONObject(json);
+        } catch (JSONException e) {
+            return new JSONObject();
         }
     }
 
@@ -96,21 +181,237 @@ public final class DaemonService extends Service {
         }
     }
 
-    private Notification notification(int n) {
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.arrow)
-                .setContentTitle("godl")
-                .setContentText(n == 0 ? "Ready" : n == 1 ? "1 download" : n + " downloads")
+    /** Shows what's going on, by which Android knows not to stop it. */
+    private synchronized void front() {
+        if (stopped) {
+            return;
+        }
+        Notification n = ongoing(true);
+        if (inFront) {
+            messages.notify(ONGOING, n);
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(ONGOING, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(ONGOING, n);
+            }
+            inFront = true;
+        } catch (IllegalStateException e) {
+            // Newer versions don't allow it once the app has been left for a while. It goes on for as long as they let it.
+        }
+    }
+
+    /** Takes that away when there's nothing to do any more. */
+    private synchronized void back() {
+        if (!inFront) {
+            return;
+        }
+        inFront = false;
+        boolean stay = pausedHere && window == null && last.optBoolean("can_resume");
+        stopForeground(stay ? STOP_FOREGROUND_DETACH : STOP_FOREGROUND_REMOVE);
+        if (stay) {
+            messages.notify(ONGOING, ongoing(false));
+        }
+    }
+
+    /** @param on whether it's there to stay, or can be swiped away */
+    private Notification ongoing(boolean on) {
+        JSONObject s = last;
+        Notification.Builder b = message(GOING, s.optString("title", "Starting…"), s.optString("text"))
+                .setContentIntent(app(ONGOING, null, null))
+                .setCategory(Notification.CATEGORY_PROGRESS)
+                .setShowWhen(false)
+                .setOnlyAlertOnce(true)
+                .setOngoing(on);
+        if (Build.VERSION.SDK_INT >= 31) {
+            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
+        if (s.optBoolean("moving")) {
+            int part = s.optInt("part", -1);
+            b.setProgress(1000, Math.max(part, 0), part < 0);
+        }
+        if (s.has("again") && !s.isNull("again")) {
+            button(b, "Try now", does(AGAIN, s.optString("again")));
+        } else if (s.optBoolean("can_pause")) {
+            button(b, "Pause all", does(PAUSE, null));
+        } else if (s.optBoolean("can_resume")) {
+            button(b, "Resume all", does(RESUME, null));
+        }
+        if (s.optBoolean("sharing")) {
+            button(b, "Stop sharing", does(UNSHARE, null));
+        }
+        if (s.length() > 0) {
+            button(b, "Add", app(ONGOING, MainActivity.ADD, null));
+        }
+        return b.build();
+    }
+
+    private Notification.Builder message(String kind, String title, String text) {
+        return new Notification.Builder(this, kind).setSmallIcon(R.drawable.status).setColor(getColor(R.color.water))
+                .setContentTitle(title).setContentText(text);
+    }
+
+    private static void button(Notification.Builder b, String label, PendingIntent does) {
+        b.addAction(new Notification.Action.Builder(null, label, does).build());
+    }
+
+    /** Has this do something, even if it has stopped since. */
+    private PendingIntent does(String what, String job) {
+        Intent i = new Intent(this, DaemonService.class).setAction(what).putExtra(MainActivity.JOB, job);
+        return PendingIntent.getForegroundService(this, number(job), i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** Opens the app, for one of the things it does there with a download. */
+    private PendingIntent app(int n, String does, String job) {
+        Intent i = new Intent(this, MainActivity.class).setAction(does).putExtra(MainActivity.JOB, job);
+        return PendingIntent.getActivity(this, n, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** What a message does needs a number of its own, or it'd be the same for all of them. */
+    private static int number(String job) {
+        return job == null ? 0 : job.hashCode();
+    }
+
+    /** Tells of each download that has come to an end: the gallery of its files, and the user. */
+    private void news(String json) {
+        JSONArray all;
+        try {
+            all = new JSONArray(json);
+        } catch (JSONException e) {
+            return;
+        }
+        for (int n = 0; n < all.length(); n++) {
+            JSONObject d = all.optJSONObject(n);
+            JSONArray paths = d.optJSONArray("files");
+            List<File> files = new ArrayList<>();
+            for (int f = 0; f < paths.length(); f++) {
+                files.add(new File(paths.optString(f)));
+            }
+            if (!files.isEmpty()) {
+                MediaScannerConnection.scanFile(this, files.stream().map(File::getPath).toArray(String[]::new), null, null);
+            }
+            // While the app is on screen, that shows it.
+            if (d.optBoolean("tell") && window == null) {
+                boolean failed = d.optBoolean("failed");
+                messages.notify(d.optString("id"), ONE, failed ? gone(d) : here(d, files, null));
+                gather(failed ? FAILED : READY, d);
+                if (!failed) {
+                    PICTURES.execute(() -> illustrate(d, files));
+                }
+            }
+        }
+    }
+
+    /** Adds a picture to a message that's still there. To find one in a long film may take a while. */
+    private void illustrate(JSONObject d, List<File> files) {
+        Bitmap found = picture(d.optString("main"));
+        for (StatusBarNotification s : found == null ? new StatusBarNotification[0] : messages.getActiveNotifications()) {
+            if (s.getId() == ONE && d.optString("id").equals(s.getTag())) {
+                messages.notify(s.getTag(), ONE, here(d, files, found));
+            }
+        }
+    }
+
+    private Notification here(JSONObject d, List<File> files, Bitmap picture) {
+        String id = d.optString("id");
+        boolean plays = d.optBoolean("plays");
+        PendingIntent open = app(number(id), plays ? MainActivity.WATCH : MainActivity.SHOW, id);
+        Notification.Builder b = message(READY, d.optString("title"), d.optString("text"))
+                .setLargeIcon(picture)
                 .setContentIntent(open)
-                .setOngoing(true)
-                .build();
+                .setOnlyAlertOnce(true)
+                .setGroup(READY)
+                .setAutoCancel(true);
+        button(b, plays ? "Watch" : "Open", plays ? open : app(number(id), MainActivity.OPEN, id));
+        if (!files.isEmpty() && files.size() <= Files.MOST) {
+            button(b, "Share", PendingIntent.getActivity(this, number(id), Files.share(this, files),
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+        }
+        return b.build();
+    }
+
+    private Notification gone(JSONObject d) {
+        String id = d.optString("id");
+        Notification.Builder b = message(FAILED, d.optString("title"), d.optString("text"))
+                .setStyle(new Notification.BigTextStyle().bigText(d.optString("text")))
+                .setContentIntent(app(number(id), MainActivity.SHOW, id))
+                .setGroup(FAILED)
+                .setAutoCancel(true);
+        button(b, "Try again", does(AGAIN, id));
+        return b.build();
+    }
+
+    /** Puts several of a kind under one heading. */
+    private void gather(String kind, JSONObject latest) {
+        Map<String, CharSequence> titles = new LinkedHashMap<>();
+        for (StatusBarNotification s : messages.getActiveNotifications()) {
+            if (s.getId() == ONE && kind.equals(s.getNotification().getChannelId())) {
+                titles.put(s.getTag(), s.getNotification().extras.getCharSequence(Notification.EXTRA_TITLE));
+            }
+        }
+        titles.put(latest.optString("id"), latest.optString("title"));   // which may take a moment to be there
+        if (titles.size() < 2) {
+            return;
+        }
+        Notification.InboxStyle list = new Notification.InboxStyle();
+        titles.values().forEach(list::addLine);
+        messages.notify(kind, HEADING, message(kind, titles.size() + (kind.equals(READY) ? " downloads are here" : " didn’t arrive"), null)
+                .setStyle(list)
+                .setContentIntent(app(HEADING, null, null))
+                .setGroup(kind)
+                .setGroupSummary(true)
+                .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+                .setAutoCancel(true)
+                .build());
+    }
+
+    /** Something to know a file by: a frame of a film, a record's sleeve, or a photo itself. Null if there's none. */
+    private static Bitmap picture(String path) {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(path);
+            byte[] sleeve = r.getEmbeddedPicture();
+            if (sleeve != null) {
+                return BitmapFactory.decodeByteArray(sleeve, 0, sleeve.length);
+            }
+            String length = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            // Films tend to begin in the dark.
+            long at = length == null ? 0 : Long.parseLong(length) * 1000 / 5;
+            Bitmap frame = Build.VERSION.SDK_INT >= 27
+                    ? r.getScaledFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, PICTURE_PX, PICTURE_PX)
+                    : r.getFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame != null) {
+                return frame;
+            }
+        } catch (RuntimeException e) {
+            // Not something it knows.
+        } finally {
+            try {
+                r.release();
+            } catch (Exception e) {
+                // It's gone either way.
+            }
+        }
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, o);
+        if (o.outWidth <= 0) {
+            return null;
+        }
+        o.inJustDecodeBounds = false;
+        o.inSampleSize = Math.max(1, Math.min(o.outWidth, o.outHeight) / PICTURE_PX);
+        return BitmapFactory.decodeFile(path, o);
     }
 
     @Override
     public void onDestroy() {
         stopped = true;
         hold(false);
+        synchronized (TURN) {
+            TURN.notifyAll();
+        }
     }
 
     @Override

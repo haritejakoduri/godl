@@ -39,6 +39,8 @@ pub(super) struct Live {
     pub phase: String,
     /// The files of a WebDAV or TorBox job, once known.
     pub parts: Option<Arc<Parts>>,
+    /// How many a finished torrent has.
+    pub files: usize,
     measured: (Instant, i64),
     persisted: Option<(Instant, i64)>,
 }
@@ -51,6 +53,7 @@ impl Runtime {
             speed_bps: 0.0,
             phase: String::new(),
             parts: None,
+            files: 0,
             measured: (Instant::now(), j.bytes_done),
             persisted: None,
         };
@@ -85,6 +88,17 @@ impl Daemon {
             let next = queued.into_iter().find(|j| !tried.contains(&j.id) && self.runtime(&j.id).is_none());
             let Some(j) = next else { return };
             tried.insert(j.id.clone());
+            self.launch(j);
+        }
+    }
+
+    /// Starts a queued job before its turn, even if there's no room.
+    pub(super) fn start_now(self: &Arc<Self>, id: &str) {
+        let _one_at_a_time = self.starting.lock().unwrap();
+        if let Ok(j) = self.store.job(id)
+            && j.status == JobStatus::Queued
+            && self.runtime(id).is_none()
+        {
             self.launch(j);
         }
     }

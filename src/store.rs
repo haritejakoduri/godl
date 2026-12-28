@@ -15,6 +15,8 @@ use chrono::{DateTime, Local, TimeZone};
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Type as SqlType};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::paths;
+
 macro_rules! string_enum {
     ($(#[$m:meta])* $name:ident { $($var:ident = $s:literal),* $(,)? }) => {
         $(#[$m])*
@@ -65,6 +67,10 @@ fn is_zero_f(n: &f64) -> bool {
     *n == 0.0
 }
 
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
 /// How a torrent job is fetched; see [`JobOptions::via`].
 pub const VIA_TORBOX: &str = "torbox";
 pub const VIA_P2P: &str = "p2p";
@@ -105,9 +111,54 @@ pub struct JobOptions {
     /// (social, webdav).
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
     pub begun: Vec<String>,
+    /// Only the video a link is to, and not the list it's in.
+    #[serde(skip_serializing_if = "is_false")]
+    pub single: bool,
+    /// Finished, and not opened since.
+    #[serde(skip_serializing_if = "is_false")]
+    pub fresh: bool,
+    /// When it finished, in Unix time.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ended: i64,
+    /// How many files a torrent or folder came to, once it's here.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub files: i64,
+    /// Where each film of its was left, the latest last.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
+    pub watched: Vec<Watched>,
 }
 
+/// How far a film has been watched, in seconds.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Watched {
+    /// Its name among the job's files, folders included.
+    pub file: String,
+    pub at: f64,
+    pub length: f64,
+}
+
+/// Films left half-way in one job. Whoever has more on the go starts the
+/// oldest from the beginning.
+const MAX_WATCHED: usize = 20;
+
 impl JobOptions {
+    /// Where `file` was left, if it was left half-way.
+    pub fn left_at(&self, file: &str) -> Option<f64> {
+        self.watched.iter().find(|w| w.file == file).map(|w| w.at)
+    }
+
+    /// Notes that `file` was left at `at`. Near its start or its end there's
+    /// nothing to go on with.
+    pub fn leave(&mut self, file: &str, at: f64, length: f64) {
+        self.watched.retain(|w| w.file != file);
+        if at.is_finite() && length.is_finite() && at >= 20.0 && at <= length * 0.95 {
+            self.watched.push(Watched { file: file.into(), at, length });
+            let extra = self.watched.len().saturating_sub(MAX_WATCHED);
+            self.watched.drain(..extra);
+        }
+    }
+
     pub fn torbox(&self) -> bool {
         self.via == VIA_TORBOX
     }
@@ -186,6 +237,30 @@ impl Job {
             updated_at: now,
         }
     }
+
+    /// What to call it: its file, or the folder or title it goes by.
+    pub fn name(&self) -> String {
+        let of_source = || {
+            let path = self.source.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/');
+            Some(paths::base_name(path)).filter(|n| !n.is_empty()).unwrap_or_else(|| self.source.clone())
+        };
+        match self.kind {
+            JobType::Url if !self.output.is_empty() => paths::base_name(&self.output),
+            JobType::Torrent | JobType::Social => match self.resolved_paths.first() {
+                Some(p) => paths::base_name(p),
+                None if !self.options.title.is_empty() => self.options.title.clone(),
+                // A magnet link has its name in it, and is nothing to read.
+                None => magnet_name(&self.source).unwrap_or_else(of_source),
+            },
+            _ => of_source(),
+        }
+    }
+}
+
+fn magnet_name(source: &str) -> Option<String> {
+    let query = source.strip_prefix("magnet:?")?;
+    let name = url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "dn").map(|(_, v)| v.into_owned());
+    Some(name.filter(|n| !n.is_empty()).unwrap_or_else(|| "Torrent".into()))
 }
 
 pub const DEFAULT_WEBUI_PORT: i64 = 8787;
@@ -240,7 +315,8 @@ impl Default for Settings {
             global_rate_limit: String::new(),
             auto_retry: false,
             auto_retry_max_attempts: 3,
-            notify_on_complete: false,
+            // A phone is mostly in a pocket.
+            notify_on_complete: cfg!(target_os = "android"),
             webui: false,
             webui_port: DEFAULT_WEBUI_PORT,
             webui_network: false,
@@ -302,7 +378,8 @@ impl Settings {
             ("global_rate_limit", &mut self.global_rate_limit),
             ("auto_retry", &mut self.auto_retry),
             ("auto_retry_max_attempts", &mut self.auto_retry_max_attempts),
-            ("notify_on_complete", &mut self.notify_on_complete),
+            // Before the app could tell anyone, what was saved meant nothing.
+            (if cfg!(target_os = "android") { "notify" } else { "notify_on_complete" }, &mut self.notify_on_complete),
             ("webui", &mut self.webui),
             ("webui_port", &mut self.webui_port),
             ("webui_network", &mut self.webui_network),
@@ -422,6 +499,13 @@ impl Store {
 
     pub fn update_status(&self, id: &str, status: JobStatus, error: &str) -> Result<()> {
         self.db().execute("UPDATE jobs SET status=?, error_msg=?, updated_at=? WHERE id=?", params![status.as_str(), error, now(), id])?;
+        Ok(())
+    }
+
+    /// Moves every job with one status to another.
+    pub fn move_all(&self, from: JobStatus, to: JobStatus) -> Result<()> {
+        let args = params![to.as_str(), now(), from.as_str()];
+        self.db().execute("UPDATE jobs SET status=?, error_msg='', updated_at=? WHERE status=?", args)?;
         Ok(())
     }
 
@@ -658,6 +742,46 @@ mod tests {
         assert_eq!(s.jobs().unwrap()[0].error_msg, "boom");
         s.delete_job(&j.id).unwrap();
         assert_eq!(s.job(&j.id).unwrap_err().to_string(), format!("job {} not found", j.id));
+    }
+
+    #[test]
+    fn films_are_left_and_gone_on_with() {
+        let mut o = JobOptions::default();
+        o.leave("Show/E1.mkv", 600.0, 1500.0);
+        o.leave("Show/E2.mkv", 90.5, 1500.0);
+        assert_eq!((o.left_at("Show/E1.mkv"), o.left_at("Show/E2.mkv"), o.left_at("E1.mkv")), (Some(600.0), Some(90.5), None));
+        o.leave("Show/E1.mkv", 700.0, 1500.0);
+        assert_eq!((o.watched.last().unwrap().at, o.watched.len()), (700.0, 2), "one place for each");
+        let there_and_back: JobOptions = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
+        assert_eq!(there_and_back, o);
+        // The end, the start, and nonsense.
+        for (at, length) in [(1450.0, 1500.0), (5.0, 1500.0), (f64::NAN, 1500.0), (60.0, 0.0), (60.0, f64::INFINITY)] {
+            o.leave("Show/E1.mkv", 600.0, 1500.0);
+            o.leave("Show/E1.mkv", at, length);
+            assert_eq!(o.left_at("Show/E1.mkv"), None, "{at} of {length}");
+        }
+        (0..50).for_each(|i| o.leave(&format!("{i}.mkv"), 60.0, 100.0));
+        assert_eq!((o.watched.len(), o.left_at("49.mkv"), o.left_at("Show/E2.mkv")), (MAX_WATCHED, Some(60.0), None));
+        assert_eq!(serde_json::to_string(&JobOptions::default()).unwrap(), "{}");
+    }
+
+    #[test]
+    fn what_a_job_is_called() {
+        let name = |kind, source: &str, output: &str, saved: &[&str], title: &str| {
+            let mut j = Job::new("a".into(), kind, source.into(), output.into());
+            j.resolved_paths = saved.iter().map(|s| s.to_string()).collect();
+            j.options.title = title.into();
+            j.name()
+        };
+        assert_eq!(name(JobType::Url, "https://x/dl?id=1", "/home/me/a.iso", &[], ""), "a.iso");
+        assert_eq!(name(JobType::Social, "https://x/watch?v=1", "/home/me", &["/home/me/Talk.mkv"], "Talk"), "Talk.mkv");
+        assert_eq!(name(JobType::Social, "https://x/watch?v=1", "/home/me", &[], "Talk"), "Talk");
+        assert_eq!(name(JobType::Social, "https://x/watch?v=1", "/home/me", &[], ""), "watch");
+        assert_eq!(name(JobType::Torrent, "magnet:?xt=urn:btih:00&dn=My+Show", "/o", &[], ""), "My Show");
+        assert_eq!(name(JobType::Torrent, "magnet:?xt=urn:btih:00", "/o", &[], ""), "Torrent");
+        assert_eq!(name(JobType::Torrent, "/tmp/show.torrent", "/o", &["Show"], ""), "Show");
+        assert_eq!(name(JobType::WebDav, "nas:/films/a.mkv", "/o", &["/o/a.mkv"], ""), "a.mkv");
+        assert_eq!(name(JobType::WebDav, "nas:/films/", "/o", &[], ""), "films");
     }
 
     #[test]

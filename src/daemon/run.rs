@@ -26,7 +26,9 @@ use crate::{
     paths, process, reqhdr, social,
     store::{Job, JobOptions, JobStatus, JobType},
     torrent::Selection,
-    webdav, ytdlp,
+    webdav,
+    webui::{self, Preview},
+    ytdlp,
 };
 
 /// Matches "godl url"'s default number of pieces, so a folder of small
@@ -72,6 +74,9 @@ impl Daemon {
         // Read now rather than when the job was added, so a resume picks
         // up an updated cookies file.
         let headers = reqhdr::HeaderSet::build(&j.options.headers, &j.options.cookies_file)?;
+        if let Some(dir) = Path::new(&j.output).parent() {
+            disk::wait(|| std::fs::create_dir_all(dir)).with_context(|| format!("creating {}", dir.display()))?;
+        }
         let limits = self.limits(j);
         let progress = {
             let (d, id, rt) = (self.clone(), j.id.clone(), rt.clone());
@@ -108,9 +113,13 @@ impl Daemon {
                 (l.done, l.total) = (p.done, p.total);
             }
             self.torrents.drop_job(&j.id).await;
-        } else if !j.options.seeds() {
-            // It would otherwise keep its connections open.
-            self.torrents.drop_job(&j.id).await;
+        } else {
+            let files = self.torrents.files(&j.id).unwrap_or_default();
+            rt.live.lock().unwrap().files = files.iter().filter(|f| f.selected).count();
+            if !j.options.seeds() {
+                // It would otherwise keep its connections open.
+                self.torrents.drop_job(&j.id).await;
+            }
         }
         r
     }
@@ -274,6 +283,9 @@ impl Daemon {
             args.push("--windows-filenames".into());
         }
         args.extend(social::args(&j.format));
+        if j.options.single {
+            args.push("--no-playlist".into());
+        }
         args.extend(ytdlp_auth_args(&j.options));
         // YouTube's streams need a JavaScript runtime.
         args.extend(jsruntime::args(&emit).await);
@@ -324,6 +336,26 @@ pub fn ytdlp_auth_args(o: &JobOptions) -> Vec<String> {
         }
     }
     args
+}
+
+/// Some sites take yt-dlp a while, on a phone above all.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What a link to a video leads to, asked as a download with these options
+/// would.
+pub async fn look_at_video(link: &str, options: &JobOptions, picture: bool) -> Result<Preview> {
+    // The first time, this downloads it.
+    let exe = ytdlp::ensure(&|_| {}).await.context("getting yt-dlp")?;
+    let mut args = ytdlp_auth_args(options);
+    args.extend(jsruntime::args(&|_| {}).await);
+    if options.single {
+        args.push("--no-playlist".into());
+    }
+    let found = tokio::time::timeout(LOOK_TIMEOUT, webui::preview(&exe, link, args, picture)).await;
+    found.context("the site didn't answer")?.map_err(|e| {
+        let e = e.to_string();
+        anyhow!("{}", ytdlp_error(&e).unwrap_or(&e))
+    })
 }
 
 /// Mark the lines yt-dlp prints for godl rather than the user.

@@ -16,37 +16,53 @@ use crate::store::nullable;
 /// anything it doesn't know.
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct Page {
+pub(super) struct Page {
     #[serde(deserialize_with = "nullable")]
-    title: String,
+    pub title: String,
     #[serde(deserialize_with = "nullable")]
-    duration: f64,
+    pub duration: f64,
     /// The link is to the file itself.
     direct: bool,
     #[serde(deserialize_with = "nullable")]
-    formats: Vec<Format>,
+    pub is_live: bool,
+    #[serde(deserialize_with = "nullable")]
+    pub formats: Vec<Format>,
     #[serde(deserialize_with = "nullable")]
     subtitles: BTreeMap<String, Vec<Sub>>,
+    #[serde(deserialize_with = "nullable")]
+    pub thumbnail: String,
+    #[serde(deserialize_with = "nullable")]
+    pub thumbnails: Vec<Thumbnail>,
+    /// The videos of a list, and how many there are if that's more.
+    #[serde(deserialize_with = "nullable")]
+    pub entries: Vec<Page>,
+    #[serde(deserialize_with = "nullable")]
+    pub playlist_count: usize,
 }
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(default)]
-struct Format {
+pub(super) struct Format {
     #[serde(deserialize_with = "nullable")]
     url: String,
     #[serde(deserialize_with = "nullable")]
     ext: String,
     /// "none" if it has no picture, empty if that isn't known.
     #[serde(deserialize_with = "nullable")]
-    vcodec: String,
+    pub vcodec: String,
     #[serde(deserialize_with = "nullable")]
-    acodec: String,
+    pub acodec: String,
     #[serde(deserialize_with = "nullable")]
     height: f64,
     #[serde(deserialize_with = "nullable")]
     width: f64,
+    /// In thousands of bits a second.
     #[serde(deserialize_with = "nullable")]
-    tbr: f64,
+    pub tbr: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub filesize: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub filesize_approx: f64,
     #[serde(deserialize_with = "nullable")]
     abr: f64,
     #[serde(deserialize_with = "nullable")]
@@ -62,6 +78,15 @@ struct Format {
     http_headers: HashMap<String, String>,
     #[serde(deserialize_with = "nullable")]
     downloader_options: DownloaderOptions,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct Thumbnail {
+    #[serde(deserialize_with = "nullable")]
+    pub url: String,
+    #[serde(deserialize_with = "nullable")]
+    pub width: f64,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -108,7 +133,7 @@ impl Format {
 
     /// What "720p" counts: the shorter side, as an upright video goes by its
     /// width. 0 if that isn't known.
-    fn lines(&self) -> f64 {
+    pub fn lines(&self) -> f64 {
         if self.width > 0.0 { self.width.min(self.height) } else { self.height }
     }
 

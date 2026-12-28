@@ -1,2 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<inset xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/arrow" android:inset="30%" />
+<!-- The water of the app's icon and the arrow that lands in it, as in
+     src/icons/godl.svg. That's the middle of this; launchers show more or less
+     of the rest, and may move all of it over the sky. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="768" android:viewportHeight="768">
+    <group android:translateX="128" android:translateY="128">
+        <path android:pathData="M256,270V96" android:strokeColor="#0B3F9E" android:strokeWidth="66" android:strokeLineCap="round" />
+        <path android:fillColor="#BF8CCFFF"
+            android:pathData="M-150,196c87,20 118,20 205,0s118,-20 205,0 118,20 205,0 118,-20 205,0V260H-150z" />
+        <path android:pathData="M-145,206c87,-20 118,-20 205,0s118,20 205,0 118,-20 205,0 118,20 205,0V640H-145z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="0" android:startY="300" android:endX="0" android:endY="512"
+                    android:startColor="#3BA8FF" android:endColor="#0E57D6" />
+            </aapt:attr>
+        </path>
+        <path android:fillColor="#fff" android:pathData="M223,215L289,200.6V340H223z" />
+        <path android:pathData="M146,268L256,378L366,268"
+            android:strokeColor="#fff" android:strokeWidth="66" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M-145,206c87,-20 118,-20 205,0s118,20 205,0 118,-20 205,0 118,20 205,0"
+            android:strokeColor="#E6FFFFFF" android:strokeWidth="9" />
+    </group>
+</vector>

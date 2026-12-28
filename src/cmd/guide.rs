@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use axum::{Router, response::Html, routing::get};
+use axum::{Router, routing::get};
 use clap::Args;
 use tokio::net::TcpListener;
 
@@ -20,7 +20,7 @@ pub struct Guide {
 impl Guide {
     pub async fn run(self) -> Result<()> {
         if let Some(f) = self.output {
-            std::fs::write(&f, guide::HTML).with_context(|| format!("writing {}", f.display()))?;
+            std::fs::write(&f, guide::HTML.as_str()).with_context(|| format!("writing {}", f.display()))?;
             println!("Saved the guide to {}", f.display());
             return Ok(());
         }
@@ -40,5 +40,5 @@ impl Guide {
 }
 
 pub fn router() -> Router {
-    Router::new().route("/", get(async || Html(guide::HTML)))
+    Router::new().route("/", get(guide::page))
 }

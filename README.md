@@ -5,12 +5,15 @@
 [![Rust version](https://img.shields.io/badge/rust-1.89%2B-orange)](Cargo.toml)
 [![License: MIT](https://img.shields.io/github/license/haritejakoduri/godl)](LICENSE)
 
-A terminal download manager for direct HTTP(S) links, BitTorrent,
+A download manager for direct HTTP(S) links, BitTorrent,
 yt-dlp-supported social/media sites, and WebDAV servers — and it can
 also serve a local folder the same way (`godl serve`), for other
 devices to browse and download from. Downloads run in a background
-daemon, so they keep going after you close the terminal, and a
-full-screen TUI dashboard shows live progress across all of them.
+daemon, so they keep going after you close the terminal. Follow them in
+a full-screen dashboard there, or in a window of its own (`godl web`),
+which is the same on a computer, on a phone and in the Android app.
+
+![godl's Downloads on a computer by day, and on a phone by night](docs/godl.webp)
 
 ## Demo
 
@@ -37,7 +40,10 @@ on ARM machine. They also run on Android under
 on arm64: godl's own web interface around a godl running on the phone
 itself. Share a link to it from any other app, YouTube or TikTok
 included, or open a magnet link; downloads go to `Download/godl`, carry
-on when you leave the app, and open in the phone's own apps.
+on when you leave the app, and open in the phone's own apps. Meanwhile a
+message shows how far they are, with buttons to pause everything or add
+another, and one for each that has arrived lets you watch or share it
+right away.
 
 You can also use the web interface of a godl running on a computer or
 NAS (see [`godl web`](#godl-web--the-web-interface)), which is the way
@@ -132,10 +138,11 @@ resume automatically on your next install.
 
 ## Usage
 
-New to godl? `godl guide` opens an illustrated, task-by-task user guide
-in your browser. It is built into the binary, so it works offline
-(`godl guide -o guide.html` saves it as a file instead). The rest of
-this section is the full reference.
+New to godl? `godl guide` opens an illustrated user guide in your
+browser. It goes by what you want to do, on the page first and then in a
+terminal. It is built into the binary, so it works offline (`godl guide
+-o guide.html` saves it as a file instead). The rest of this section is
+the full reference.
 
 ```sh
 godl url https://example.com/big-file.iso -o out.iso -c 8
@@ -154,11 +161,11 @@ godl connection add mynas --url https://dav.example.com/remote.php/dav/files/ali
 godl webdav mynas /Photos -o ~/Photos     # a file or a whole folder, recursively
 godl serve ~/Public -p 8080 --username alice   # share a folder, over WebDAV + browser
 
-godl status                 # live TUI dashboard
+godl status                 # all of it in a full screen, live
 godl web                    # the same, plus a video player, in its own window
 godl list                   # one-shot table, for scripts
-godl pause <job-id>
-godl resume <job-id>
+godl pause <job-id>         # or --all
+godl resume <job-id>        # or --all
 godl retry <job-id>         # re-run from scratch
 godl cancel <job-id>
 godl remove <job-id>        # drop from the list, keep the downloaded file
@@ -169,7 +176,7 @@ Job state and logs live under `~/.local/share/godl` (override with
 `GODL_DATA_DIR`).
 
 Every download — `url`, `social`, `torrent`, `webdav`, from the CLI or
-the TUI's `n` wizard — defaults to your **actual system Downloads
+the terminal — defaults to your **actual system Downloads
 folder** when you don't pass `-o`, the same place a browser or any
 other download manager would put things: the real Windows
 known-folder path (which a user can relocate to another drive via
@@ -286,12 +293,8 @@ downloading anything:
 godl social <link> --list-formats
 ```
 
-The TUI's `n` "new download" wizard offers the same presets when you
-pick the Social/media type. After the link, the wizard also asks for
-an optional output path/directory and an optional rate limit (`2M`,
-`500K`, ...) — leaving either blank keeps the same default the CLI
-flags would (Downloads folder, unlimited), so a plain `n` → link →
-enter → enter behaves exactly like the CLI with no `-o`/`-R`.
+The terminal (`a` in `godl status`) and the web interface offer the same
+qualities, with the size of each, once they've had a look at the link.
 
 **Just watch it.** `godl play <link>` streams the link straight in
 [mpv](https://mpv.io) (or [VLC](https://www.videolan.org/vlc/) if mpv
@@ -305,8 +308,8 @@ godl play <link> -p audio     # audio only
 ```
 
 One of the two players has to be installed already; yt-dlp doesn't —
-godl hands the player its own copy. In `godl status`, the `n` wizard's
-"Play" type does the same thing.
+godl hands the player its own copy. In `godl status`, give a video's link
+to `a` and choose "Watch without saving it".
 
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) and, for muxing separate
 video/audio streams or taking the sound out of a video,
@@ -349,10 +352,8 @@ godl torrent <magnet> --files 2,5-7
 godl torrent <magnet> --files "*.mkv,Extras/*"
 ```
 
-Both the dashboard's `n` wizard and the web interface do this for you:
-once a torrent is entered (or a `.torrent` opened), its whole file list
-appears with every file ticked, to untick, clear (`n` / None) or tick
-all again (`a` / All).
+The terminal and the web interface do this for you: give them a torrent,
+and its files appear, all of them ticked, to choose from.
 
 Progress, ETA and completion then count only the selected files. (Data
 at the very edge of a selected file can share a piece with its
@@ -381,17 +382,17 @@ godl torrent <magnet> --torbox
 godl torrent <magnet> --p2p       # past TorBox, when it's the default
 ```
 
-The dashboard's `n` wizard and the web interface ask
-"Download with: TorBox / This computer" as soon as a key is saved
-(the web page also says whether TorBox already has the torrent), and
-"Use TorBox for new torrents" makes TorBox the pre-picked choice.
+Once a key is saved, the terminal and the web interface let you choose
+between TorBox and this computer for each torrent (the web page also says
+whether TorBox already has it), and "Fetch torrents through TorBox" makes
+TorBox the usual choice.
 While TorBox works the job shows its progress (`TorBox: downloading
 40% · 12 MB/s · 30 seeds`); then the chosen files download into the
 same place godl's own client would put them. `--files` works the same
-way, and so does changing the choice later from Details. Pause/resume
+way, and so does changing the choice later. Pause/resume
 picks up the same TorBox torrent and keeps finished files. Once the
 files are here godl deletes the torrent from your TorBox account to
-free the slot, unless "Keep torrents in TorBox" is on. TorBox torrents
+free the slot, unless "Keep them in my TorBox account" is on. TorBox torrents
 aren't seeded or streamed from godl.
 
 **Stream while downloading.** `godl stream <job-id>` (or `o` in `godl
@@ -424,12 +425,10 @@ it's a folder, the whole folder is downloaded recursively into
 structure underneath (so `godl webdav mynas /Photos` lands at
 `<Downloads>/Photos/...`, not with `Photos` itself dropped and its
 contents dumped straight into `-o`). Without `-o`, it uses the same
-Downloads default as every other command above. The TUI's WebDAV
-browser (`w` in `godl status`) shows exactly where files will land
-right in the overlay, and confirms the destination again once a
-download starts; `D` downloads the folder currently being browsed, in
-full, regardless of the cursor position or what's individually
-checked with space.
+Downloads default as every other command above. In the terminal
+(`2` in `godl status`) you can look through a server's folders instead.
+It says where files will land before you start and again once you have;
+`D` downloads the whole folder you're in, whatever is chosen in it.
 
 Every PROPFIND (browsing/walking a folder) and GET (downloading a
 file) request against a connection retries on a `429 Too Many
@@ -474,12 +473,15 @@ It exposes the directory two ways at once:
   Windows Explorer, macOS Finder, or a Linux file manager, point
   `rclone` at it, or add it as a `godl connection` (the command prints
   the exact `godl connection add ...` line to run) and browse/bulk-
-  download from it with the same TUI browser — multi-select, `D`,
-  `/` search — used for any other WebDAV connection.
-- **A plain browser page** at `/` for anyone who'd rather just click
-  links: check off any mix of files and folders and hit "Download
-  selected (.zip)" to get them all in one archive, structure preserved,
-  no mounting required.
+  download from it in godl's own terminal or page like from any other
+  server.
+- **A page** at `/` for any browser: look through the folder, play what's
+  in it, and download all of it, or any mix of files and folders you
+  tick, as one zip that keeps its structure, no mounting required.
+
+It also shows a QR code. Whoever scans it is in without typing anything:
+the code carries a key for this one share, not the password, and is worth
+nothing once sharing stops.
 
 By default it binds every network interface (`--host 0.0.0.0`), and
 prints each interface's real, actually-connectable IP in the startup
@@ -495,11 +497,14 @@ Serving /home/alice/Public
   ...
 ```
 
-Read-only by default (pass `--allow-write` to also accept uploads/
-deletes over WebDAV). Binding to anything other than `127.0.0.1`/
-`localhost` refuses to start unless you pass `--username`/`--password`
-or explicitly override with `--insecure-no-auth` — otherwise anyone who
-can reach the address could download everything under `<dir>`.
+Read-only by default (pass `--allow-write` to let others add files and
+delete them, on the page or over WebDAV). Binding to anything other than
+`127.0.0.1`/`localhost` refuses to start unless you give it a password —
+with `--username` for that name only, else for any — or explicitly
+override with `--insecure-no-auth`: otherwise anyone who can reach the
+address could download everything under `<dir>`. Bound to `127.0.0.1`
+without a password, it only answers to an IP address or `localhost`, so
+that no website can point its own name at it and read along.
 `--tls-cert`/`--tls-key` serve a real certificate; `--self-signed`
 generates a throwaway one for https:// without needing files (clients
 will warn until you trust it — fine for your own devices on your own
@@ -508,169 +513,129 @@ tries the next few ports automatically and prints a warning saying
 which one it actually picked — the printed URLs always reflect the
 port it's really listening on.
 
-### `godl status` — live TUI dashboard
+### `godl status` — the terminal
 
-Lists every job with progress bars, speed, ETA, its download destination
-(`Path`), and its source link/magnet/file (`Source`) — newest job
-first, so whatever you just started is right at the top instead of
-pushed to the bottom behind everything already running. `Status` is
-color-coded (gray for queued/canceled, amber for paused, yellow for
-active, cyan for seeding, green for completed, red for failed) and
-led by an icon, so a long list reads at a
-glance instead of requiring you to read every word; the row your
-cursor is on shows it in plain text instead, since that row is already
-unambiguous from its own highlight. The `Path` and `Source` columns
-are responsive — they take up whatever room is left over after the
-other columns, so widening your terminal shows more of a long URL or
-destination path instead of it staying hard-truncated.
+![godl in a terminal: 60.6 MiB/s, two downloads on the way, one paused, three ready to open](docs/terminal.webp)
 
-It's animated, so you can tell at a glance what's alive. Progress bars
-glide to each new value on a spring instead of jumping twice a second,
-drawn to an eighth of a character so even a slow download visibly
-creeps forward, with a highlight sweeping along any bar that's actively
-moving. A download whose size isn't known yet shows a bouncing bar
-instead of sitting at 0%. Running jobs spin, the Speed column draws the
-last few seconds as a sparkline, and a job that finishes sparkles for a
-moment. The header line sums it all up: jobs by state, the combined
-download speed with its own sparkline, and one color bar for everything
-still in flight. Frames only run while something is actually moving —
-an idle dashboard uses no CPU. Set `GODL_NO_ANIMATION=1` to turn all of
-it off (values then update in place, nothing spins); it's also off
-when `TERM=dumb`.
+`godl` on its own opens the same. It has the web interface's four parts:
+Downloads, Servers, Share and Settings. `1` to `4` or `tab` go through
+them, `?` shows the keys for where you are, and `q` leaves, while your
+downloads go on.
 
-Keybinds: `space` toggles a job for multi-select (its checkbox shows
-`[x]`, and the title bar shows the running count), `p` pause, `r`
-resume, `x` cancel, `R` retry, `d` remove, `D` remove + delete
-downloaded file (both ask for confirmation), `o` play/stream a job (see
-below), `t` change the sort order (newest, name, status, progress, size, speed,
-time left; `T` reverses it), `i` (or `enter`) show a job's details — its full source and
-destination and, for a torrent or WebDAV folder, every file with its own
-progress (skipped torrent files marked), `n` start a new url/social/torrent download (or just play a
-link, without downloading it), `w` browse a
-saved WebDAV connection, `s` settings, `S` serve a local folder,
-`↑`/`↓` navigate, `q` quit (jobs keep running
-in the background). With one or more jobs checked, `p`/`r`/`x`/`R`/`d`/`D`
-act on all of them at once instead of just whatever the cursor happens
-to be on — the same "selected, or current" rule the WebDAV browser's
-own `d` (below) already uses; `o` always acts on just the row under
-the cursor.
+The surface of the water is the speed: it rises and rolls as downloads
+come in. Each download is a glass that fills up, amber while it's
+paused. What's on its way comes first; what's ready to open is below
+that, the latest first, with a dot on what you haven't opened yet. When
+many downloads are on their way, each takes one line instead of three.
 
-`o` opens a job in [mpv](https://mpv.io) or, if that's not found,
-[VLC](https://www.videolan.org/vlc/) — one of the two must already be
-installed (checked on `PATH`, plus VLC's standard Windows install
-locations, since its installer doesn't reliably add itself to `PATH`
-there); godl doesn't manage/bundle either player the way it does
-yt-dlp/ffmpeg, since playback is an optional convenience nothing else
-depends on. A **completed** job always plays the file already on disk;
-an in-progress `url`/`social`/`webdav` job instead streams straight
-from its source (no local download needed — useful as a live preview
-while something's still downloading). Either player handles all three:
-a `webdav` file's credentials go to mpv as an HTTP header and to VLC
-through its own `--http-user`/`--http-pwd`, and a `social` link plays
-the way `godl play` plays it, at the job's own quality — mpv follows
+It redraws only while something moves, so it uses no CPU when idle or
+paused. `GODL_NO_ANIMATION=1` keeps everything still, and so does
+`TERM=dumb`. It makes do with 256 colors or 16, does without any if
+`NO_COLOR` is set, and fits a window of 60 by 16 characters.
+
+| Key | |
+| --- | --- |
+| `space` | Pause, resume, start now or try again |
+| `p` | Pause all, or resume all |
+| `enter` | Open it, and see its files |
+| `o` | Watch it or listen to it |
+| `a` | Add a download; or just paste its link |
+| `d` `D` | Remove it, or its files too (both ask first) |
+| `x` `R` | Cancel it, start it over |
+| `v` `V` | Choose several, or all; the keys above are then for all of them |
+| `/` | Search by name, link or folder |
+| `t` `T` | Sort by something else, the other way round |
+
+**Adding.** Give it a link, and it looks what's behind it: a file's name
+and size, a video's title, length and size in the quality you choose, or
+a torrent's files, to choose from. Where to save it and a speed limit
+are optional. "Watch without saving it" plays a video without
+downloading it.
+
+**An opened download** shows how far it is, where it's from and where it
+goes, and each of its files with its own progress. For a torrent `c`
+chooses which files to download, also once it's finished; while it runs
+`x` ticks them, and `s` applies that.
+
+**Watching.** `o` opens a download in [mpv](https://mpv.io) or, if that's
+not found, [VLC](https://www.videolan.org/vlc/) — one of the two must
+already be installed (checked on `PATH`, plus VLC's standard Windows
+install locations, since its installer doesn't reliably add itself to
+`PATH` there); godl doesn't bring either player the way it does
+yt-dlp/ffmpeg, since nothing else depends on them. What's **ready** plays
+from the disk; a `url`/`social`/`webdav` download that's still on its way
+streams straight from its source instead. Either player handles all
+three: a `webdav` file's credentials go to mpv as an HTTP header and to
+VLC through its own `--http-user`/`--http-pwd`, and a `social` link plays
+the way `godl play` plays it, at the download's own quality — mpv follows
 the link itself using godl's yt-dlp, while for VLC godl resolves the
-direct stream(s) with yt-dlp first. A running
-`torrent` job streams through godl's own loopback server, fetching the
-pieces the player needs next first — see `godl torrent` above.
+direct stream(s) with yt-dlp first. A `torrent` that's still arriving
+streams through godl's own loopback server, fetching the pieces the
+player needs next first — see `godl torrent` above.
 
-`w` opens a file browser for one of your saved `godl connection`s. The
-first screen picks a connection — `a` opens a form to add a new one
-right there (name, URL, username, password, insecure/skip-TLS-verify;
-same validation as `godl connection add`, saved the same way) and
-`d` removes the one under the cursor (confirmed), so setting up and
-managing WebDAV connections no longer needs a trip to the CLI. Once
-inside a connection: `↑`/`↓` moves, `enter` opens a folder, `space`
-toggles a file or folder
-for bulk selection, `t` sorts it by name, size or date modified (`T` reverses;
-folders always come first), `/` searches the current folder by name (filters
-live as you type; `enter` keeps the filter and returns to browsing,
-`esc` clears it), `←`/backspace goes up a level (also clearing any
-active search), `D` downloads the folder you're currently browsing in
-full, `o` plays/streams the file under the cursor straight from the
-server (no download job, no waiting for one to finish — folders are
-skipped, there being nothing to stream), and `d` starts downloading —
-whatever's selected, or just the entry under the cursor if nothing is.
-Each selected file or folder
-becomes its own background job (a folder job pulls it down
-recursively, preserving that folder's own name and structure under
-the destination), so a single `d` press can kick off any mix of
-individual files and whole folders at once.
+**Servers** (`2`, or `w`). `a` adds a WebDAV server with its address,
+name, username and password, as `godl connection add` does, and `d`
+removes one. In a server's folder `enter` opens a folder, `←` goes back
+up, `space` chooses files and folders, and `d` downloads what's chosen,
+or the one you're at; `D` downloads the whole folder. `o` plays a file
+straight from the server. `/` searches the folder and `t` sorts it by
+name, size or date. Each file or folder becomes a download of its own; a
+folder keeps its name and what's in it.
 
-`s` opens the **Settings tab** — the daemon's configurable defaults,
-edited in place and saved immediately on each change (nothing to lose by
-navigating away or quitting mid-edit):
+**Share** (`3`, or `S`) is `godl serve` with a form: the folder, who can
+open it (with a password, anyone nearby, or only this computer), whether
+others can add and delete, the port, and https. Once it's open it shows
+the address, the password and a code for a phone's camera, which opens
+the folder without typing either. It stays open while you're in the
+other parts, marked by a dot beside "Share"; `x` stops it, and so does
+leaving godl, which asks first.
 
-- **Max concurrent downloads** — caps how many jobs run at once, across
-  every job type combined. 0 (the default) means unlimited, matching
-  godl's behavior before this setting existed. Jobs beyond the cap show
-  as `queued` and start automatically, oldest first, as running ones
-  finish — nothing is dropped or needs to be manually resumed.
-- **Default rate limit** — applied to a new job that doesn't pass its
-  own `-R`/`--limit-rate`, in the same syntax that flag accepts (e.g.
-  `2M`). Empty means unlimited. An explicit `-R` on a given job always
-  overrides this. **Per-job**: three jobs each falling back to this
-  default can still add up to 3x it running together — see the next
-  setting for a true combined ceiling.
-- **Global bandwidth limit** — caps every currently-running job's
-  transfer **combined**, not each one separately. For `url` and `webdav`
-  jobs (godl's own in-process transfer code) this is a real shared cap:
-  every concurrently active job of either type draws from the exact
-  same token bucket, so total throughput across all of them together
-  never exceeds this value no matter how many are running. `torrent`
-  jobs share a second one of the same size between them, inside the
-  BitTorrent library, and `social` ones (yt-dlp, a subprocess capped via
-  its own `--limit-rate`) can't share any, so each is individually
-  capped at this rate (or its own `-R`/default, if lower) — meaning
-  torrents or social jobs running alongside url/webdav ones can still
-  push combined throughput over this ceiling.
-  Empty means unlimited.
-- **Auto-retry on failure** — a job that fails (not one you paused or
-  canceled) is automatically re-queued after a backoff delay (5s, 15s,
-  45s, ... capped at 5 minutes) instead of sitting failed until you run
-  `godl retry` by hand. **Auto-retry max attempts** caps how many times
-  before it's left failed for good; a manual `godl retry` always resets
-  that count, giving the job a fresh budget.
-- **Notify on completion** — fires a best-effort desktop notification
-  when a job finishes successfully (`notify-send` on Linux, `osascript`
-  on macOS; no built-in mechanism on Windows, so it's a silent no-op
-  there). Best-effort by design: the daemon has no guaranteed UI session
-  to notify into, so a failure here never affects the download itself.
+**Settings** (`4`, or `s`) are the web interface's, and are saved as you
+change them:
 
-`↑`/`↓` moves between settings, `enter` edits a number/text field (a
-second `enter` saves, `esc` cancels the edit) or toggles a checkbox
-field immediately, and `esc` closes the tab.
-
-`S` opens the **Serve tab** — the TUI equivalent of `godl serve`,
-running for as long as the tab stays open instead of as its own
-foreground process. A form asks for the directory to share (defaults
-to your Downloads folder), host, port, an optional username/password,
-whether to allow write access, whether to use a self-signed https://
-certificate, and an "Insecure: allow no-auth" toggle (the TUI
-equivalent of `--insecure-no-auth`); `enter` on "Start serving"
-begins, and the same safety rail `godl serve` has applies here too —
-a host other than `127.0.0.1` without both a username and password is
-refused unless that toggle is on. Once
-running, the tab shows the same reachable-address/WebDAV/auth banner
-`godl serve` prints on startup, and `esc` or `x` stops the server and
-returns to the dashboard — leaving the tab always stops it, since
-there's no dashboard indicator for "a server is still running
-unattended" that would make it safe to forget about.
+- **At the same time**: how many downloads run at once, of all kinds.
+  The others wait, and start by themselves, oldest first.
+- **Speed limit**: for everything from links and servers together.
+  Torrents share a second limit of the same size, and each video is held
+  to it on its own, so with those the total can be higher.
+- **Limit for each new download**: for those that aren't given one with
+  `-R`/`--limit-rate`, in the same form (`2M`).
+- **Try again when one fails**: by itself, after 5 seconds, then 15,
+  then 45, and so on up to 5 minutes. **How many times** says when it's
+  left alone; `godl retry` starts that count over.
+- **Tell me when one is ready**: with a message on the desktop that says
+  its size and folder, or why it failed for good (`notify-send` on Linux,
+  `osascript` on macOS, the notification area on Windows).
+- **Show godl beside the clock**: the [tray icon](#the-system-tray-icon).
+- **The page in a browser**, and **Open it from my other devices** with a
+  username, a password and a port: see `godl web` below.
+- **TorBox**: its API key, and whether torrents go through it.
 
 ### `godl web` — the web interface
 
-Everything the dashboard does, in a window of its own: the live
-download list with bulk pause/resume/retry/cancel/remove, new downloads
-(links, videos, torrents with a file picker), the WebDAV browser,
-sharing a folder, and settings — plus a video player built into the
-page.
+Everything the terminal does, in a window of its own and in the same four
+sections: Downloads, Servers, Share and Settings — plus a video player
+built into the page.
 
-It's one page for every screen. On a phone its sections sit along the
-bottom, within reach of a thumb; on a tablet they move to the side; and
-on a desktop a download opens beside the list, which has columns to sort
-by. It follows the device's light or dark setting. Paste a link anywhere
-on the page, or drop a link or a `.torrent` file on it, to add a
-download; `/` searches, and the player takes the usual keys (space,
-arrows, `f`, `m`).
+It's one page for every screen, and also what the Android app shows. On a
+phone the sections sit along the bottom, within reach of a thumb; on a
+computer they're at the side, and a download opens beside the list. It
+follows the device's light or dark setting. The water is what arrives: its
+surface moves with the speed of everything together, and each download
+fills up as it comes in.
+
+- **Adding.** Paste a link anywhere on the page, or drop a link or a
+  `.torrent` file on it. Before anything is downloaded, godl looks at the
+  link and shows its name and size, for a video its picture, title and
+  length, and for a torrent its files, to choose from.
+- **Pausing.** The button beside the speed pauses everything and resumes
+  it. A download that waits for its turn can be started right away.
+- **What's new.** A dot marks what has arrived and hasn't been opened yet.
+- **Films** go on where you stopped, on whichever device you open them.
+- **Sharing.** A shared folder comes with a code: another phone only has to
+  point its camera at it (see [`godl serve`](#godl-serve--share-a-local-folder-over-httpswebdav)).
+- **Keys.** `/` searches, and the player takes the usual ones (space,
+  arrows, `f`, `m`).
 
 ```sh
 godl web                                  # turn it on if needed, and open its window
@@ -699,9 +664,9 @@ again.
 
 It's **off by default**. When on, godl's background daemon serves it
 (port 8787, `--port` to change), so it stays available after the
-command returns and after a restart — the "Web interface" rows in the
-Settings tab (`s` in the dashboard, or the page's own Settings) switch
-it too. While it's off nothing is listening and nothing runs for it.
+command returns and after a restart — "The page in a browser" in the
+terminal's settings, or "Turn this page off" in its own, switches it too.
+While it's off nothing is listening and nothing runs for it.
 
 **Who can use it.** By default only this machine: the page is served on
 `127.0.0.1`, and `godl web` opens it with a private token (stored in
@@ -771,37 +736,33 @@ copying data, capped at a few at a time.
 The daemon puts an icon in the notification area whenever it runs — on
 Windows, Linux and macOS — so a background download manager is
 something you can see and control, not an invisible process. There is
-nothing to enable.
+nothing to enable. A dot on the icon means something is on the way.
 
 ```
-  godl — 2 active, 5 queued, 4.1 MiB/s
-  ─────────────────────────────────────
+  2 on the way · 4.1 MiB/s
+  ─────────────────────────
   Open godl                  ← the web interface
-  Open terminal dashboard
-  ─────────────────────────────────────
   Pause all
   Resume all
-  ─────────────────────────────────────
-  Restart background service
+  ─────────────────────────
   Check for updates
   Quit godl
-  Hide this icon
 ```
 
-Counts and speed update live. **Restart background service** stops and
-starts the daemon with downloads carrying on from where they were, and
-**Check for updates** installs a newer godl and restarts into it,
-reporting the outcome as a desktop notification — between those and the
-web interface, the tray reaches everything godl does without a
-terminal. *Hide this icon* closes only the icon.
+The first line is live, and what wouldn't do anything right now is grey.
+**Check for updates** installs a newer godl and restarts into it, with
+downloads carrying on from where they were; a desktop notification says
+how it went. Between that and the web interface, the tray reaches
+everything godl does without a terminal.
 
-Turn it off in Settings ("Show tray icon"), or set `GODL_NO_TRAY=1`
-where there is no database to configure. It is skipped automatically
-where there is nowhere to show one — no desktop session, or a desktop
-with no tray host — so nothing changes for headless use.
+Turn it off in Settings ("Show godl beside the clock"), which works at
+once, or set `GODL_NO_TRAY=1` where there is no database to configure.
+It is skipped automatically where there is nowhere to show one — no
+desktop session, or a desktop with no tray host — so nothing changes for
+headless use.
 
-`godl tray` runs one by hand; that icon outlives the daemon and offers
-to start it again. `godl tray --install-autostart` registers it at
+`godl tray` runs one by hand; that icon outlives the daemon, and *Open
+godl* in its menu starts it again. `godl tray --install-autostart` registers it at
 login. Only one icon ever shows: whichever tray gets there first holds
 it and the others stand down.
 
@@ -895,6 +856,7 @@ src/
   tray/            the tray icon: over D-Bus on Linux (ksni), native on
                    Windows and macOS (tray-icon)
   webui/ guide     the web interface and the user guide, pages included
+  water.css        what the guide and a shared folder's page look like
   daemon/          the background daemon: job lifecycle, scheduling,
                    settings, and the socket protocol
   store            sqlite persistence for jobs and settings
@@ -904,9 +866,10 @@ src/
   ytdlp ffmpeg     the yt-dlp and ffmpeg binaries godl manages, or
                    finds installed where it has none to manage
   android          what the Android app (android/) calls
+  messages         what that app's notifications say
   webdav/          WebDAV client: PROPFIND, recursive walk, download
   fileserver       `godl serve` — the other direction: serve a local
-                   directory over HTTP(S) and WebDAV
+                   directory over HTTP(S) and WebDAV, with a page for it
   connections      saved WebDAV connection profiles
   httpx            HTTP clients, with the timeouts and pooling that
                    transfers and metadata fetches each need
@@ -972,8 +935,9 @@ ANDROID_HOME=… ANDROID_NDK_HOME=… ./scripts/build-android.sh
 
 The app is `android/`: a window (`MainActivity`) on the web interface and
 a service (`DaemonService`) that keeps the process alive while there are
-downloads. godl itself is a library in it, entered through
-`src/android.rs`. It's built with the SDK's own tools, without Gradle.
+downloads, and shows the notifications. godl itself is a library in it,
+entered through `src/android.rs`. It's built with the SDK's own tools,
+without Gradle.
 
 For video sites it also needs Python, ffmpeg and a JavaScript engine, as
 Android has none and runs only programs that came with an app.
@@ -984,25 +948,35 @@ everywhere; `android/python/launch.py` runs it. Licences are in
 [`android/licences.txt`](android/licences.txt), and complete in the app's
 package.
 
+#### The key of the Android app
+
 Android only updates an app from one signed with the same key. Make one
 once, and keep it safe — without it nobody who has the app can update:
 
 ```sh
 keytool -genkeypair -keystore godl.keystore -alias godl -keyalg RSA -keysize 4096 -validity 20000
+echo "PASSWORD:$(base64 -w0 godl.keystore)"   # with the password you chose
 ```
 
-The release workflow takes it from two repository secrets,
-`ANDROID_KEYSTORE_BASE64` (`base64 -w0 godl.keystore`) and
-`ANDROID_KEYSTORE_PASSWORD`, and leaves the app out of releases until
-they're there. Without a key, the script signs with a throwaway one and
-names the result `-debug`.
+The line this prints is the key as `./scripts/sign-android.sh` takes it, in
+`ANDROID_KEY`. The script signs what the one above has built, which until
+then has a throwaway key and `-debug` in its name.
+
+For releases, add that line as a secret named `ANDROID_KEY` under
+*Settings → Secrets and variables → Actions*. Until it's there, the release
+workflow fails at the Android app and releases the rest. *Re-run failed
+jobs* then adds the app to that release.
 
 See `scripts/` for the individual build/install/uninstall scripts.
 
+Every icon is drawn by `scripts/icons.py`, which needs `cargo install
+resvg`. Run it after changing a shape, and commit what it makes; the
+Android ones in `android/res` have the same shapes, written by hand.
+
 ## License
 
-[MIT](LICENSE). The web interface is set in Atkinson Hyperlegible Next
-by the Braille Institute, under the SIL Open Font License
-([`font-license.txt`](src/webui/static/font-license.txt)). The Android app
+[MIT](LICENSE). The pages are set in Google Sans Flex, under the SIL Open
+Font License, with pictograms from Material Symbols, under the Apache
+License ([both in full](src/webui/static/licenses.txt)). The Android app
 comes with other programs, under [their own
 licences](android/licences.txt).

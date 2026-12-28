@@ -31,6 +31,18 @@ pub struct Source {
     pub insecure: bool,
     /// Set for a web link, resolved by yt-dlp.
     pub link: Option<Link>,
+    /// Set for a job's file.
+    pub place: Option<Place>,
+}
+
+/// Which file of which job something is, and where it was left.
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub job: String,
+    /// Its name among the job's files, as the page asks for it.
+    pub file: String,
+    /// In seconds, 0 to start at the beginning.
+    pub at: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -55,15 +67,15 @@ pub struct AudioInput {
 
 impl Source {
     pub fn file(name: String, path: PathBuf) -> Self {
-        Self { name, input: Input::File(path), auth: String::new(), insecure: false, link: None }
+        Self { name, input: Input::File(path), auth: String::new(), insecure: false, link: None, place: None }
     }
 
     pub fn url(name: String, url: String) -> Self {
-        Self { name, input: Input::Url(url), auth: String::new(), insecure: false, link: None }
+        Self { name, input: Input::Url(url), auth: String::new(), insecure: false, link: None, place: None }
     }
 
     /// Its path or URL.
-    fn address(&self) -> String {
+    pub fn address(&self) -> String {
         match &self.input {
             Input::File(p) => p.display().to_string(),
             Input::Url(u) => u.clone(),
@@ -86,6 +98,11 @@ fn extension(name: &str) -> String {
 pub fn is_media(name: &str) -> bool {
     let ext = extension(name);
     FILM.iter().chain(SOUND).any(|e| *e == ext)
+}
+
+/// Whether it's one of those with only sound in it.
+pub fn is_sound(name: &str) -> bool {
+    SOUND.contains(&&extension(name)[..])
 }
 
 /// What the page needs to know before it can play something.

@@ -146,7 +146,8 @@ fn extract(archive: &Path, dir: &Path, want: &[String], report: &dyn Fn(i64, i64
         let mut zip = zip::ZipArchive::new(file)?;
         for i in 0..zip.len() {
             let mut f = zip.by_index(i)?;
-            take(paths::base_name(f.name()), &mut f)?;
+            let name = paths::base_name(&f.name()?);
+            take(name, &mut f)?;
         }
     } else {
         let total = file.metadata()?.len() as i64;

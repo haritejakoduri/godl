@@ -54,11 +54,14 @@ pub async fn ensure_running() -> Result<()> {
     bail!("timed out waiting for godl daemon to start (see {})", log_path.display())
 }
 
-/// Shows an icon for this daemon. The new process decides for itself
-/// whether that's possible, and exits quietly if not.
-pub(super) fn spawn_tray() {
+/// Shows an icon for this daemon, or takes it away. The new process decides
+/// for itself whether there can be one, and exits quietly if not.
+pub(super) fn show_tray(on: bool) {
     if std::env::var_os(NO_TRAY_ENV).is_some_and(|v| !v.is_empty()) || cfg!(test) {
         return;
+    }
+    if !on {
+        return crate::tray::hide();
     }
     let Ok(exe) = process::current_exe() else { return };
     let mut cmd = std::process::Command::new(exe);

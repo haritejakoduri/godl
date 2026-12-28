@@ -11,13 +11,14 @@ use super::{anim, model::Msg};
 use crate::{
     connections::{Book, Connection},
     daemon::{
-        client,
+        self, client,
         protocol::{Cmd, FileEntry, JobView, Request, Response},
     },
     fileserver, jobreq, mpv, paths,
-    store::{Job, JobType, Settings},
-    urlname,
+    store::{Job, JobOptions, JobType, Settings},
+    urlname::{self, Look},
     webdav::{self, Client, Entry},
+    webui::Preview,
 };
 
 pub enum Effect {
@@ -47,17 +48,28 @@ pub enum Effect {
         output: String,
         paths: Vec<String>,
     },
-    /// What an overlay asked for, under its number.
+    /// What a screen asked for, under its number.
     Ask(u64, Ask),
 }
 
-/// A question from an overlay. Its [`Answer`] reaches that overlay only
-/// if it's still open.
+/// A question from a screen. Its [`Answer`] reaches that screen only if
+/// it's still open.
 pub enum Ask {
     Settings,
     Save(Box<Settings>),
+    /// Whether a link is still the same after a moment, by its number: it
+    /// isn't looked at while it's being typed.
+    Settle(u64),
+    /// What a link leads to.
+    LookAtFile(String),
+    LookAtVideo {
+        link: String,
+        single: bool,
+    },
     /// The files in a magnet link or .torrent file.
     TorrentFiles(String),
+    /// A job's files, now that it's been opened.
+    Open(String),
     JobFiles(String),
     /// The same, after a moment.
     RefreshJobFiles(String),
@@ -66,22 +78,30 @@ pub enum Ask {
         job: String,
         spec: String,
     },
-    List(Client, String),
+    List {
+        client: Client,
+        server: String,
+        dir: String,
+    },
     Serve(fileserver::Config),
 }
 
 pub enum Answer {
     Settings(Result<Settings>),
     Saved(Result<Settings>),
+    Settled(u64),
+    File { link: String, found: Result<Look> },
+    Video { link: String, single: bool, found: Result<Preview> },
     TorrentFiles { source: String, files: Result<(String, Vec<FileEntry>)> },
     JobFiles(Result<Response>),
     TorrentChoice(Result<Vec<FileEntry>>),
     FilesSelected(Result<()>),
-    Listed { dir: String, entries: Result<Vec<Entry>> },
+    Listed { server: String, dir: String, entries: Result<Vec<Entry>> },
     Serving(Result<fileserver::Share>),
 }
 
 const DETAILS_REFRESH: Duration = Duration::from_secs(1);
+const SETTLED: Duration = Duration::from_millis(450);
 /// What the command line uses too.
 const CONCURRENCY: i64 = 4;
 
@@ -101,7 +121,7 @@ impl Effect {
                         failed.push(e);
                     }
                 }
-                Msg::JobsDone { total, failed }
+                Msg::JobsDone { cmd, total, failed }
             }
             Self::Add(req) => Msg::Added(add(req).await),
             Self::Play(j) => {
@@ -109,6 +129,9 @@ impl Effect {
                     Ok((target, auth)) => (target.clone(), start(&target, auth, &j).await),
                     Err(e) => (String::new(), Err(e)),
                 };
+                if done.is_ok() {
+                    seen(&j.job.id).await;
+                }
                 Msg::Played { target, done }
             }
             Self::PlayLink { link, format } => {
@@ -156,6 +179,19 @@ impl Ask {
                 let ask = client::ensure_running().and_then(|()| client::call(req));
                 Answer::TorrentFiles { source, files: ask.await.map(|r| (r.name, r.files)) }
             }
+            Self::Settle(n) => {
+                tokio::time::sleep(SETTLED).await;
+                Answer::Settled(n)
+            }
+            Self::LookAtFile(link) => Answer::File { found: urlname::look(&link, None).await, link },
+            Self::LookAtVideo { link, single } => {
+                let options = JobOptions { single, ..Default::default() };
+                Answer::Video { found: daemon::look_at_video(&link, &options, false).await, link, single }
+            }
+            Self::Open(id) => {
+                seen(&id).await;
+                Answer::JobFiles(job_files(&id).await)
+            }
             Self::JobFiles(id) => Answer::JobFiles(job_files(&id).await),
             Self::RefreshJobFiles(id) => {
                 tokio::time::sleep(DETAILS_REFRESH).await;
@@ -167,13 +203,18 @@ impl Ask {
                 req.options.torrent_files = spec;
                 Answer::FilesSelected(client::call(req).await.map(drop))
             }
-            Self::List(client, dir) => {
+            Self::List { client, server, dir } => {
                 let entries = client.list(&dir).await;
-                Answer::Listed { dir, entries }
+                Answer::Listed { server, dir, entries }
             }
             Self::Serve(cfg) => Answer::Serving(fileserver::start(cfg).await),
         }
     }
+}
+
+/// Takes the dot off it. A daemon from before there was one says no.
+async fn seen(id: &str) {
+    let _ = client::call(Request::job(Cmd::Seen, id)).await;
 }
 
 async fn add(req: Request) -> Result<()> {
@@ -188,7 +229,7 @@ pub async fn prepare(mut req: Request) -> Result<Request> {
     match req.cmd {
         Cmd::AddUrl => {
             req.concurrency = CONCURRENCY;
-            if req.output.is_empty() {
+            if !jobreq::names_file(&req.output) {
                 name = urlname::from_url(&req.source, None).await;
             }
         }

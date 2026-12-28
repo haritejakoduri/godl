@@ -1,6 +1,6 @@
 //! "godl serve".
 
-use std::{net::IpAddr, path::PathBuf};
+use std::{io::IsTerminal, net::IpAddr, path::PathBuf};
 
 use anyhow::{Result, bail};
 use clap::Args;
@@ -8,7 +8,7 @@ use clap::Args;
 use super::{interrupted, password_or_env, prompt_password};
 use crate::{
     fileserver::{self, Config, Share},
-    paths,
+    paths, qr,
 };
 
 #[derive(Args)]
@@ -20,10 +20,10 @@ pub struct Serve {
     /// Port to listen on (if already in use, tries the next few ports and warns which one it picked)
     #[arg(short, long, default_value_t = 8080)]
     port: u16,
-    /// Require this username for HTTP Basic Auth
+    /// Require this username, along with a password
     #[arg(long, default_value = "", hide_default_value = true)]
     username: String,
-    /// Password for --username (prompted if omitted; or set GODL_SERVE_PASSWORD)
+    /// Require this password (asked for if only --username is given; or set GODL_SERVE_PASSWORD)
     #[arg(long, default_value = "", hide_default_value = true)]
     password: String,
     /// Allow uploads/deletes over WebDAV (default: read-only)
@@ -38,7 +38,7 @@ pub struct Serve {
     /// Serve https:// with a generated, untrusted self-signed certificate
     #[arg(long)]
     self_signed: bool,
-    /// Allow serving on a non-loopback address without authentication (anyone who can reach it can download everything)
+    /// Allow serving on a non-loopback address without a password (anyone who can reach it can download everything)
     #[arg(long)]
     insecure_no_auth: bool,
 }
@@ -53,11 +53,10 @@ impl Serve {
         if password.is_empty() && !self.username.is_empty() {
             password = prompt_password("Password for incoming connections: ", "GODL_SERVE_PASSWORD")?;
         }
-        let auth = !self.username.is_empty() && !password.is_empty();
-        if !auth && !self.insecure_no_auth && !fileserver::is_loopback(&self.host) {
+        if password.is_empty() && !self.insecure_no_auth && !fileserver::is_loopback(&self.host) {
             bail!(
-                "refusing to serve {} on {} without authentication — anyone who can reach this address could download everything under it. \
-                 Pass --username/--password, bind to --host 127.0.0.1 instead, or pass --insecure-no-auth to override",
+                "refusing to serve {} on {} without a password — anyone who can reach this address could download everything under it. \
+                 Pass --password, bind to --host 127.0.0.1 instead, or pass --insecure-no-auth to override",
                 root.display(),
                 self.host
             );
@@ -70,8 +69,8 @@ impl Serve {
         };
         let share = fileserver::start(Config {
             root,
-            username: if auth { self.username } else { String::new() },
-            password: if auth { password } else { String::new() },
+            username: self.username,
+            password,
             allow_write: self.allow_write,
             host: self.host,
             port: self.port,
@@ -84,6 +83,15 @@ impl Serve {
             eprintln!("godl: warning: port {} is already in use, using {} instead", self.port, share.port);
         }
         print!("{}", banner(&share, self.self_signed, &fileserver::reachable_ips()));
+        if std::io::stdout().is_terminal()
+            && let Some(url) = share.nearby_url()
+        {
+            println!("\nOr point another phone's camera here:");
+            for l in qr::lines(&share.link(&url)) {
+                // White on black whatever the terminal's own colours are.
+                println!("  \x1b[38;5;231;48;5;16m{l}\x1b[0m");
+            }
+        }
         interrupted().await;
         println!("\nShutting down...");
         Ok(())
@@ -114,14 +122,11 @@ pub fn banner(s: &Share, self_signed: bool, ips: &[String]) -> String {
         line(format!("  Browse:  {example}"));
         line(format!("  WebDAV:  {example}dav/"));
     }
-    line(match s.allow_write {
-        true => "  Read-write — uploads and deletes over WebDAV are allowed.".into(),
-        false => "  Read-only — pass --allow-write to enable uploads/deletes.".into(),
+    line(match s.allows_write() {
+        true => "  Others can add files and delete them, on that page and over WebDAV.".into(),
+        false => "  Read-only — pass --allow-write to let others add files and delete them.".into(),
     });
-    line(match s.username.as_str() {
-        "" => "  No authentication — anyone who can reach this address can download everything above.".into(),
-        u => format!("  Auth: username {u:?} required."),
-    });
+    line(format!("  {}", s.who_may()));
     if self_signed {
         line("  Self-signed certificate — browsers and WebDAV clients will warn until you trust it.".into());
     }

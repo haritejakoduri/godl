@@ -39,7 +39,7 @@ fn the_command_tree_is_sound() {
 /// Every command the guide tells a reader to type has to be one.
 #[test]
 fn the_guides_commands_exist() {
-    let page = crate::guide::HTML;
+    let page = crate::guide::HTML.as_str();
     let re = |r: &str| Regex::new(r).unwrap();
     let text = |s: &str| {
         let s = re("<[^>]+>").replace_all(s, "").into_owned();
@@ -70,7 +70,39 @@ fn the_guides_commands_exist() {
 #[test]
 fn the_guide_is_self_contained() {
     for r in ["<script[^>]+src=", "<link[^>]+href=", r#"<img[^>]+src="http"#, "@import", r#"url\(\s*["']?http"#] {
-        assert!(!Regex::new(r).unwrap().is_match(crate::guide::HTML), "{r}");
+        assert!(!Regex::new(r).unwrap().is_match(&crate::guide::HTML), "{r}");
+    }
+}
+
+/// What the guide has in bold is on the web page, letter for letter.
+#[test]
+fn the_guides_words_are_on_the_page() {
+    let word = Regex::new("<b>([^<]+)</b>").unwrap();
+    let page: String = ["index.html", "app.js"].map(|f| String::from_utf8_lossy(crate::webui::asset(f).unwrap().1).into_owned()).concat();
+    let words: Vec<_> = word.captures_iter(&crate::guide::HTML).map(|c| c[1].to_string()).collect();
+    assert!(words.len() > 50, "{words:?}");
+    for w in words {
+        assert!([format!(">{w}<"), format!("'{w}'"), format!("\"{w}\"")].iter().any(|w| page.contains(w)), "the page doesn't say {w:?}");
+    }
+}
+
+#[test]
+fn the_guide_works_in_old_browsers() {
+    let part = |tag: &str| {
+        let re = Regex::new(&format!("(?s)<{tag}>(.*?)</{tag}>")).unwrap();
+        re.captures_iter(&crate::guide::HTML).map(|c| c[1].to_string()).collect::<String>()
+    };
+    crate::testutil::works_in_old_browsers(&part("style"), &part("script"));
+}
+
+/// Its contents lead to every part, and nothing leads nowhere.
+#[test]
+fn the_guides_contents_are_complete() {
+    let all = |re: &str| Regex::new(re).unwrap().captures_iter(&crate::guide::HTML).map(|c| c[1].to_string()).collect::<Vec<_>>();
+    assert_eq!(all("<li><a href=\"#([a-z]+)\">"), all("<section class=\"gl sheet\" id=\"([a-z]+)\">"));
+    let ids = all(" id=\"([^\"]+)\"");
+    for to in all("href=\"#([^\"]+)\"") {
+        assert!(ids.contains(&to), "{to}");
     }
 }
 
@@ -81,7 +113,8 @@ async fn serves_the_guide() {
     tokio::spawn(async move { axum::serve(l, guide::router()).await });
     let r = reqwest::get(format!("{url}/")).await.unwrap();
     assert_eq!((r.status().as_u16(), &r.headers()["content-type"]), (200, &"text/html; charset=utf-8".parse().unwrap()));
-    assert_eq!(r.text().await.unwrap(), crate::guide::HTML);
+    assert!(r.headers()["content-security-policy"].to_str().unwrap().starts_with("default-src 'none'; "));
+    assert_eq!(r.text().await.unwrap(), *crate::guide::HTML);
     assert_eq!(reqwest::get(format!("{url}/else")).await.unwrap().status(), 404);
 }
 
@@ -100,7 +133,16 @@ fn flags_parse_as_they_always_have() {
     for ok in ["godl rm 1 -p", "godl connections rm x", "godl tray --attached", "godl __daemon", "godl", "godl web --port 9000"] {
         assert!(parse(ok).is_ok(), "{ok}");
     }
-    for bad in ["godl bogus", "godl list x", "godl list --foo", "godl url x -c y", "godl pause", "godl serve . -p 70000"] {
+    for bad in [
+        "godl bogus",
+        "godl list x",
+        "godl list --foo",
+        "godl url x -c y",
+        "godl pause",
+        "godl pause x --all",
+        "godl retry --all",
+        "godl serve . -p 70000",
+    ] {
         assert!(!matches!(parse(bad).err().unwrap().kind(), ErrorKind::DisplayHelp), "{bad}");
     }
     assert_eq!(parse("godl -v").err().unwrap().to_string(), format!("godl version {VERSION}\n"));
@@ -159,8 +201,10 @@ fn share(host: &str, tls: bool, user: &str) -> crate::fileserver::Share {
         host: host.into(),
         port: 81,
         tls,
-        allow_write: false,
         username: user.into(),
+        password: String::new(),
+        key: "0123".into(),
+        write: Default::default(),
         _server: None,
     }
 }
@@ -175,7 +219,7 @@ fn serve_banner() {
     assert!(b.contains("add <name> --url https://192.168.1.42:81/dav/ --username alice\n") && b.contains("Self-signed"), "{b}");
     assert!(serve::banner(&share("0.0.0.0", false, ""), false, &[]).contains("--url http://127.0.0.1:81/dav/\n"));
     let b = serve::banner(&share("::1", false, ""), false, &ips);
-    assert!(b.contains("  Browse:  http://[::1]:81/\n") && b.contains("No authentication") && !b.contains("192.168"), "{b}");
+    assert!(b.contains("  Browse:  http://[::1]:81/\n") && b.contains("No password") && !b.contains("192.168"), "{b}");
 }
 
 #[test]

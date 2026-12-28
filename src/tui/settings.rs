@@ -1,26 +1,26 @@
-//! The Settings tab: the daemon's defaults, each saved as soon as it's
-//! changed.
+//! The settings: the daemon's defaults, each saved as soon as it's changed.
 
 use anyhow::{Result, bail};
 use crossterm::event::{KeyCode, KeyEvent};
-use ratatui::text::Span;
 
 use super::{
     effects::{Answer, Ask},
-    input::Input,
-    model::{Next, plain},
-    page::{DIM, ERROR, NOTE, Page, mark, moved, on_off},
+    form::{Field, Form, Pressed, Value},
+    model::Next,
+    page::{Key, Page},
+    paint::BAD,
 };
 use crate::{
     limiter,
     store::{DEFAULT_WEBUI_PORT, Settings},
 };
 
-pub struct Field {
-    label: &'static str,
-    help: &'static str,
-    pub edit: Edit,
-}
+pub const KEYS: &[Key] = &[
+    ("enter", "Change it, or switch it on or off"),
+    ("esc", "While typing, leave it as it was"),
+    ("1-4", "Downloads, Servers, Share, Settings (or tab)"),
+    ("q", "Quit; downloads go on"),
+];
 
 pub enum Edit {
     Toggle(fn(&mut Settings) -> &mut bool),
@@ -30,10 +30,25 @@ pub enum Edit {
     Secret(fn(&mut Settings) -> &mut String),
 }
 
+pub struct Setting {
+    pub label: &'static str,
+    help: &'static str,
+    /// Said where nothing's filled in.
+    empty: &'static str,
+    pub edit: Edit,
+    /// Starts a group.
+    heading: &'static str,
+    shown: fn(&Settings) -> bool,
+}
+
+const fn setting(label: &'static str, help: &'static str, edit: Edit) -> Setting {
+    Setting { label, help, empty: "None", edit, heading: "", shown: |_| true }
+}
+
 fn whole(v: &str, min: i64, max: i64, what: &str) -> Result<i64> {
     match v.trim().parse() {
         Ok(n) if (min..=max).contains(&n) => Ok(n),
-        _ => bail!("must be {what}"),
+        _ => bail!("It must be {what}."),
     }
 }
 
@@ -45,233 +60,217 @@ fn rate(v: &str) -> Result<String> {
     Ok(v.into())
 }
 
-pub const FIELDS: &[Field] = &[
-    Field {
-        label: "Max concurrent downloads",
-        help: "0 = unlimited. Extra jobs queue and start as running ones finish.",
-        edit: Edit::Text(
-            |s| s.max_concurrent.to_string(),
-            |s, v| whole(v, 0, i64::MAX, "a whole number, 0 or more").map(|n| s.max_concurrent = n),
-        ),
+const SECRET_HELP: &str = "Never shown. Type a new one, or - to remove it.";
+
+pub const ALL: &[Setting] = &[
+    Setting {
+        heading: "Downloads",
+        empty: "No limit",
+        ..setting(
+            "At the same time",
+            "How many are downloaded at once. The others wait.",
+            Edit::Text(
+                |s| if s.max_concurrent == 0 { String::new() } else { s.max_concurrent.to_string() },
+                |s, v| {
+                    let n = if v.trim().is_empty() { Ok(0) } else { whole(v, 0, i64::MAX, "a whole number, or nothing for no limit") };
+                    n.map(|n| s.max_concurrent = n)
+                },
+            ),
+        )
     },
-    Field {
-        label: "Default rate limit",
-        help: "e.g. \"2M\" or \"500K\"; empty = unlimited. Applied to a job that doesn't pass its own -R.",
-        edit: Edit::Text(|s| s.default_rate_limit.clone(), |s, v| rate(v).map(|r| s.default_rate_limit = r)),
+    setting(
+        "Speed limit",
+        "For all of them together, such as 5M. A torrent or a video is held to it on its own.",
+        Edit::Text(|s| s.global_rate_limit.clone(), |s, v| rate(v).map(|r| s.global_rate_limit = r)),
+    ),
+    setting(
+        "Limit for each new download",
+        "Such as 2M or 500K, unless it’s given one of its own.",
+        Edit::Text(|s| s.default_rate_limit.clone(), |s, v| rate(v).map(|r| s.default_rate_limit = r)),
+    ),
+    setting("Try again when one fails", "After a while, and then a longer one.", Edit::Toggle(|s| &mut s.auto_retry)),
+    Setting {
+        shown: |s| s.auto_retry,
+        ..setting(
+            "How many times",
+            "Before it’s left alone.",
+            Edit::Text(
+                |s| s.auto_retry_max_attempts.to_string(),
+                |s, v| whole(v, 1, i64::MAX, "a whole number, at least 1").map(|n| s.auto_retry_max_attempts = n),
+            ),
+        )
     },
-    Field {
-        label: "Global bandwidth limit",
-        help: "e.g. \"5M\"; empty = unlimited. Caps every job's transfer COMBINED, not each one separately (a true shared cap \
-            for url/webdav; torrent and social are each individually capped at it instead — see README).",
-        edit: Edit::Text(|s| s.global_rate_limit.clone(), |s, v| rate(v).map(|r| s.global_rate_limit = r)),
+    setting(
+        "Tell me when one is ready",
+        "With a message on the desktop. On Linux that takes notify-send.",
+        Edit::Toggle(|s| &mut s.notify_on_complete),
+    ),
+    setting("Show godl beside the clock", "In the tray, or the menu bar of a Mac.", Edit::Toggle(|s| &mut s.show_tray)),
+    Setting {
+        heading: "From other devices",
+        ..setting("The page in a browser", "“godl web” opens it. Off, nothing is listening.", Edit::Toggle(|s| &mut s.webui))
     },
-    Field {
-        label: "Auto-retry on failure",
-        help: "Automatically re-queues a failed job after a backoff delay instead of leaving it failed.",
-        edit: Edit::Toggle(|s| &mut s.auto_retry),
-    },
-    Field {
-        label: "Auto-retry max attempts",
-        help: "How many times to auto-retry before leaving a job failed for good.",
-        edit: Edit::Text(
-            |s| s.auto_retry_max_attempts.to_string(),
-            |s, v| whole(v, 1, i64::MAX, "a whole number, at least 1").map(|n| s.auto_retry_max_attempts = n),
-        ),
-    },
-    Field {
-        label: "Notify on completion",
-        help: "Fires a desktop notification when a job finishes successfully (best-effort; needs notify-send on Linux or macOS).",
-        edit: Edit::Toggle(|s| &mut s.notify_on_complete),
-    },
-    Field {
-        label: "Show tray icon",
-        help: "Puts a system tray icon up while the daemon runs, with a menu to open godl, pause everything, restart the service \
-            or check for updates. Ignored where there's no desktop session.",
-        edit: Edit::Toggle(|s| &mut s.show_tray),
-    },
-    Field {
-        label: "Web interface",
-        help: "Serves godl's browser interface from the background daemon. Run \"godl web\" to open it. Off = nothing is listening.",
-        edit: Edit::Toggle(|s| &mut s.webui),
-    },
-    Field {
-        label: "Web interface port",
-        help: "The port the web interface is served on.",
-        edit: Edit::Text(
-            |s| if s.webui_port == 0 { DEFAULT_WEBUI_PORT } else { s.webui_port }.to_string(),
-            |s, v| whole(v, 1, 65535, "a port number between 1 and 65535").map(|n| s.webui_port = n),
-        ),
-    },
-    Field {
-        label: "Web interface username",
-        help: "Needed, with a password, before other devices can be let in.",
-        edit: Edit::Text(
+    setting(
+        "Open it from my other devices",
+        "On your own network, with a username and password. It goes over plain http, so only on a home network you trust.",
+        Edit::Toggle(|s| &mut s.webui_network),
+    ),
+    setting(
+        "Username",
+        "For signing in from another device.",
+        Edit::Text(
             |s| s.webui_username.clone(),
             |s, v| {
                 s.webui_username = v.trim().into();
                 Ok(())
             },
         ),
+    ),
+    setting("Password", SECRET_HELP, Edit::Secret(|s| &mut s.webui_password)),
+    setting(
+        "Port",
+        "Where the page is.",
+        Edit::Text(
+            |s| if s.webui_port == 0 { DEFAULT_WEBUI_PORT } else { s.webui_port }.to_string(),
+            |s, v| whole(v, 1, 65535, "a number from 1 to 65535").map(|n| s.webui_port = n),
+        ),
+    ),
+    Setting {
+        heading: "TorBox",
+        ..setting(
+            "API key",
+            "From torbox.app, Settings. Its servers then fetch a torrent first and send it here over a fast direct connection. Type - to remove it.",
+            Edit::Secret(|s| &mut s.torbox_api_key),
+        )
     },
-    Field {
-        label: "Web interface password",
-        help: "Stored in godl's data directory, readable only by your user account. Type \"-\" to remove it; leave empty to keep it.",
-        edit: Edit::Secret(|s| &mut s.webui_password),
+    Setting {
+        shown: Settings::torbox_ready,
+        ..setting("Fetch torrents through TorBox", "You can still choose for each one.", Edit::Toggle(|s| &mut s.torbox_default))
     },
-    Field {
-        label: "Web interface: other devices",
-        help: "Off = only this machine. On = phones and computers on your network too, signing in with the username and password \
-            above (set those first). Plain http: for a home network, not the internet.",
-        edit: Edit::Toggle(|s| &mut s.webui_network),
-    },
-    Field {
-        label: "TorBox API key",
-        help: "From torbox.app → Settings. With it, a torrent can be downloaded by TorBox first and then come here over a fast \
-            direct connection. Type \"-\" to remove it; leave empty to keep it.",
-        edit: Edit::Secret(|s| &mut s.torbox_api_key),
-    },
-    Field {
-        label: "Use TorBox for new torrents",
-        help: "Pre-picks TorBox when adding a torrent (needs the key above). Each torrent can still go either way when it's added.",
-        edit: Edit::Toggle(|s| &mut s.torbox_default),
-    },
-    Field {
-        label: "Keep torrents in TorBox",
-        help: "Off = once a torrent's files are here, it's deleted from your TorBox account to free the slot. On = it stays there.",
-        edit: Edit::Toggle(|s| &mut s.torbox_keep),
+    Setting {
+        shown: Settings::torbox_ready,
+        ..setting(
+            "Keep them in my TorBox account",
+            "Otherwise they’re removed there once they’re here.",
+            Edit::Toggle(|s| &mut s.torbox_keep),
+        )
     },
 ];
 
+impl Setting {
+    fn field(&self, s: &mut Settings) -> Field {
+        let shown = (self.shown)(s);
+        let value = match self.edit {
+            Edit::Toggle(at) => Value::Toggle(*at(s)),
+            Edit::Text(show, _) => Value::Text(show(s)),
+            Edit::Secret(at) => Value::Kept { saved: !at(s).is_empty(), typed: String::new() },
+        };
+        let mut f = Field::new(self.label, value).help(self.help).empty(self.empty).under(self.heading);
+        if let Edit::Text(_, set) = self.edit {
+            f = f.check(move |v| set(&mut Settings::default(), v));
+        }
+        f.shown = shown;
+        f
+    }
+
+    /// Takes over what's in the field, if it has been changed.
+    fn apply(&self, value: &Value, s: &mut Settings) -> Result<()> {
+        match (&self.edit, value) {
+            (Edit::Toggle(at), Value::Toggle(on)) => *at(s) = *on,
+            (Edit::Text(show, set), Value::Text(v)) if show(s) != *v => set(s, v)?,
+            (Edit::Secret(at), Value::Kept { typed, .. }) => match typed.trim() {
+                "" => {}
+                "-" => at(s).clear(),
+                v => *at(s) = v.into(),
+            },
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 pub struct SettingsTab {
-    /// What the daemon last said; `None` until it has.
-    pub current: Option<Settings>,
-    /// Waiting for the daemon. An edit made meanwhile would be based on
-    /// settings about to be replaced, and undo the one being saved.
-    pub busy: bool,
-    pub saved: bool,
-    pub err: String,
-    pub cursor: usize,
-    editing: Option<Input>,
+    /// What the daemon last said, and that to change; `None` until it has.
+    pub current: Option<(Settings, Form)>,
+    /// Waiting for the daemon to save them.
+    busy: bool,
+    /// Something else was changed meanwhile.
+    again: bool,
+    err: String,
 }
 
 impl SettingsTab {
     pub fn new() -> Self {
-        Self { current: None, busy: true, saved: false, err: String::new(), cursor: 0, editing: None }
+        Self { current: None, busy: false, again: false, err: String::new() }
     }
 
     pub fn typing(&self) -> bool {
-        self.editing.is_some()
+        self.current.as_ref().is_some_and(|(_, f)| f.typing())
     }
 
     pub fn answer(&mut self, answer: Answer) -> Option<Ask> {
-        let (result, saved) = match answer {
-            Answer::Settings(r) => (r, false),
-            Answer::Saved(r) => (r, true),
-            _ => return None,
-        };
+        let (Answer::Settings(result) | Answer::Saved(result)) = answer else { return None };
         self.busy = false;
-        match result {
-            Ok(s) => {
-                self.current = Some(s);
-                self.saved = saved;
+        match (result, &mut self.current) {
+            (Ok(mut s), None) => {
+                let form = Form::new(ALL.iter().map(|a| a.field(&mut s)).collect());
+                self.current = Some((s, form));
             }
-            Err(e) => self.err = format!("{e:#}"),
+            (Ok(s), Some((current, form))) => {
+                *current = s;
+                // What's in the form is newer than that.
+                if std::mem::take(&mut self.again) {
+                    return self.save();
+                }
+                form.fill(ALL.iter().map(|a| a.field(current)).collect());
+                form.said = "Saved";
+            }
+            (Err(e), None) => self.err = format!("{e:#}"),
+            (Err(e), Some((current, form))) => {
+                self.again = false;
+                form.fill(ALL.iter().map(|a| a.field(current)).collect());
+                form.err = format!("{e:#}");
+            }
         }
         None
     }
 
-    fn save(&mut self, s: Settings) -> Next {
-        (self.busy, self.saved) = (true, false);
-        self.err.clear();
-        Next::Ask(Ask::Save(Box::new(s)))
+    /// One at a time: each has to be based on what the last one led to.
+    fn save(&mut self) -> Option<Ask> {
+        let (current, form) = self.current.as_mut()?;
+        if self.busy {
+            self.again = true;
+            return None;
+        }
+        let mut s = current.clone();
+        for (a, f) in ALL.iter().zip(&form.fields) {
+            if let Err(e) = a.apply(&f.value, &mut s) {
+                form.err = format!("{e:#}");
+                return None;
+            }
+        }
+        self.busy = true;
+        Some(Ask::Save(Box::new(s)))
     }
 
     pub fn key(&mut self, k: KeyEvent) -> Next {
-        let field = &FIELDS[self.cursor];
-        if let Some(input) = &mut self.editing {
-            match (k.code, &self.current) {
-                (KeyCode::Esc, _) => {
-                    self.editing = None;
-                    self.err.clear();
-                }
-                (KeyCode::Enter, Some(current)) => {
-                    let (mut s, typed) = (current.clone(), input.value());
-                    let set = match &field.edit {
-                        Edit::Text(_, set) => set(&mut s, &typed),
-                        Edit::Secret(at) => {
-                            match typed.trim() {
-                                "" => {}
-                                "-" => at(&mut s).clear(),
-                                v => *at(&mut s) = v.into(),
-                            }
-                            Ok(())
-                        }
-                        Edit::Toggle(_) => Ok(()),
-                    };
-                    if let Err(e) = set {
-                        self.err = format!("{e:#}");
-                        return Next::Stay;
-                    }
-                    self.editing = None;
-                    return self.save(s);
-                }
-                _ => input.key(k),
-            }
-            return Next::Stay;
+        let Some((_, form)) = &mut self.current else {
+            return if k.code == KeyCode::Esc { Next::close() } else { Next::Stay };
+        };
+        match form.key(k) {
+            Pressed::Close => Next::close(),
+            Pressed::Changed(_) => self.save().map_or(Next::Stay, Next::Ask),
+            _ => Next::Stay,
         }
-        match plain(k) {
-            KeyCode::Esc => return Next::close(),
-            KeyCode::Enter | KeyCode::Char(' ') => {
-                let Some(current) = self.current.as_ref().filter(|_| !self.busy) else { return Next::Stay };
-                match &field.edit {
-                    Edit::Toggle(at) => {
-                        let mut s = current.clone();
-                        *at(&mut s) ^= true;
-                        return self.save(s);
-                    }
-                    Edit::Text(show, _) => self.editing = Some(Input::new(128, &show(current))),
-                    Edit::Secret(_) => self.editing = Some(Input::new(128, "").masked(true)),
-                }
-                self.err.clear();
-            }
-            code => {
-                if let Some(to) = moved(code, self.cursor, FIELDS.len(), FIELDS.len()) {
-                    (self.cursor, self.saved) = (to, false);
-                    self.err.clear();
-                }
-            }
-        }
-        Next::Stay
     }
 
     pub fn draw(&self, page: &mut Page) {
-        page.text(NOTE, "Settings");
-        if !self.err.is_empty() {
-            page.foot(ERROR, &format!("error: {}", self.err));
-        } else if self.saved {
-            page.foot(NOTE, "saved");
+        page.keys(&[("enter", if self.typing() { "save" } else { "change" }), ("?", "help"), ("q", "quit")]);
+        page.note(BAD, &self.err);
+        match &self.current {
+            Some((_, form)) => form.draw(page),
+            None if self.err.is_empty() => page.text("Opening…"),
+            None => {}
         }
-        let Some(mut s) = self.current.clone() else {
-            if self.busy {
-                page.line("loading...");
-            }
-            return page.help("esc close");
-        };
-        for (i, f) in FIELDS.iter().enumerate() {
-            let here = i == self.cursor;
-            let mut line = vec![Span::raw(format!("{}{:28} ", mark(here), f.label))];
-            match (&f.edit, &self.editing) {
-                (_, Some(input)) if here => line.extend(input.spans(page.width.saturating_sub(31))),
-                (Edit::Toggle(at), _) => line.push(on_off(*at(&mut s)).into()),
-                (Edit::Text(show, _), _) => line.push(show(&s).into()),
-                (Edit::Secret(at), _) => line.push(if at(&mut s).is_empty() { "" } else { "(set)" }.into()),
-            }
-            page.line(line);
-            if here {
-                page.spans(4, vec![Span::styled(f.help, DIM)]);
-                page.focus();
-            }
-        }
-        page.help(if self.typing() { "enter save  esc cancel" } else { "↑/↓ select  enter edit/toggle  esc close" });
     }
 }

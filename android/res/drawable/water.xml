@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What's there until the page is: the same sky and sea, at rest. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape><gradient android:angle="270" android:startColor="@color/sky" android:endColor="@color/horizon" /></shape></item>
+    <item android:top="142dp"><shape><gradient android:angle="270" android:startColor="@color/sea" android:centerColor="@color/below" android:centerY="0.5" android:endColor="@color/deep" /></shape></item>
+    <item android:top="95dp" android:height="48dp" android:gravity="top|fill_horizontal" android:drawable="@drawable/surface" />
+</layer-list>

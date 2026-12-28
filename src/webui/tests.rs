@@ -186,30 +186,9 @@ fn the_page_is_self_contained() {
     }
 }
 
-/// Android phones that no longer get updates have a web view from 2020
-/// (Chrome 83). It skips what it doesn't know without a word, so a page
-/// that uses these falls apart there, or its script never runs.
 #[test]
 fn the_page_works_in_old_browsers() {
-    let css = [
-        r"\binset:",
-        r"(margin|padding|border|inset)-(inline|block)",
-        r":(is|where|has)\(",
-        "aspect-ratio",
-        r"color-mix\(",
-        r"\d[sdl]v[hw]\b",
-        "@(container|layer)",
-    ];
-    let js = [r"(\?\?|\|\||&&)=", r"\.(at|replaceAll|findLast|toSorted|toReversed|hasOwn)\(", "structuredClone", "randomUUID"];
-    for (name, newer) in [("app.css", &css[..]), ("app.js", &js[..])] {
-        for re in newer {
-            let found = Regex::new(re).unwrap().find(asset(name)).map(|m| m.as_str());
-            assert_eq!(found, None, "{name}");
-        }
-    }
-    // Only grids had one yet.
-    let gap = Regex::new(r"\{[^{}]*[;{\s]gap:[^{}]*").unwrap();
-    assert!(gap.find_iter(asset("app.css")).all(|m| m.as_str().contains("grid")));
+    crate::testutil::works_in_old_browsers(asset("app.css"), asset("app.js"));
 }
 
 #[test]

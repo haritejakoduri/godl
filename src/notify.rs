@@ -1,18 +1,17 @@
 //! Best-effort desktop notifications. The daemon has no guaranteed UI
 //! session, so failures are logged and nothing more.
 
+#[cfg(not(windows))]
 use std::time::Duration;
 
+#[cfg(not(windows))]
 use tokio::process::Command;
 
 /// Shows a notification via notify-send (Linux) or osascript (macOS).
-/// Windows has no built-in equivalent, so it's a no-op there.
+#[cfg(not(windows))]
 pub async fn send(title: &str, body: &str) {
     let mut cmd;
-    if cfg!(target_os = "linux") {
-        cmd = Command::new("notify-send");
-        cmd.args([title, body]);
-    } else if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") {
         // argv items rather than script text, so nothing needs quoting.
         cmd = Command::new("osascript");
         cmd.args([
@@ -27,7 +26,9 @@ pub async fn send(title: &str, body: &str) {
             title,
         ]);
     } else {
-        return;
+        cmd = Command::new("notify-send");
+        // With the icon and the settings of godl's application menu entry.
+        cmd.args(["--app-name=godl", "--icon=godl", "--hint=string:desktop-entry:godl", "--", title, body]);
     }
     cmd.kill_on_drop(true);
     match tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
@@ -36,4 +37,15 @@ pub async fn send(title: &str, body: &str) {
         Ok(Err(e)) => crate::log!("notify: {e}"),
         Err(_) => crate::log!("notify: timed out"),
     }
+}
+
+#[cfg(windows)]
+pub async fn send(title: &str, body: &str) {
+    let (title, body) = (title.to_string(), body.to_string());
+    // It stays up for a while, and nobody has to wait for that.
+    std::thread::spawn(move || {
+        if let Err(e) = crate::windows::show_message(&title, &body) {
+            crate::log!("notify: {e}");
+        }
+    });
 }

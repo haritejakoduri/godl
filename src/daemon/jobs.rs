@@ -6,16 +6,19 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, bail};
+use chrono::Local;
 
 use super::{Daemon, Request, queue::Runtime};
 use crate::{
-    canceled, disk, downloader, format, limiter, notify, paths,
+    canceled, disk, downloader, format, limiter, paths,
     store::{Job, JobStatus, JobType},
 };
+#[cfg(not(target_os = "android"))]
+use crate::{notify, summary};
 
 /// Well past where more connections stop helping, and servers start
 /// refusing them.
@@ -77,6 +80,10 @@ impl Daemon {
                 Ok(()) => {
                     job.status = JobStatus::Completed;
                     job.retry_count = 0;
+                    job.options.fresh = true;
+                    job.options.ended = Local::now().timestamp();
+                    let parts = l.parts.as_ref().map_or(0, |p| p.files.iter().filter(|f| f.selected).count());
+                    job.options.files = l.files.max(parts) as i64;
                 }
                 Err(e) if canceled::is_canceled(e) || rt.cancel.is_cancelled() => job.status = JobStatus::Paused,
                 Err(e) => {
@@ -97,22 +104,37 @@ impl Daemon {
             }
         });
         let Ok(job) = stored else { return };
-        if job.status == JobStatus::Completed && settings.notify_on_complete {
-            let name = if job.output.is_empty() { job.source.clone() } else { paths::base_name(&job.output) };
-            tokio::spawn(async move { notify::send("godl: download complete", &name).await });
-        }
+        let here = job.status == JobStatus::Completed;
+        // One that's tried again by itself is no news yet.
+        let over = here || (job.status == JobStatus::Failed && retry.is_none());
         #[cfg(target_os = "android")]
-        if job.status == JobStatus::Completed {
+        if over {
             let mut files = vec![];
-            disk::wait(|| super::files::roots(&job).iter().for_each(|r| super::files::walk(r, &mut files)));
-            crate::android::finished(files.into_iter().map(|(path, _)| path));
+            if here {
+                disk::wait(|| super::files::roots(&job).iter().for_each(|r| super::files::walk(r, &mut files)));
+            }
+            crate::android::ended(&job, &files, settings.notify_on_complete);
+        }
+        #[cfg(not(target_os = "android"))]
+        if over && settings.notify_on_complete {
+            let (title, mut text) = if here { summary::is_here(&job) } else { summary::isnt_here(&job) };
+            if !here {
+                text += ". Open godl to try again.";
+            }
+            tokio::spawn(async move { notify::send(&title, &text).await });
         }
         if let Some(delay) = retry {
-            let (d, id) = (self.clone(), job.id.clone());
+            let (d, id, at) = (self.clone(), job.id.clone(), Instant::now() + delay);
+            self.retrying.lock().unwrap().insert(id.clone(), at);
             tokio::spawn(async move {
                 tokio::time::sleep(delay).await;
-                // Anything may have happened to it since.
-                if d.store.job(&id).is_ok_and(|j| j.status == JobStatus::Failed) && d.store.modify_job(&id, start_over).is_ok() {
+                // Anything may have happened to it since, such as failing
+                // again, after which there's another wait.
+                let due = {
+                    let mut waiting = d.retrying.lock().unwrap();
+                    waiting.get(&id) == Some(&at) && waiting.remove(&id).is_some()
+                };
+                if due && d.store.job(&id).is_ok_and(|j| j.status == JobStatus::Failed) && d.store.modify_job(&id, start_over).is_ok() {
                     d.start_queued();
                 }
             });
@@ -129,22 +151,75 @@ impl Daemon {
             JobStatus::Seeding => {
                 self.stop_seeding(id).await;
             }
-            JobStatus::Active | JobStatus::Queued => match self.runtime(id) {
-                Some(rt) => rt.stop().await,
-                None => self.store.update_status(id, JobStatus::Paused, "")?,
-            },
+            JobStatus::Active | JobStatus::Queued => {
+                let running = {
+                    // Or it could be started while it's being marked.
+                    let _none_starts = self.starting.lock().unwrap();
+                    let running = self.runtime(id);
+                    if running.is_none() {
+                        self.store.modify_job(id, |j| {
+                            // It may have finished this very moment.
+                            if matches!(j.status, JobStatus::Active | JobStatus::Queued) {
+                                j.status = JobStatus::Paused;
+                            }
+                        })?;
+                    }
+                    running
+                };
+                if let Some(rt) = running {
+                    rt.stop().await;
+                }
+            }
             s => bail!("job {id} is {s}, not active"),
         }
         self.job(id)
     }
 
-    pub(super) fn resume(self: &Arc<Self>, id: &str) -> Result<Job> {
-        let job = self.job(id)?;
-        if !matches!(job.status, JobStatus::Paused | JobStatus::Failed) {
-            bail!("job {id} is {}, cannot resume", job.status);
+    /// Pauses everything that's downloading, waiting to, or about to be
+    /// tried again. What waits goes first, or it'd take the place of what
+    /// stops.
+    pub(super) async fn pause_all(&self) -> Result<()> {
+        {
+            let _none_starts = self.starting.lock().unwrap();
+            self.store.move_all(JobStatus::Queued, JobStatus::Paused)?;
+            let retrying = std::mem::take(&mut *self.retrying.lock().unwrap());
+            for id in retrying.keys() {
+                // One that was removed is no reason to stop here.
+                let _ = self.store.modify_job(id, |j| {
+                    if j.status == JobStatus::Failed {
+                        j.status = JobStatus::Paused;
+                        j.error_msg.clear();
+                    }
+                });
+            }
         }
-        self.store.update_status(id, JobStatus::Queued, "")?;
+        let running: Vec<_> = self.running.lock().unwrap().values().cloned().collect();
+        futures_util::future::join_all(running.iter().map(|rt| rt.stop())).await;
+        Ok(())
+    }
+
+    pub(super) fn resume_all(self: &Arc<Self>) -> Result<()> {
+        self.store.move_all(JobStatus::Paused, JobStatus::Queued)?;
         self.start_queued();
+        Ok(())
+    }
+
+    /// Notes that the user has opened what a job downloaded.
+    pub(super) fn seen(&self, id: &str) -> Result<Job> {
+        let job = self.job(id)?;
+        if job.options.fresh { self.store.modify_job(id, |j| j.options.fresh = false) } else { Ok(job) }
+    }
+
+    pub(super) fn resume(self: &Arc<Self>, id: &str) -> Result<Job> {
+        match self.job(id)?.status {
+            JobStatus::Paused | JobStatus::Failed => {
+                self.store.update_status(id, JobStatus::Queued, "")?;
+                self.start_queued();
+            }
+            // Asked for by itself, one that waits needn't any longer.
+            JobStatus::Queued => self.start_now(id),
+            other => bail!("job {id} is {other}, cannot resume"),
+        }
         self.job(id)
     }
 
@@ -209,6 +284,8 @@ impl Daemon {
 fn start_over(job: &mut Job) {
     job.bytes_done = 0;
     job.resume_offset = 0;
+    (job.options.fresh, job.options.ended) = (false, 0);
+    job.options.watched.clear();
     job.error_msg.clear();
     job.status = JobStatus::Queued;
     if matches!(job.kind, JobType::Url | JobType::WebDav) {

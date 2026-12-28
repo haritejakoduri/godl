@@ -80,7 +80,7 @@ fast direct connection. Set your TorBox API key in Settings ("s" in
 
   godl torrent <magnet> --torbox
 
-With "Use TorBox for new torrents" on, --p2p sends one past TorBox.
+With "Fetch torrents through TorBox" on, --p2p sends one past TorBox.
 
 Watch it while it downloads with "godl stream <job-id>" (or "o" in
 "godl status")."#;
@@ -162,15 +162,16 @@ pub const SERVE: &str = r#"Serves a local directory over HTTP(S): a full WebDAV 
 /dav/ (so Windows Explorer, macOS Finder, Linux's file manager, rclone,
 or godl's own "godl connection add" + TUI browser can mount or browse
 it — including bulk multi-file download the same way as any other
-WebDAV connection), plus a plain browser page at / for anyone who'd
-rather just click links, with a "download selected as .zip" button for
-grabbing several files or folders at once without mounting anything.
+WebDAV connection), plus a page at / for any browser: to look through
+the folder, play what's in it, and download all of it or only what's
+ticked as one zip, without mounting anything. In a terminal it also
+shows a code that opens this page on another phone, password and all.
 
-Read-only by default — pass --allow-write to also accept uploads/
-deletes over WebDAV. Refuses to start on a non-loopback address
-without either --username/--password or an explicit --insecure-no-auth,
-since anyone who can reach the address can otherwise download
-everything under <dir>.
+Read-only by default — pass --allow-write to let others add files and
+delete them, on that page or over WebDAV. Refuses to start on a
+non-loopback address without a password (any username will do, unless
+you give one) or an explicit --insecure-no-auth, since anyone who can
+reach the address can otherwise download everything under <dir>.
 
   godl serve ~/Public -p 8080 --username alice
   godl serve ~/Public --self-signed --username alice   # https://, untrusted cert
@@ -213,15 +214,15 @@ pub const TRAY: &str = r#"Show a system tray icon for godl's background daemon.
 
 The daemon already does this for itself: it puts an icon up when it
 starts, so you normally never need this command. Turn that off in
-Settings ("Show tray icon") if you would rather it didn't.
+Settings ("Show godl beside the clock") if you would rather it didn't.
 
-Run by hand, this shows an icon that outlives the daemon and offers to
-start it again — useful if you turned the automatic one off, or want an
-icon up before any download exists.
+Run by hand, this shows an icon that outlives the daemon, and "Open
+godl" in its menu starts it again — useful if you turned the automatic
+one off, or want an icon up before any download exists.
 
-The menu reports what the daemon is doing and can open the web
-interface or the dashboard, pause or resume everything, restart the
-daemon, check for updates, and stop it."#;
+The menu says what the daemon is doing. It opens the web interface,
+pauses or resumes everything, checks for updates and stops the daemon.
+A dot on the icon means something is on the way."#;
 
 pub const DESKTOP: &str = r#"Add godl to your system's application menu, with its icon.
 

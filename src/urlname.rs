@@ -4,8 +4,10 @@
 
 use std::time::Duration;
 
+use anyhow::{Context, Result};
 use percent_encoding::percent_decode_str;
 use reqwest::{Method, Response};
+use serde::Serialize;
 use url::Url;
 
 use crate::{httpx, paths, reqhdr::HeaderSet};
@@ -15,17 +17,38 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The filename to save `link` as.
 pub async fn from_url(link: &str, headers: Option<&HeaderSet>) -> String {
-    let base = Url::parse(link).ok().and_then(|u| url_base(&u)).unwrap_or_else(|| "download".into());
+    let base = link_base(link);
     if !extension(&base).is_empty() {
         return base;
     }
-    let probed = tokio::time::timeout(PROBE_TIMEOUT, probe(link, headers)).await.ok().flatten();
-    let Some((name, ext)) = probed else { return base };
-    let mut name = name.unwrap_or(base);
-    if extension(&name).is_empty() {
-        name.push_str(&ext);
+    match tokio::time::timeout(PROBE_TIMEOUT, probe(link, headers, false)).await {
+        Ok(Ok(found)) => found.name(base),
+        _ => base,
     }
-    name
+}
+
+/// What a link leads to, as far as its server says.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Look {
+    /// What [`from_url`] would call it.
+    pub name: String,
+    /// -1 if the server doesn't say.
+    pub size: i64,
+    /// It's a web page.
+    pub page: bool,
+}
+
+/// Asks what's behind `link`, before any of it is downloaded.
+pub async fn look(link: &str, headers: Option<&HeaderSet>) -> Result<Look> {
+    let base = link_base(link);
+    let found = tokio::time::timeout(PROBE_TIMEOUT, probe(link, headers, true)).await.context("the server didn't answer")??;
+    let (size, page) = (found.size, found.page);
+    let name = if extension(&base).is_empty() { found.name(base) } else { base };
+    Ok(Look { name, size, page })
+}
+
+fn link_base(link: &str) -> String {
+    Url::parse(link).ok().and_then(|u| url_base(&u)).unwrap_or_else(|| "download".into())
 }
 
 fn url_base(u: &Url) -> Option<String> {
@@ -37,31 +60,67 @@ fn extension(name: &str) -> &str {
     name.rfind('.').map_or("", |i| &name[i..])
 }
 
-/// A name and extension from the server; `None` if it couldn't be asked.
-async fn probe(link: &str, headers: Option<&HeaderSet>) -> Option<(Option<String>, String)> {
-    let client = httpx::Transfer::for_job().ok()?;
-    let ok = |r: &Response| r.status().as_u16() < 400;
-    let get = || async {
-        let r = httpx::fetch(&client, Method::GET, link, headers, Some("bytes=0-511")).await.ok()?;
-        ok(&r).then_some(r)
-    };
-    let head = httpx::fetch(&client, Method::HEAD, link, headers, None).await.ok().filter(ok);
-    let (mut resp, had_body) = match head {
-        Some(r) => (r, false),
-        None => (get().await?, true),
-    };
-    let name = httpx::header(&resp, "content-disposition").and_then(disposition_name).or_else(|| url_base(resp.url()));
-    let mut ext = httpx::header(&resp, "content-type").map(ext_by_type).unwrap_or_default();
-    if ext.is_empty() {
-        if !had_body {
-            match get().await {
-                Some(r) => resp = r,
-                None => return Some((name, ext)),
-            }
+/// What the server said.
+struct Probed {
+    name: Option<String>,
+    ext: String,
+    size: i64,
+    page: bool,
+}
+
+impl Probed {
+    fn name(self, or: String) -> String {
+        let mut name = self.name.unwrap_or(or);
+        if extension(&name).is_empty() {
+            name.push_str(&self.ext);
         }
-        ext = sniff_ext(&read_prefix(resp).await);
+        name
     }
-    Some((name, ext))
+}
+
+/// Asks the server for a name and extension, and if `measure` for a size.
+async fn probe(link: &str, headers: Option<&HeaderSet>, measure: bool) -> Result<Probed> {
+    let client = httpx::Transfer::for_job()?;
+    let ask = async |method, range| {
+        let r = httpx::fetch(&client, method, link, headers, range).await?;
+        if r.status().as_u16() < 400 { Ok(r) } else { Err(httpx::refused(r.status())) }
+    };
+    let get = || ask(Method::GET, Some("bytes=0-511"));
+    // Not every server answers HEAD.
+    let (mut resp, mut has_body) = match ask(Method::HEAD, None).await {
+        Ok(r) => (r, false),
+        Err(_) => (get().await?, true),
+    };
+    let kind = httpx::header(&resp, "content-type").unwrap_or_default();
+    let mut found = Probed {
+        name: httpx::header(&resp, "content-disposition").and_then(disposition_name).or_else(|| url_base(resp.url())),
+        ext: ext_by_type(kind),
+        size: whole_length(&resp),
+        page: kind.starts_with("text/html") || kind.starts_with("application/xhtml"),
+    };
+    // Some answer HEAD as if there were nothing to have.
+    if !has_body
+        && (found.ext.is_empty() || (measure && found.size <= 0))
+        && let Ok(r) = get().await
+    {
+        if found.size <= 0 {
+            found.size = whole_length(&r);
+        }
+        (resp, has_body) = (r, true);
+    }
+    if found.ext.is_empty() && has_body {
+        found.ext = sniff_ext(&read_prefix(resp).await);
+    }
+    Ok(found)
+}
+
+/// How large the file is that a response has some or all of, or -1.
+fn whole_length(r: &Response) -> i64 {
+    let range = httpx::header(r, "content-range").and_then(|v| v.rsplit_once('/')?.1.parse().ok());
+    match r.status().as_u16() {
+        206 => range.unwrap_or(-1),
+        _ => httpx::content_length(r),
+    }
 }
 
 async fn read_prefix(mut resp: Response) -> Vec<u8> {
@@ -178,7 +237,7 @@ fn sniff_ext(data: &[u8]) -> String {
 }
 
 /// The content type of a file's first bytes.
-fn sniff(d: &[u8]) -> &'static str {
+pub fn sniff(d: &[u8]) -> &'static str {
     const MAGIC: &[(usize, &[u8], &str)] = &[
         (0, b"%PDF-", "application/pdf"),
         (0, b"\x89PNG\r\n\x1a\n", "image/png"),
@@ -286,5 +345,25 @@ mod tests {
         assert_eq!(from_url(&srv.url("/go"), None).await, "n.iso");
         assert_eq!(from_url("http://127.0.0.1:1/opaque", None).await, "opaque");
         assert_eq!(from_url("http://127.0.0.1:1/", None).await, "download");
+    }
+
+    #[tokio::test]
+    async fn looks_at_what_a_link_leads_to() {
+        let srv = serve(|r| match (r.method.as_str(), r.path.as_str()) {
+            (_, "/gone.zip") => Reply::status(404),
+            // No size until it's asked for, then in a range.
+            ("HEAD", "/quiet/x") => Reply::ok("").with("Content-Type", "application/zip"),
+            ("HEAD", "/no-head.zip") => Reply::status(405),
+            (_, "/page") => Reply::ok("<html>").with("Content-Type", "text/html; charset=utf-8"),
+            _ => Reply::file(&r, &vec![7u8; 5000].into()),
+        })
+        .await;
+        let look = async |path: &str| look(&srv.url(path), None).await.map_err(|e| e.to_string());
+        let is = |name: &str, size, page| Ok(Look { name: name.into(), size, page });
+        assert_eq!(look("/dir/a%20b.iso?x=1").await, is("a b.iso", 5000, false));
+        assert_eq!(look("/quiet/x").await, is("x.zip", 5000, false));
+        assert_eq!(look("/no-head.zip").await, is("no-head.zip", 5000, false));
+        assert_eq!(look("/page").await, is("page.html", 6, true));
+        assert_eq!(look("/gone.zip").await, Err("the server answered 404 Not Found".into()));
     }
 }

@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@android:color/white" />
+    <background android:drawable="@drawable/icon_back" />
     <foreground android:drawable="@drawable/icon_front" />
-    <monochrome android:drawable="@drawable/icon_front" />
+    <!-- For a launcher that gives every icon its own colors. -->
+    <monochrome>
+        <inset android:drawable="@drawable/arrow" android:inset="24%" />
+    </monochrome>
 </adaptive-icon>

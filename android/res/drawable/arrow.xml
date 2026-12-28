@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- src/icons/godl.svg. Android tints it for the notification. -->
+<!-- godl in one color: an arrow above water. Android tints it. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp" android:viewportWidth="64" android:viewportHeight="64">
-    <path android:fillColor="#2F81F7" android:pathData="M26,8h12v24h12L32,46 14,32h12zM14,51h36v7H14z" />
+    <path android:pathData="M32,7V36M19.5,23.5L32,36L44.5,23.5"
+        android:strokeColor="#fff" android:strokeWidth="8.5" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M9,51c5.75,0 5.75,-4 11.5,-4s5.75,4 11.5,4 5.75,-4 11.5,-4 5.75,4 11.5,4"
+        android:strokeColor="#fff" android:strokeWidth="7.5" android:strokeLineCap="round" android:strokeLineJoin="round" />
 </vector>

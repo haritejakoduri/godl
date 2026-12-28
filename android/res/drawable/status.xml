@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- godl's own mark, as Android wants it beside the clock: of one colour, with room around it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="68" android:viewportHeight="68">
+    <group android:translateX="2" android:translateY="3">
+        <path android:strokeColor="#fff" android:strokeWidth="8.5" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M32,7v27M19.5,23.5L32,36l12.5,-12.5" />
+        <path android:strokeColor="#fff" android:strokeWidth="7.5" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M9,51c5.75,0 5.75,-4 11.5,-4s5.75,4 11.5,4 5.75,-4 11.5,-4 5.75,4 11.5,4" />
+    </group>
+</vector>

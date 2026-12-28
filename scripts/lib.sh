@@ -48,3 +48,12 @@ cross() {
 summary() {
 	(cd dist && ls -lh $1 | awk '{printf "  %-36s %s\n", $NF, $5}')
 }
+
+newest() { ls -d "$1"/* 2>/dev/null | sort -V | tail -n1 || true; }
+
+# android_sdk sets SDK and TOOLS, its newest build-tools.
+android_sdk() {
+	SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+	TOOLS="${ANDROID_BUILD_TOOLS:-$(newest "$SDK/build-tools")}"
+	[ -d "$TOOLS" ] || { echo "error: no Android SDK with build-tools (set ANDROID_HOME)" >&2; exit 1; }
+}

@@ -2,15 +2,15 @@
 //! through [`Daemon::handle`], as the command line's requests do, so the
 //! page can't do more than they can, or mean something else by it.
 
-use std::{cmp::Reverse, collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use axum::{
     Router,
     body::Body,
     extract::{Path, Query, State},
-    http::StatusCode,
-    response::Response as HttpResponse,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response as HttpResponse},
     routing::{delete, get, post, put},
 };
 use futures_util::StreamExt;
@@ -20,10 +20,11 @@ use serde_json::json;
 use super::{
     Cmd, Daemon, Request, Response,
     files::{self, MAX_TORRENT},
+    run::look_at_video,
 };
 use crate::{
     connections::{Connection, Kind},
-    disk, fileserver, jobreq, limiter, paths,
+    disk, fileserver, format, jobreq, limiter, paths, qr,
     reqhdr::{self, HeaderSet},
     social,
     store::{DEFAULT_WEBUI_PORT, JobOptions, JobStatus, JobType, Settings},
@@ -31,7 +32,7 @@ use crate::{
     urlname,
     version::VERSION,
     webdav,
-    webui::{Broadcaster, Input, OpenRequest, OrStatus, Reply, Source, body, is_media, json},
+    webui::{Broadcaster, Input, OpenRequest, OrStatus, Place, Reply, Source, body, is_media, json},
 };
 
 const BAD_REQUEST: StatusCode = StatusCode::BAD_REQUEST;
@@ -51,6 +52,7 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
     Router::new()
         .route("/api/state", get(state))
         .route("/api/events", get(async |State(w): This| w.events.subscribe().into_response()))
+        .route("/api/preview", post(preview))
         .route("/api/jobs", post(add_jobs))
         .route("/api/jobs/action", post(jobs_action))
         .route("/api/jobs/{id}/files", get(playable_files))
@@ -65,7 +67,9 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .route("/api/connections/{name}", delete(remove_connection))
         .route("/api/webdav/list", get(webdav_list))
         .route("/api/webdav/download", post(webdav_download))
-        .route("/api/share", post(share).delete(unshare))
+        .route("/api/share", post(share).put(change_share).delete(unshare))
+        .route("/api/share/qr", get(share_code))
+        .route("/api/share/password", get(share_password))
         .with_state(Arc::new(Web { d, events, network }))
 }
 
@@ -213,6 +217,11 @@ pub(super) struct AddForm {
     pub preset: String,
     pub format: String,
     pub cookies_from_browser: String,
+    /// Not the list that a video is in.
+    pub single: bool,
+    /// What the page was told one link leads to, so that it needn't be
+    /// found out again.
+    pub title: String,
     pub torrent_files: String,
     pub seed_ratio: f64,
     pub seed_time: String,
@@ -247,8 +256,8 @@ impl AddForm {
                 }
                 let (options, set) = self.headers()?;
                 // Finding a name can mean asking the server.
-                let names = if links.len() == 1 && !output.is_empty() {
-                    vec![String::new()]
+                let names = if links.len() == 1 && (jobreq::names_file(output) || !self.title.is_empty()) {
+                    vec![paths::usable(&paths::base_name(&self.title))]
                 } else {
                     let asking: Vec<_> = links.iter().map(|l| urlname::from_url(l, Some(&set))).collect();
                     futures_util::stream::iter(asking).buffered(8).collect().await
@@ -264,6 +273,10 @@ impl AddForm {
                 }
                 let (mut options, _) = self.headers()?;
                 options.cookies_from_browser = self.cookies_from_browser.trim().into();
+                options.single = self.single;
+                if links.len() == 1 {
+                    options.title = format::truncate(self.title.trim(), 200);
+                }
                 let output = jobreq::output_path(output, "")?;
                 disk::wait(|| std::fs::create_dir_all(&output))?;
                 let outputs = vec![output; links.len()];
@@ -332,6 +345,21 @@ fn seconds(s: &str) -> Result<i64> {
     parse().with_context(|| format!("seed time {s:?} isn't a duration — write it like 30m or 2h"))
 }
 
+/// Answers with what a link leads to, before it's downloaded.
+async fn preview(Input(form): Input<AddForm>) -> Reply {
+    let link = form.links.first().map_or("", |l| l.trim());
+    if !jobreq::is_web(link) {
+        return Err(anyhow!("that doesn't look like a web link")).or_status(BAD_REQUEST);
+    }
+    let (mut options, set) = form.headers().or_status(BAD_REQUEST)?;
+    if form.kind == "url" {
+        return Ok(json(urlname::look(link, Some(&set)).await.or_status(BAD_GATEWAY)?));
+    }
+    options.cookies_from_browser = form.cookies_from_browser.trim().into();
+    options.single = form.single;
+    Ok(json(look_at_video(link, &options, true).await.or_status(BAD_GATEWAY)?))
+}
+
 #[derive(Default, Serialize)]
 struct Outcome {
     started: Vec<String>,
@@ -378,6 +406,12 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
         "retry" => Cmd::Retry,
         "cancel" => Cmd::Cancel,
         "remove" => Cmd::Remove,
+        "seen" => Cmd::Seen,
+        "pause-all" | "resume-all" => {
+            let cmd = if a.action == "pause-all" { Cmd::PauseAll } else { Cmd::ResumeAll };
+            w.ask(Request::new(cmd)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
+            return Ok(json(json!({ "ok": 0, "failed": [] })));
+        }
         other => return Err(anyhow!("unknown action {other:?}")).or_status(BAD_REQUEST),
     };
     let (mut ok, mut failed) = (0, vec![]);
@@ -393,13 +427,24 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
 /// A file of a job that the player can be pointed at.
 #[derive(Clone, Serialize)]
 struct Playable {
-    /// From 1; what the page sends back to play it.
-    file: usize,
+    /// What the page sends back to play it: the same while a torrent is
+    /// being downloaded and once it has finished.
     name: String,
     size: i64,
-    /// Unset for one still being downloaded.
     #[serde(skip)]
-    path: Option<PathBuf>,
+    from: Origin,
+}
+
+#[derive(Clone)]
+enum Origin {
+    /// A running torrent, by the file's place in it.
+    Torrent(usize),
+    Disk(PathBuf),
+}
+
+fn by_name(mut files: Vec<Playable>) -> Vec<Playable> {
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    files
 }
 
 /// The sound and video among them, or all if there is none.
@@ -419,8 +464,12 @@ impl Daemon {
                 bail!("this download hasn't finished yet — it can be played once it has");
             }
             let (_, files) = self.stream_torrent(id, None).await?;
-            let chosen = files.into_iter().filter(|f| !f.skipped);
-            return Ok(chosen.map(|f| Playable { file: f.index + 1, name: f.path, size: f.length, path: None }).collect());
+            // Named as they'll be once it has finished, folder and all.
+            let folder = job.resolved_paths.first().filter(|top| files.iter().any(|f| paths::usable(&f.path) != **top));
+            let name = |f: &str| folder.map_or_else(|| paths::usable(f), |top| format!("{top}/{}", paths::usable(f)));
+            let chosen = files.iter().filter(|f| !f.skipped);
+            let chosen = chosen.map(|f| Playable { name: name(&f.path), size: f.length, from: Origin::Torrent(f.index) });
+            return Ok(by_name(chosen.collect()));
         }
         let mut found = vec![];
         for root in files::roots(&job) {
@@ -428,15 +477,13 @@ impl Daemon {
             files::walk(&root, &mut inside);
             found.extend(inside.into_iter().map(|(path, size)| {
                 let rel = root.parent().and_then(|dir| path.strip_prefix(dir).ok()).unwrap_or(&path);
-                Playable { file: 0, name: files::slashed(rel), size, path: Some(path) }
+                Playable { name: files::slashed(rel), size, from: Origin::Disk(path) }
             }));
         }
         if found.is_empty() {
             bail!("the downloaded file is no longer where godl saved it");
         }
-        found.sort_by(|a, b| a.name.cmp(&b.name));
-        found.iter_mut().zip(1..).for_each(|(f, n)| f.file = n);
-        Ok(found)
+        Ok(by_name(found))
     }
 
     /// What the player's "this job" or "that file on this server" means.
@@ -445,14 +492,20 @@ impl Daemon {
         match req.kind.as_str() {
             "job" => {
                 let files = self.playable(&req.job).await?;
-                let file = match req.file {
-                    0 => media(files).into_iter().max_by_key(|f| (f.size, Reverse(f.file))).context("that job has no files")?,
-                    n => files.into_iter().find(|f| f.file == n).with_context(|| format!("that job has no file #{n}"))?,
+                let options = self.seen(&req.job)?.options;
+                let last = || files.iter().find(|f| options.watched.last().is_some_and(|w| w.file == f.name)).cloned();
+                let file = match req.file.as_str() {
+                    // The one last watched, or else the main one: the
+                    // first of the largest.
+                    "" => last().or_else(|| media(files).into_iter().rev().max_by_key(|f| f.size)).context("that job has no files")?,
+                    name => files.into_iter().find(|f| f.name == name).with_context(|| format!("that job has no file {name:?}"))?,
                 };
-                Ok(match file.path {
-                    Some(p) => Source::file(base(&file.name), p),
-                    None => Source::url(base(&file.name), self.stream_torrent(&req.job, Some(file.file - 1)).await?.0),
-                })
+                let src = match file.from {
+                    Origin::Disk(p) => Source::file(base(&file.name), p),
+                    Origin::Torrent(n) => Source::url(base(&file.name), self.stream_torrent(&req.job, Some(n)).await?.0),
+                };
+                let at = options.left_at(&file.name).unwrap_or_default();
+                Ok(Source { place: Some(Place { job: req.job, file: file.name, at }), ..src })
             }
             "webdav" => {
                 let conn = self.connections.get(&req.conn)?;
@@ -629,6 +682,31 @@ async fn share(State(w): This, Input(s): Input<ShareForm>) -> Reply {
     };
     start.await.or_status(BAD_REQUEST)?;
     Ok(json(w.d.share_state()))
+}
+
+#[derive(Deserialize)]
+struct ShareChange {
+    allow_write: bool,
+}
+
+async fn change_share(State(w): This, Input(c): Input<ShareChange>) -> Reply {
+    w.d.of_share(|s| s.allow_write(c.allow_write)).or_status(NOT_FOUND)?;
+    Ok(json(w.d.share_state()))
+}
+
+/// A picture of the shared folder's address for another phone's camera:
+/// `i` says which of its addresses.
+async fn share_code(State(w): This, Query(q): Params) -> Reply {
+    let i: usize = q.get("i").and_then(|i| i.parse().ok()).unwrap_or_default();
+    let link = w.d.of_share(|s| s.urls().get(i).map(|u| s.link(u))).or_status(NOT_FOUND)?;
+    let svg = link.and_then(|l| qr::svg(&l)).context("no such address").or_status(NOT_FOUND)?;
+    Ok(([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "no-store")], svg).into_response())
+}
+
+/// For the page to show when it's asked to.
+async fn share_password(State(w): This) -> Reply {
+    let password = w.d.of_share(|s| s.password.clone()).or_status(NOT_FOUND)?;
+    Ok(json(json!({ "password": password })))
 }
 
 async fn unshare(State(w): This) -> HttpResponse {

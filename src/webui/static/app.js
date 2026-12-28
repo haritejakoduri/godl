@@ -4,6 +4,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
+const page = document.body;
 const el = (tag, props = {}, ...kids) => {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
@@ -15,35 +16,12 @@ const el = (tag, props = {}, ...kids) => {
   for (const kid of kids) if (kid != null) e.append(kid);
   return e;
 };
-
-// A pictogram from the sheet at the top of the page.
-function icon(name, cls) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('class', cls ? 'i ' + cls : 'i');
-  svg.setAttribute('aria-hidden', 'true');
-  setIcon(svg, name);
-  return svg;
-}
-// Its shape is copied. Drawn by way of <use>, it loses its colour in some
-// phones' web views, and a long list takes longer.
-function setIcon(svg, name) {
-  const from = $('i-' + name);
-  svg.setAttribute('viewBox', from.getAttribute('viewBox'));
-  svg.replaceChildren(from.firstElementChild.cloneNode());
-}
-const button = (label, name, onclick, cls = '') => el('button', { type: 'button', class: 'btn ' + cls, onclick }, name ? icon(name) : null, label);
-
-// Fills a bar this far, from 0 to 1, or shows it as busy where `part` is
-// null. The fill is a new one when that changes, or it would slide over
-// from where the other left it.
-function setBar(bar, part) {
-  const busy = part === null;
-  if (!bar.firstChild || bar.classList.contains('busy') !== busy) {
-    bar.classList.toggle('busy', busy);
-    bar.replaceChildren(el('i'));
-  }
-  bar.firstChild.style.transform = busy ? '' : 'scaleX(' + part + ')';
-}
+const svgEl = (tag, props = {}, ...kids) => {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(props)) e.setAttribute(k, v);
+  e.append(...kids);
+  return e;
+};
 
 // Phones that no longer get updates have a web view from 2020.
 if (!Element.prototype.replaceChildren) {
@@ -52,7 +30,33 @@ if (!Element.prototype.replaceChildren) {
     this.append(...nodes);
   };
 }
+
+// A pictogram from the sheet at the top of the page. Its shape is copied:
+// drawn by way of <use>, it loses its colour in some phones' web views, and
+// a long list takes longer.
+function setIcon(svg, name) {
+  const from = $('i-' + name).cloneNode(true);
+  svg.setAttribute('viewBox', from.getAttribute('viewBox'));
+  svg.replaceChildren(...from.childNodes);
+}
+function icon(name) {
+  const svg = svgEl('svg', { class: 'i', 'aria-hidden': 'true' });
+  setIcon(svg, name);
+  return svg;
+}
 document.querySelectorAll('.i > use').forEach((u) => setIcon(u.parentNode, u.getAttribute('href').slice(3)));
+
+const button = (label, name, onclick, cls = 'chip') => el('button', { type: 'button', class: cls, onclick }, name ? icon(name) : null, label);
+const round = (label, name, onclick, cls = '') => el('button', { type: 'button', class: 'rb ' + cls, 'aria-label': label, title: label, onclick }, icon(name));
+
+// The coloured tile that says what kind of thing something is.
+const KIND_ICON = { film: 'film', note: 'note', picture: 'picture', doc: 'doc', zip: 'zip', disc: 'disc', app: 'app', torrent: 'torrent', folder: 'folder', file: 'file', server: 'server' };
+function setTile(tile, what) {
+  tile.dataset.k = what;
+  setIcon(tile.firstChild, KIND_ICON[what]);
+}
+const tile = (what) => el('span', { class: 't', 'data-k': what, 'aria-hidden': 'true' }, icon(KIND_ICON[what]));
+const tick = () => el('span', { class: 'tick', 'aria-hidden': 'true' }, icon('check'));
 
 // Lists can hold thousands, which would take a phone seconds to draw. They
 // grow by this many whenever their end comes near, which `end`, put after
@@ -81,27 +85,37 @@ function growing(tag, draw) {
 }
 
 // ---------- text ----------
+//
+// Sizes and times are written as the terminal, the tray and the phone's
+// messages write them: see src/format.rs and src/summary.rs.
 
 function sized(n) {
-  if (!(n > 0)) return ['0', 'B'];
-  const u = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  if (!(n >= 1024)) return [String(Math.max(0, Math.floor(n || 0))), 'B'];
+  const u = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
   let i = 0;
-  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return [i === 0 ? String(n) : n.toFixed(n < 10 ? 1 : 0), u[i]];
+  for (n /= 1024; n >= 1024 && i < u.length - 1; n /= 1024) i++;
+  return [n.toFixed(n < 99.95 ? 1 : 0), u[i]];
 }
 const bytes = (n) => sized(n).join('\u00a0');   // never apart at the end of a line
 const rate = (n) => bytes(n) + '/s';
 const count = (n, one, many) => n + ' ' + (n === 1 ? one : many || one + 's');
 const joined = (parts) => parts.filter(Boolean).join(' · ');
 
-// Nobody needs to know to the second when it's hours away.
-function span(s) {
-  if (s < 60) return Math.max(1, Math.round(s)) + ' s';
-  const m = Math.round(s / 60);
-  if (m < 60) return m + ' min';
-  const h = Math.floor(m / 60);
-  if (h < 24) return h + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
-  return count(Math.round(h / 24), 'day');
+function left(s) {
+  const m = Math.floor((s + 30) / 60);
+  if (s < 100) return Math.max(1, Math.round(s)) + ' s left';
+  if (m < 100) return m + ' min left';
+  if (m >= 2880) return Math.floor(m / 1440) + ' days left';
+  return Math.floor(m / 60) + ' h ' + (m % 60 ? (m % 60) + ' min ' : '') + 'left';
+}
+function ago(t) {
+  const now = new Date(), then = new Date(t * 1000), s = (now - then) / 1000;
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(then).setHours(0, 0, 0, 0)) / 864e5);
+  if (s < 90) return 'just now';
+  if (s < 3570) return Math.round(s / 60) + ' min ago';
+  if (!days || s < 6 * 3600) return Math.round(s / 3600) + ' h ago';
+  if (days < 7) return days === 1 ? 'yesterday' : days + ' days ago';
+  return then.toLocaleDateString([], { day: 'numeric', month: 'short', year: then.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
 }
 function clock(s) {
   if (!(s >= 0) || !isFinite(s)) return '0:00';
@@ -110,7 +124,7 @@ function clock(s) {
   const mm = h ? String(m).padStart(2, '0') : String(m);
   return (h ? h + ':' : '') + mm + ':' + String(sec).padStart(2, '0');
 }
-const percent = (done, total) => Math.floor((done / total) * 100) + '%';
+const percent = (done, total) => Math.min(100, Math.floor((done / total) * 100)) + '%';
 
 // Whether keys pressed there are for what's written or set in it.
 const inField = (node) => /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName) && !/^(checkbox|radio)$/.test(node.type);
@@ -127,13 +141,18 @@ const TYPES = Object.entries({
   film: 'mkv mp4 m4v webm avi mov ts m2ts mpg mpeg wmv flv 3gp ogv vob',
   note: 'mp3 flac m4a m4b ogg opus oga wav aac wma aiff ape',
   picture: 'jpg jpeg png gif webp avif heic bmp tif tiff svg raw dng cr2 nef psd',
-  archive: 'zip tar gz tgz bz2 xz txz zst 7z rar lz lz4 cab',
+  zip: 'zip tar gz tgz bz2 xz txz zst 7z rar lz lz4 cab',
   disc: 'iso img dmg vhd vhdx vmdk qcow2 wim',
   app: 'exe msi deb rpm apk appimage flatpak snap pkg jar msix xapk',
   doc: 'pdf epub mobi azw3 txt md doc docx odt rtf xls xlsx ods csv ppt pptx odp html json xml srt vtt',
 }).reduce((map, [type, exts]) => { exts.split(' ').forEach((x) => map.set(x, type)); return map; }, new Map());
 const typeOf = (name) => { const m = /\.([a-z0-9]{1,8})$/i.exec(name); return (m && TYPES.get(m[1].toLowerCase())) || ''; };
 const isMedia = (type) => type === 'film' || type === 'note';
+const KIND_WORD = { film: 'Video', note: 'Sound', picture: 'Picture', doc: 'Document', zip: 'Archive', disc: 'Disc image', app: 'App', torrent: 'Torrent', folder: 'Folder', file: 'File' };
+
+// What this browser remembers between visits, or not if it doesn't want to.
+const prefs = (() => { try { return JSON.parse(localStorage.getItem('godl') || '{}'); } catch { return {}; } })();
+function savePrefs() { try { localStorage.setItem('godl', JSON.stringify(prefs)); } catch { /* not kept */ } }
 
 // ---------- talking to godl ----------
 
@@ -146,10 +165,10 @@ async function api(method, path, body, raw) {
   try {
     resp = await fetch(path, opts);
   } catch {
-    throw new Error("Can’t reach godl. Is it still running?");
+    throw new Error('Can’t reach godl. Is it still running?');
   }
   if (resp.status === 401) {
-    banner('This page has to sign in again. Run "godl web" in a terminal to open it afresh.');
+    banner('This page has to sign in again. Run “godl web” in a terminal to open it afresh.');
     throw new Error('Not signed in.');
   }
   const data = await resp.json().catch(() => ({}));
@@ -159,39 +178,26 @@ async function api(method, path, body, raw) {
 
 // What's wrong with the page as a whole; stays until it's put right.
 function banner(text) {
+  if ($('banner').textContent === text) return;
   $('banner').textContent = text;
   $('banner').hidden = !text;
 }
 
 // What became of something just done. Goes by itself.
 function toast(text, bad) {
-  const t = el('div', { class: bad ? 'toast err' : 'toast' }, icon(bad ? 'alert' : 'check'), el('span', { text }));
+  const t = el('div', { class: bad ? 'gl toast err' : 'gl toast' }, icon(bad ? 'alert' : 'check'), el('span', { text }));
+  t.at = Date.now();
   t.addEventListener('click', () => t.remove());
   $('toasts').append(t);
   while ($('toasts').children.length > 3) $('toasts').firstChild.remove();
   setTimeout(() => t.remove(), bad ? 9000 : 4000);
 }
+const sorry = (err) => toast(err.message, true);
 
-function say(node, text, kind) {
+function say(node, text, how) {
   node.textContent = text || '';
-  node.classList.toggle('err', kind === 'err');
-  node.classList.toggle('ok', kind === 'ok');
-}
-
-// Asks before what can't be undone. Answers with the value of the button
-// chosen, or with nothing.
-function ask(title, text, choices) {
-  const d = $('ask');
-  $('ask-title').textContent = title;
-  $('ask-text').textContent = text;
-  return new Promise((done) => {
-    const close = (v) => { done(v); if (d.close) d.close(); else d.removeAttribute('open'); };
-    const buttons = choices.map(([label, value, cls]) => button(label, '', () => close(value), cls));
-    $('ask-acts').replaceChildren(...buttons, button('Cancel', '', () => close()));
-    d.onclose = () => done();
-    d.onclick = (e) => { if (e.target === d) close(); };
-    if (d.showModal) d.showModal(); else d.setAttribute('open', '');
-  });
+  node.classList.toggle('err', how === 'err');
+  node.classList.toggle('ok', how === 'ok');
 }
 
 const state = {
@@ -213,27 +219,115 @@ const state = {
 // too: on a phone, Back is how such things are closed.
 
 const layers = [];
-let leaving = false;
+let leaving = null;   // what to do once the step back has been taken
 function openLayer(close) {
   layers.push(close);
   history.pushState({ layer: layers.length }, '');
 }
+// Answers once it's closed and the history is where it was, so that what
+// comes next may take a step of its own.
 function closeLayer() {
-  if (!layers.length || leaving) return;
-  leaving = true;
-  history.back();
+  if (!layers.length) return Promise.resolve();
+  if (!leaving) {
+    leaving = {};
+    leaving.over = new Promise((done) => (leaving.done = done));
+    history.back();
+  }
+  return leaving.over;
 }
 window.addEventListener('popstate', (e) => {
-  leaving = false;
-  const left = (e.state && e.state.layer) || 0;
-  while (layers.length > left) layers.pop()();
+  const stay = (e.state && e.state.layer) || 0;
+  while (layers.length > stay) layers.pop()();
+  const { done } = leaving || {};
+  leaving = null;
+  if (done) done();
+});
+
+// Asks before what can't be undone, or for something that's needed.
+// Answers with the value of the button chosen, or with nothing.
+function ask(title, text, choices, more) {
+  const d = $('ask');
+  $('ask-title').textContent = title;
+  $('ask-text').textContent = text;
+  $('ask-more').replaceChildren(...(more || []));
+  return new Promise((done) => {
+    let answer;
+    const by = document.activeElement;
+    const close = (v) => { answer = v; closeLayer(); };
+    $('ask-acts').replaceChildren(
+      ...choices.map(([label, value, cls]) => button(label, '', () => close(value), cls || 'chip')),
+      button('Cancel', '', () => close(), 'quiet'));
+    d.onclick = (e) => { if (e.target === d) close(); };
+    d.oncancel = (e) => { e.preventDefault(); close(); };
+    ask.close = close;
+    openLayer(() => {
+      if (d.close) d.close(); else d.removeAttribute('open');
+      if (by && by.isConnected) by.focus({ preventScroll: true });
+      done(answer);
+    });
+    if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+  });
+}
+const asking = () => $('ask').hasAttribute('open');
+
+// A menu beside the button that opens it. Its items are
+//   {text, icon, note, on, bad, do}   something to do or, with `on`, to choose
+//   {text, note, more}                more() has the items to show instead
+//   'Text'                            what the ones below it are
+//   null                              a line between two groups
+// `now` is for what a browser only allows during the tap itself.
+let menuBy = null;
+function openMenu(by, items) {
+  const m = $('menu');
+  menuBy = by;
+  fillMenu(items);
+  $('shade').hidden = m.hidden = false;
+  by.setAttribute('aria-expanded', 'true');
+  openLayer(() => {
+    $('shade').hidden = m.hidden = true;
+    by.removeAttribute('aria-expanded');
+    if (by.isConnected) by.focus({ preventScroll: true });
+  });
+  placeMenu();
+}
+function fillMenu(items) {
+  $('menu').replaceChildren(...items.map((it) => {
+    if (!it) return el('hr');
+    if (typeof it === 'string') return el('p', { text: it });
+    const choice = it.on !== undefined;
+    return el('button', {
+      type: 'button', role: choice ? 'menuitemradio' : 'menuitem', 'aria-checked': choice ? String(it.on) : null, class: it.bad ? 'bad' : '',
+      onclick: () => {
+        if (it.more) { fillMenu(it.more()); placeMenu(); return; }
+        if (it.now) it.do();
+        closeLayer().then(() => it.now || it.do());
+      },
+    }, it.icon ? icon(it.icon) : null, el('span', { text: it.text }), it.note ? el('small', { text: it.note }) : null,
+    it.on ? icon('check') : it.more ? icon('next') : null);
+  }));
+}
+function placeMenu() {
+  const m = $('menu'), at = menuBy.getBoundingClientRect(), w = page.clientWidth, h = window.innerHeight;
+  const y = Math.min(at.bottom + 8, h - m.offsetHeight - 12);
+  m.style.right = Math.max(12, w - at.right) + 'px';
+  m.style.top = Math.max(12, y) + 'px';
+  const first = m.querySelector('[aria-checked=true]') || m.querySelector('button');
+  first.focus({ preventScroll: true });
+}
+$('shade').addEventListener('click', closeLayer);
+window.addEventListener('resize', () => { if (!$('menu').hidden) closeLayer(); });
+$('menu').addEventListener('keydown', (e) => {
+  const all = [...$('menu').querySelectorAll('button')], i = all.indexOf(document.activeElement);
+  const to = { ArrowDown: i + 1, ArrowUp: i - 1 + all.length, Home: 0, End: all.length - 1 }[e.key];
+  if (to !== undefined) { e.preventDefault(); all[to % all.length].focus(); }
+  if (e.key === 'Tab') { e.preventDefault(); closeLayer(); }
 });
 
 // ---------- where the page is ----------
 
-const VIEWS = { downloads: 'Downloads', new: 'Add download', remote: 'Servers', share: 'Share a folder', settings: 'Settings' };
+const VIEWS = { downloads: 'Downloads', new: 'Add a download', remote: 'Servers', share: 'Share', settings: 'Settings' };
 // Wide enough to open a download beside the list, as in app.css.
-const beside = window.matchMedia('(min-width: 1280px)');
+const beside = window.matchMedia('(min-width: 1240px)');
 
 let here = { view: '', at: [], hash: '' };
 const trail = [];            // the addresses back to the first
@@ -258,19 +352,25 @@ function goUp() {
   const up = address(here.view, ...here.at.slice(0, -1));
   if (trail[trail.length - 2] === up) history.back(); else go(up, true);
 }
+// Out of the form for a new download, to where it was opened from.
+function goBack() {
+  if (trail.length > 1) history.back(); else go('#downloads', true);
+}
 
 function show() {
   const from = here;
   here = route();
-  if ($('ask').open) $('ask').close();
   if (replacing) trail.pop();
   replacing = false;
   if (trail[trail.length - 2] === here.hash) trail.pop();
   else if (trail[trail.length - 1] !== here.hash) trail.push(here.hash);
 
   const { view, at } = here;
-  document.body.dataset.view = view;
+  page.dataset.view = view;
   for (const v of Object.keys(VIEWS)) $('view-' + v).hidden = v !== view;
+  // What was said on the last screen would only be in the way on this one,
+  // except for what led here.
+  if (view !== from.view) for (const t of [...$('toasts').children]) if (Date.now() - t.at > 600) t.remove();
   document.querySelectorAll('.nav a[data-view]').forEach((a) => {
     if (a.dataset.view === view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
@@ -279,44 +379,80 @@ function show() {
   if (!still) scrolls.set(from.hash, from.view === 'downloads' && from.at.length ? 0 : window.scrollY);
 
   openDetail(view === 'downloads' ? at[0] || null : null);
-  openFolder(view === 'remote' ? at : []);
+  if (view === 'remote') openFolder(at);
   if (view === 'settings' && from.view !== view) fillSettings();
-  if (view === 'new' && from.view !== view && window.matchMedia('(hover: hover)').matches) $('new-links').focus();
+  if (view === 'share' && from.view !== view) openShare();
+  if (view === 'new' && from.view !== view) openNew();
+  settle(view !== from.view);
   renderHead();
   if (!still) window.scrollTo(0, scrolls.get(here.hash) || 0);
 }
 window.addEventListener('hashchange', show);
-beside.addListener(() => renderHead());
+window.addEventListener('scroll', () => page.classList.toggle('scrolled', window.scrollY > 6), { passive: true });
+beside.addListener(() => { settle(true); renderHead(); });
+
+// How high the water stands depends on what there is to show. On its own,
+// that never changes while someone's looking at the list, or it would jump
+// away under their finger when the last download is done.
+function settle(moved) {
+  const { view, at } = here, none = state.loaded && !state.jobs.size;
+  const busy = [...state.jobs.values()].some((j) => !over(j) && (j.status !== 'failed'));
+  if (moved || busy || none) page.classList.toggle('calm', !busy);
+  page.classList.toggle('fresh-start', view === 'downloads' && none);
+  page.classList.toggle('alone', view === 'downloads' && at.length > 0 && !beside.matches);
+  page.classList.toggle('beside', view === 'downloads' && at.length > 0 && beside.matches);
+  $('start').hidden = !none;
+  $('list').hidden = !state.loaded || none;
+  if (state.loaded && page.classList.contains('loading')) requestAnimationFrame(() => page.classList.remove('loading'));
+}
 
 function renderHead() {
   const { view, at } = here;
-  const alone = view === 'downloads' && at.length > 0 && !beside.matches;
-  const folder = view === 'remote' && at.length > 0;
-  $('title').textContent = alone ? 'Download' : folder ? at[at.length - 1] : VIEWS[view];
-  $('back').hidden = !(alone || folder);
-  $('job-tools').hidden = view !== 'downloads' || alone || state.jobs.size === 0;
-  $('browse-tools').hidden = !folder;
-  document.title = view === 'downloads' ? 'godl' : $('title').textContent + ' – godl';
+  $('title').textContent = VIEWS[view];
+  $('job-tools').hidden = view !== 'downloads';
+  $('browse-tools').hidden = view !== 'remote';
+  $('browse-find').hidden = $('browse-more').hidden = !at.length;
+  $('share-tools').hidden = view !== 'share' || !state.share;
+  renderSearch();
+  renderTitle();
 }
-$('back').addEventListener('click', goUp);
+// What the browser's tab says: how far it all is, while something's coming.
+function renderTitle() {
+  let done = 0, total = 0;
+  for (const j of state.jobs.values()) {
+    if (j.status === 'active' && j.total > 0) { done += Math.min(j.done, j.total); total += j.total; }
+  }
+  const how = total ? percent(done, total) + ' · ' : '';
+  const text = how + (here.view === 'downloads' ? 'godl' : VIEWS[here.view] + ' – godl');
+  if (document.title !== text) document.title = text;
+}
 
 // The section already on show goes back to its top.
 document.querySelectorAll('.nav a').forEach((a) => a.addEventListener('click', () => {
   if (a.getAttribute('href') === here.hash) window.scrollTo(0, 0);
 }));
 
-// How much fits depends on what else is open, not only on the screen.
-if (window.ResizeObserver) {
-  const watch = (node, apply) => new ResizeObserver(([e]) => apply(e.contentRect.width)).observe(node);
-  watch($('head'), (w) => $('head').classList.toggle('tight', w < 620));
-  watch($('list'), (w) => $('list').classList.toggle('wide', w >= 900));
-}
-
 // Where there's no room for a search box it opens over the header.
-for (const id of ['job-find', 'browse-find']) {
-  const box = $(id), input = box.querySelector('input');
-  input.addEventListener('focus', () => box.classList.add('open'));
-  input.addEventListener('blur', () => box.classList.toggle('open', !!input.value));
+const searches = [$('job-find'), $('browse-find')];
+function renderSearch() {
+  for (const box of searches) {
+    const input = box.querySelector('input');
+    box.classList.toggle('filled', !!input.value);
+    box.classList.toggle('open', !!input.value || document.activeElement === input);
+  }
+  $('head').classList.toggle('searching', searches.some((b) => b.classList.contains('open') && !b.hidden && !b.parentNode.hidden));
+}
+function endSearch(box) {
+  const input = box.querySelector('input');
+  if (input.value) { input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); }
+  input.blur();
+  renderSearch();
+}
+for (const box of searches) {
+  for (const what of ['focusin', 'focusout', 'input']) box.addEventListener(what, renderSearch);
+  const wipe = box.querySelector('.wipe');
+  wipe.addEventListener('mousedown', (e) => e.preventDefault());   // it's not to close before it's been clicked
+  wipe.addEventListener('click', (e) => { e.preventDefault(); endSearch(box); });
 }
 
 // ---------- live feed ----------
@@ -340,24 +476,28 @@ function connectFeed() {
 // A hidden page needs no updates, and with nobody watching the daemon
 // stops making them.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) { connectFeed(); return; }
-  leaveFeed();
-  trace.length = 0;
+  if (document.hidden) leaveFeed(); else connectFeed();
+  stillWater(document.hidden);
 });
 
-// ---------- selecting from a list ----------
+// ---------- choosing from a list ----------
 //
-// Tick a box, and shift-click another to tick (or untick) everything in
+// Tick one, and shift-click another to tick (or untick) everything in
 // between. Whether shift is held is noted on pointerdown: the click that a
 // <label> passes on to its box doesn't reliably say.
 
 let shiftHeld = false;
 document.addEventListener('pointerdown', (e) => { shiftHeld = e.shiftKey; }, true);
 document.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') shiftHeld = e.shiftKey; }, true);
+// Firefox lets a click with shift on a label do nothing to its box.
+document.addEventListener('click', (e) => {
+  const label = e.shiftKey && !e.target.closest('input, button, a') && e.target.closest('label');
+  if (label && label.control) { e.preventDefault(); label.control.click(); }
+});
 
 // A ring shows where the keyboard is; after a tap it's only in the way.
-document.addEventListener('keydown', () => document.documentElement.classList.add('keys'), true);
-document.addEventListener('pointerdown', () => document.documentElement.classList.remove('keys'), true);
+document.addEventListener('keydown', () => page.classList.add('keys'), true);
+document.addEventListener('pointerdown', () => page.classList.remove('keys'), true);
 
 // Sets everything from the last one touched to this one, or this one
 // alone if shift isn't held.
@@ -375,10 +515,204 @@ function set(row, key, value, apply) {
   apply(value);
 }
 
+// A few choices side by side, of which one is on: [value, label].
+function choices(box, list, now, pick) {
+  box.pick = pick;
+  const key = JSON.stringify(list);
+  if (box.key !== key) {
+    box.key = key;
+    box.setAttribute('role', 'radiogroup');
+    box.replaceChildren(...list.map(([value, label]) => el('button', { type: 'button', role: 'radio', class: 'chip', text: label, onclick: () => box.pick(value) })));
+  }
+  [...box.children].forEach((b, i) => b.setAttribute('aria-checked', String(list[i][0] === now)));
+}
+
+// ---------- the water ----------
+//
+// Its surface is the speed of the last seconds, with waves on it. The whole
+// of it is one shape that moves to the left. It's drawn twice a second, for
+// a while ahead, and only slid along in between, which costs next to
+// nothing. With nothing going on it stands still.
+
+const FLOW = 26;      // how far it moves in a second
+const LAG = 1.5;      // how far behind its right end is, where everything is known by then
+const AHEAD = 5;      // for how many seconds more it's drawn
+const HIGH = 96;      // as in app.css
+const CALM = 0.15;    // how high its waves are with nothing going on
+
+const flow = {
+  trace: [],          // {t, v, raw, amp}: when, the speed evened out and as it was, how high the waves are
+  speed: 0, busy: false,
+  top: 0, peak: 0,    // the speed that reaches the top, and where that is while it changes
+  clock: 0, since: 0, // its own time, which stands still when it does
+  w: 0, timer: 0, frame: 0, slide: null,
+};
+const lessMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const flowTime = () => flow.clock + (flow.since ? (performance.now() - flow.since) / 1000 : 0);
+
+function setFlow(speed, busy) {
+  Object.assign(flow, { speed, busy });
+  page.classList.toggle('flowing', busy && !lessMotion.matches);
+  if (busy ? !flow.timer : !flow.trace.length) tickWater();
+}
+
+function tickWater() {
+  const { trace, speed, busy } = flow, still = lessMotion.matches;
+  if (still) trace.length = 0;
+  if (busy && !flow.timer && !still && !document.hidden) {
+    flow.since = performance.now();
+    flow.timer = setInterval(tickWater, 500);
+  }
+  const t = flowTime(), last = trace[trace.length - 1];
+  const near = (from, to, by, enough) => (Math.abs(to - from) < enough ? to : from + (to - from) * by);
+  const want = busy ? (speed > 0 ? 1 : 0.5) : CALM;
+  trace.push({ t, raw: speed, v: last ? near(last.v, speed, 0.3, 512) : speed, amp: last ? near(last.amp, want, 0.2, 0.01) : want });
+  while (trace.length > 2 && trace[1].t < t - Math.max(90, flow.w / FLOW + LAG)) trace.shift();
+  // What counts as fast is what the last minute and a half has seen, with
+  // some room above: changing it means drawing all the time for a moment.
+  const max = trace.reduce((m, p) => Math.max(m, p.v), 0);
+  if (max > flow.top || (max > 0 && max < flow.top * 0.45)) flow.top = max * 1.25;
+  if (!last) flow.peak = flow.top;
+  if (flow.timer && !busy && trace.every((p) => !p.v && p.amp === CALM)) stopWater();
+  drawWater();
+  if (pointed !== null) renderSpeed(true);
+}
+function stopWater() {
+  clearInterval(flow.timer);
+  Object.assign(flow, { clock: flowTime(), since: 0, timer: 0 });
+}
+function stillWater(on) {
+  if (on) { stopWater(); flow.trace.length = 0; } else tickWater();
+}
+
+function drawWater() {
+  cancelAnimationFrame(flow.frame);
+  const { trace, w } = flow;
+  if (!trace.length || !w) return;
+  const off = flow.top - flow.peak;
+  flow.peak = Math.abs(off) < flow.top * 0.01 || !flow.timer ? flow.top : flow.peak + off * 0.06;
+  const from = (flowTime() - LAG) * FLOW - w, gap = w > 900 ? 8 : 6;
+  let d = '', i = 0;
+  for (let k = Math.floor(from / gap); k * gap <= from + w + AHEAD * FLOW + gap; k++) {
+    const u = k * gap, t = u / FLOW;
+    while (i < trace.length - 2 && trace[i + 1].t <= t) i++;
+    const a = trace[i], b = trace[i + 1] || a, part = b.t > a.t ? Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t))) : 1;
+    const mix = (key) => a[key] + (b[key] - a[key]) * part;
+    const high = 0.08 + (flow.peak ? 0.54 * Math.min(1.1, mix('v') / flow.peak) : 0) + 0.02 * Math.sin(u / 40)
+      + mix('amp') * (0.17 * Math.sin(u / 58) + 0.1 * Math.sin(u / 31 + 1.3) + 0.035 * Math.sin(u / 15 + 2.1));
+    d += (d ? 'L' : 'M') + (u - from).toFixed(1) + ' ' + (HIGH * (1 - high)).toFixed(1);
+  }
+  const near = $('near'), [body, line] = near.children;
+  line.setAttribute('d', d);
+  body.setAttribute('d', d + 'V' + HIGH + 'H-8Z');
+  if (flow.slide) flow.slide.cancel();
+  flow.slide = null;
+  if (!flow.timer) return;
+  if (flow.peak !== flow.top) { flow.frame = requestAnimationFrame(drawWater); return; }
+  flow.slide = near.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(' + -AHEAD * FLOW + 'px)' }], { duration: AHEAD * 1000, fill: 'forwards' });
+}
+
+// The one behind comes round again every 780.
+function widen() {
+  const w = page.clientWidth;
+  if (w === flow.w) return;
+  flow.w = w;
+  $('near').setAttribute('width', w + AHEAD * FLOW + 16);
+  const far = $('far'), wide = w + 780;
+  far.setAttribute('width', wide);
+  let d = '';
+  for (let x = 0; x <= wide + 10; x += 10) {
+    const a = (x / 780) * 2 * Math.PI;
+    d += (d ? 'L' : 'M') + x + ' ' + (HIGH * (0.4 - 0.12 * Math.sin(a * 3 + 0.6) - 0.07 * Math.sin(a * 5 + 2) - 0.02 * Math.sin(a * 11))).toFixed(1);
+  }
+  far.firstElementChild.setAttribute('d', d + 'V' + HIGH + 'H0Z');
+  drawWater();
+}
+widen();
+window.addEventListener('resize', widen);
+
+// ---------- the speed ----------
+//
+// Pointing at the surface reads out what it was at that moment.
+
+let pointed = null;   // how far across the page
+
+function sumUp() {
+  const s = { down: 0, up: 0, active: 0, queued: 0, paused: 0, seeding: 0, left: 0 };
+  for (const j of state.jobs.values()) {
+    s.down += j.speed || 0;
+    s.up += j.upload || 0;
+    if (s[j.status] !== undefined) s[j.status]++;
+    if (j.status === 'active') s.left = j.eta < 0 || s.left < 0 ? -1 : Math.max(s.left, j.eta);
+  }
+  return s;
+}
+function headline(s) {
+  const going = [s.active && s.active + ' on the way', s.queued && s.queued + ' waiting'].filter(Boolean).join(', ');
+  const text = going || (s.seeding ? s.seeding + ' uploading' : s.paused ? 'Everything is paused' : 'Nothing on the way');
+  return s.active && s.left >= 0 ? text + ' · ' + left(s.left) : text;
+}
+
+let readAt = 0, readLater = 0;
+function renderSpeed(now) {
+  const s = sumUp();
+  const speed = s.active ? s.down : s.up;
+  setFlow(speed, s.active > 0 || s.up > 0);
+  const act = s.active || s.queued ? 'pause' : s.paused ? 'play' : '';
+  $('all').hidden = !act;
+  set(allLast, 'act', act, () => {
+    if (!act) return;
+    const label = act === 'pause' ? 'Pause all' : 'Resume all';
+    setIcon($('all').firstElementChild, act);
+    $('all').title = label;
+    $('all').setAttribute('aria-label', label);
+  });
+  let value = speed, text = headline(s);
+  if (pointed !== null && flow.timer) {
+    const t = flowTime() - LAG - (flow.w - pointed) / FLOW;
+    const at = flow.trace.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
+    value = at.raw;
+    text = Math.max(1, Math.round(flowTime() - at.t)) + ' s ago';
+  } else if (!now && Date.now() < readAt + 900) {
+    // Twice a second is too fast to read. This may have been the last word, though.
+    readLater = readLater || setTimeout(renderSpeed, readAt + 900 - Date.now(), true);
+    return;
+  }
+  clearTimeout(readLater);
+  readLater = 0;
+  readAt = Date.now();
+  const [n, unit] = value > 0 ? sized(value) : ['0', 'MiB'];
+  set(allLast, 'n', n, (v) => { $('v-n').textContent = v; $('v-n').parentNode.classList.toggle('long', v.length > 3 && !v.includes('.')); });
+  set(allLast, 'unit', unit + '/s', (v) => ($('v-u').textContent = v));
+  set(allLast, 'text', text, (v) => ($('v-cap').textContent = v));
+}
+const allLast = { last: {} };
+
+$('all').addEventListener('click', async () => {
+  const go = allLast.last.act === 'play';
+  try { await api('POST', 'api/jobs/action', { ids: [], action: go ? 'resume-all' : 'pause-all' }); } catch (err) { sorry(err); }
+});
+
+function pointAt(x) {
+  pointed = x;
+  $('at').hidden = x === null;
+  if (x !== null) $('at').style.transform = 'translateX(' + x + 'px)';
+  renderSpeed(true);
+}
+$('top').addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'mouse' || here.view !== 'downloads') return;
+  const at = $('surf').getBoundingClientRect();
+  const on = flow.timer > 0 && e.clientY >= at.top && e.clientY <= at.bottom && !e.target.closest('button, input');
+  if (on || pointed !== null) pointAt(on ? e.clientX : null);
+});
+$('top').addEventListener('pointerleave', () => { if (pointed !== null) pointAt(null); });
+
 // ---------- downloads ----------
 
-const WORDS = { active: 'Downloading', queued: 'Waiting', paused: 'Paused', seeding: 'Seeding', failed: 'Failed', completed: 'Finished', canceled: 'Canceled' };
+const WORDS = { active: 'On the way', queued: 'Waiting', paused: 'Paused', failed: 'Failed', completed: 'Ready to open', seeding: 'Uploading', canceled: 'Canceled' };
 const over = (j) => j.status === 'completed' || j.status === 'canceled';
+// Here to be opened, which one that's being uploaded to others is too.
+const ready = (j) => j.status === 'completed' || j.status === 'seeding';
 
 function jobName(j) {
   if (j.name) return j.name;
@@ -394,27 +728,42 @@ function jobName(j) {
 }
 
 function jobFrom(j) {
-  if (j.type === 'torrent') return j.via === 'torbox' ? 'Torrent, by way of TorBox' : 'Torrent';
+  if (j.type === 'torrent') return j.via === 'torbox' ? 'TorBox' : 'Torrent';
   if (j.type === 'webdav') return j.source.split(':')[0];
   const m = /^[a-z]+:\/\/(?:[^@/]*@)?(?:www\.)?([^/:?#]+)/i.exec(j.source);
   return m ? m[1] : j.source;
 }
 
-function jobIcon(j) {
+function jobKind(j) {
   const type = typeOf(jobName(j));
-  if (j.type === 'social') return type === 'note' ? type : 'film';
-  return type || (j.type === 'torrent' ? 'torrent' : j.type === 'webdav' && j.source.endsWith('/') ? 'folder' : 'file');
+  if (j.type === 'social') return type || (j.files > 1 ? 'folder' : 'film');
+  if (type) return type;
+  if (j.type === 'webdav' && j.source.endsWith('/')) return 'folder';
+  return j.type !== 'torrent' ? 'file' : ready(j) && j.files > 1 ? 'folder' : 'torrent';
 }
 
 // Whether there's something to play, going by its files if they're known.
 // A torrent plays while it's still arriving, but not by way of TorBox,
 // whose files come one after another.
 function playable(j, files) {
-  const type = jobIcon(j);
-  if (files && files.length ? !files.some((f) => isMedia(typeOf(f.path))) : !isMedia(type) && type !== 'torrent') return false;
-  return j.status === 'completed' || j.status === 'seeding' || (j.type === 'torrent' && j.status === 'active' && j.total > 0 && j.via !== 'torbox');
+  const type = jobKind(j);
+  if (files && files.length ? !files.some((f) => isMedia(typeOf(f.path))) : !isMedia(type) && !(type === 'torrent' && !ready(j))) return false;
+  return ready(j) || (j.type === 'torrent' && j.status === 'active' && j.total > 0 && j.via !== 'torbox');
 }
-const play = (j) => openPlayer({ kind: 'job', job: j.id }, jobName(j), j.id);
+// How much of it is still to be watched, if it was begun.
+const unseen = (j) => (ready(j) && j.watched && j.watched.length > 0 ? Math.max(1, j.watched.length - j.watched.at) : 0);
+
+function play(j) {
+  seen(j);
+  openPlayer({ kind: 'job', job: j.id }, jobName(j), j.id);
+}
+// Takes the dot off it.
+function seen(j) {
+  if (!j.fresh) return;
+  j.fresh = false;
+  renderJobs();
+  api('POST', 'api/jobs/action', { ids: [j.id], action: 'seen' }).catch(() => {});
+}
 
 // In the Android app a finished file is opened by whichever app the phone
 // has for it. This is where the one file of a download is, or "".
@@ -422,9 +771,16 @@ function phoneFile(j) {
   if (!state.info.android || j.status !== 'completed') return '';
   return j.type === 'url' ? j.output : typeOf(jobName(j)) ? j.output + '/' + jobName(j) : '';
 }
+// All of its files, if they're as many as anyone means to send at once. Of
+// more than one that's only known of the download that's opened.
+function phoneFiles(j) {
+  const one = phoneFile(j), all = state.info.android && j.status === 'completed' && D.id === j.id && D.data ? D.data.files : [];
+  return one ? [one] : all.length <= 50 ? all.map((f) => j.output + '/' + f.path) : [];
+}
 const openFile = (path) => (location.href = 'godl-open:' + encodeURIComponent(path));
+const shareFiles = (paths) => (location.href = 'godl-share:' + paths.map(encodeURIComponent).join());
 
-// What a running job is busy with, if it isn't downloading yet.
+// What a running one is busy with, if it isn't downloading yet.
 function busy(j) {
   if (j.status !== 'active' || !j.phase || j.phase === 'from TorBox') return '';
   return j.phase[0].toUpperCase() + j.phase.slice(1);
@@ -432,26 +788,39 @@ function busy(j) {
 // How much of it is there, or null if there's no telling.
 const partOf = (j) => (j.total > 0 ? Math.min(1, j.done / j.total).toFixed(4) : j.status === 'active' ? null : '0');
 const sofar = (j) => (j.total > 0 ? percent(j.done, j.total) + ' of ' + bytes(j.total) : j.done > 0 ? bytes(j.done) + ' so far' : '');
+const sizeIs = (j) => joined([j.files > 1 && count(j.files, 'file'), (j.total > 0 || j.done > 0) && bytes(Math.max(j.total, j.status === 'completed' ? j.done : 0) || j.done)]);
 
-// yt-dlp's advice on signing in is meant for a command line.
-function whyFailed(j) {
-  const [what, advice] = (j.error || '').split(/\.? +Use --(?=cookies|username|netrc)/);
-  if (advice === undefined) return what;
+// yt-dlp's advice on signing in is meant for a command line. In the list
+// there's no room for more than what's wrong.
+function whyFailed(j, brief) {
+  const [said, advice] = (j.error || 'It failed').replace(/ \(auto-retry [^)]*\)$/, '').split(/\.? +Use --(?=cookies|username|netrc)/);
+  const what = said.replace(/^[a-z]+(['’][a-z]+)? /, (w) => w[0].toUpperCase() + w.slice(1));   // but no name like yt-dlp:
+  const again = j.retry > 0 ? '. Trying again in ' + (j.retry < 100 ? j.retry + ' s' : Math.round(j.retry / 60) + ' min') : '';
+  if (brief && /^sha256 mismatch/.test(what)) return 'It isn’t what the checksum is for';
+  if (advice === undefined) return what.replace(/\.$/, '') + again;
+  if (brief) return 'The site wants you signed in for this';
   return what + '. The site wants you signed in for this' + (state.info.android ? ', which the app can’t do yet.'
     : ': add it again, and under “More options” name the browser you’re signed in with.');
 }
 
-function jobLine(j) {
-  const word = WORDS[j.status];
+// What's said of one below its name: in one line on a phone, and beside the
+// columns on a computer.
+function jobLine(j, wide) {
   switch (j.status) {
     case 'active':
-      return busy(j) || (j.done || j.speed ? joined([sofar(j), j.speed > 0 && rate(j.speed), j.eta >= 0 && span(j.eta) + ' left']) : 'Starting…');
-    case 'seeding': return joined([word, 'ratio ' + (j.ratio || 0).toFixed(2), j.upload > 0 && rate(j.upload) + ' up']);
-    case 'completed': return joined([word, j.total > 0 && bytes(j.total)]);
-    case 'failed': return j.error ? word + ': ' + whyFailed(j) : word;
-    default: return joined([word, j.done > 0 && sofar(j)]);
+      if (busy(j)) return busy(j);
+      if (!j.done && !j.speed) return wide ? joined(['Starting…', jobFrom(j)]) : 'Starting…';
+      if (wide) return joined([j.total > 0 ? bytes(j.total) : bytes(j.done) + ' so far', jobFrom(j)]);
+      return joined([j.total > 0 ? percent(j.done, j.total) : bytes(j.done) + ' so far', j.speed > 0 && rate(j.speed), j.eta >= 0 && left(j.eta)]);
+    case 'queued': return joined([wide || !j.done ? j.total > 0 && bytes(j.total) : sofar(j), 'Starts when another one is done']);
+    case 'paused': return joined([(wide || !j.done) && j.total > 0 ? bytes(j.total) : sofar(j), wide ? jobFrom(j) : 'Paused']);
+    case 'failed': return whyFailed(j, true);
+    case 'seeding': return joined([sizeIs(j), j.upload > 0 ? 'uploading ' + rate(j.upload) : 'uploading']);
+    case 'canceled': return sofar(j) || jobFrom(j);
+    default: return unseen(j) ? unseenLine(j) : joined([sizeIs(j), (j.fresh || !sizeIs(j)) && ago(j.ended || j.created)]);
   }
 }
+const unseenLine = (j) => left(unseen(j)).replace(/ left$/, ' left to ') + (typeOf(jobName(j)) === 'note' ? 'hear' : 'watch');
 
 // One that failed part of the way goes on from there; trying again starts
 // it over.
@@ -459,208 +828,296 @@ const resumable = (j) => j.status === 'paused' || (j.status === 'failed' && j.do
 
 // The thing most likely wanted of a download: [action, label, pictogram].
 function nextStep(j) {
-  if (j.status === 'active' || j.status === 'queued') return ['pause', 'Pause', 'pause'];
-  if (j.status === 'seeding') return ['cancel', 'Stop seeding', 'stop'];
-  if (resumable(j)) return ['resume', 'Resume', 'godl'];
-  return over(j) && j.status !== 'canceled' ? null : ['retry', 'Try again', 'retry'];
+  switch (j.status) {
+    case 'active': return ['pause', 'Pause', 'pause'];
+    case 'queued': return ['resume', 'Start now', 'play'];
+    case 'seeding': return ['cancel', 'Stop uploading', 'stop'];
+    case 'paused': return ['resume', 'Resume', 'play'];
+    case 'failed': return [resumable(j) ? 'resume' : 'retry', j.retry > 0 ? 'Try now' : 'Try again', 'retry'];
+    case 'canceled': return ['retry', 'Download again', 'retry'];
+    default: return null;
+  }
 }
 
-function makeRow(j) {
-  const name = el('a', { class: 'name', href: address('downloads', j.id) });
-  const check = el('input', { type: 'checkbox' });
-  const pic = icon('file', 'pic');
-  const line = el('span', { class: 'r-line' }), sub = el('span', { class: 'r-sub' });
-  const cell = (cls) => el('span', { class: 'r-cell ' + cls });
-  const status = cell('r-status'), size = cell('r-size num'), speed = cell('r-speed num'), left = cell('r-left num');
-  const acts = el('div', { class: 'r-acts' });
-  const bar = el('div', { class: 'bar', 'aria-hidden': 'true' });
-  const li = el('li', { class: 'row' },
-    el('label', { class: 'tile' }, check, pic, icon('check', 'tick')),
-    name, line, sub, status, size, speed, left, acts, bar);
-  check.addEventListener('click', () => selectJob(j.id, check.checked));
-  name.addEventListener('click', (e) => {
+// ---------- their rows ----------
+
+// On its way it's a glass of its own, filling up; once it's here it's a
+// line in a list.
+function makeRow(j, own) {
+  const id = j.id, name = el('b'), s1 = el('span', { class: own ? 's1' : '' }), s2 = own ? el('span', { class: 's2' }) : null;
+  const link = el('a', { class: 'x', href: address('downloads', id) }, name, s1, s2);
+  const row = { own, name, s1, s2, link, pic: tile('file'), last: {}, act: el('span', { class: 'does' }) };
+  if (own) {
+    row.water = el('span', { class: 'w', 'aria-hidden': 'true' }, ...['back', 'full', 'front'].map((c) => el('i', { class: c })));
+    row.cols = [0, 1, 2].map((i) => el('span', { class: 'c n c' + i }));
+  } else {
+    row.dot = el('i', { class: 'new', role: 'img', 'aria-label': 'Not opened yet', hidden: true });
+  }
+  row.li = el('li', { class: own ? 'gl dl' : 'row' }, row.water, row.pic, link, ...(row.cols || []), row.dot, row.act, tick());
+  link.addEventListener('click', (e) => {
     if (e.ctrlKey || e.metaKey) return;
-    if (state.selecting || e.shiftKey) { e.preventDefault(); selectJob(j.id, !state.selected.has(j.id)); return; }
+    if (state.selecting || e.shiftKey) { e.preventDefault(); selectJob(id, !state.selected.has(id)); return; }
     // Looking from one to the next isn't worth a step back each.
-    if (here.at.length && beside.matches) { e.preventDefault(); go(address('downloads', j.id), true); }
+    if (here.at.length && beside.matches) { e.preventDefault(); go(address('downloads', id), true); }
   });
-  return { li, name, check, pic, line, sub, status, size, speed, left, acts, bar, last: {} };
+  // A long press starts selecting.
+  row.li.addEventListener('contextmenu', (e) => {
+    if (!byFinger || state.selecting) return;
+    e.preventDefault();
+    selectJob(id, true);
+  });
+  return row;
+}
+let byFinger = false;
+document.addEventListener('pointerdown', (e) => { byFinger = e.pointerType === 'touch'; }, true);
+
+// A film's button has a ring around it, for how far it was watched.
+function ring(part) {
+  const all = 2 * Math.PI * 19;
+  const arc = (props) => svgEl('circle', Object.assign({ cx: 22, cy: 22, r: 19 }, props));
+  return svgEl('svg', { class: 'gone', viewBox: '0 0 44 44', 'aria-hidden': 'true' }, arc({}), arc({ 'stroke-dasharray': (part * all).toFixed(1) + ' ' + all.toFixed(1) }));
 }
 
 function updateRow(row, j) {
-  const known = j.total > 0;
-  set(row, 'name', jobName(j), (v) => { row.name.textContent = v; row.name.title = v; row.check.setAttribute('aria-label', 'Select ' + v); });
-  set(row, 'icon', jobIcon(j), (v) => setIcon(row.pic, v));
-  set(row, 'line', jobLine(j), (v) => (row.line.textContent = v));
-  set(row, 'sub', (j.status === 'failed' && whyFailed(j)) || busy(j) || jobFrom(j), (v) => { row.sub.textContent = v; row.sub.title = v; });
-  set(row, 'word', j.status === 'active' && known ? percent(j.done, j.total) : WORDS[j.status], (v) => (row.status.textContent = v));
-  set(row, 'size', known ? bytes(j.total) : j.done > 0 ? bytes(j.done) : '', (v) => (row.size.textContent = v));
-  set(row, 'speed', j.status === 'seeding' ? (j.upload > 0 ? rate(j.upload) + ' up' : '') : j.speed > 0 ? rate(j.speed) : '', (v) => (row.speed.textContent = v));
-  set(row, 'left', j.status === 'active' && j.eta >= 0 ? span(j.eta) : '', (v) => (row.left.textContent = v));
-  const was = row.last.status;
-  set(row, 'status', j.status, (v) => {
-    row.li.dataset.s = v;
-    if (was === 'active' && v === 'completed') {
-      row.li.classList.add('landed');
-      setTimeout(() => row.li.classList.remove('landed'), 2500);
-    }
+  const { last } = row, id = j.id, now = () => state.jobs.get(id);
+  set(row, 'name', jobName(j), (v) => { row.name.textContent = v; row.name.title = v; });
+  set(row, 'kind', jobKind(j), (v) => setTile(row.pic, v));
+  const landed = state.landing.has(id);
+  const line = landed ? joined(['It is here', sizeIs(j)]) : jobLine(j);
+  set(row, 's1', line, (v) => (row.s1.textContent = v));
+  set(row, 'landed', landed, (v) => {
+    if (row.own) row.li.classList.toggle('landed', v);
+    if (v) row.li.append(el('i', { class: 'ripple' }));
   });
-  set(row, 'part', partOf(j), (v) => setBar(row.bar, v));
-  const step = nextStep(j), opens = !!phoneFile(j), plays = !opens && playable(j);
-  set(row, 'acts', [step && step[0], opens, plays].join(), () => {
-    const id = j.id, now = () => state.jobs.get(id);
-    const act = (label, name, onclick, cls) => el('button', { type: 'button', class: 'ib ' + cls, 'aria-label': label, title: label, onclick }, icon(name));
-    row.acts.replaceChildren();
-    if (opens) row.acts.append(act('Open', 'open', () => openFile(phoneFile(now())), ''));
-    if (plays) row.acts.append(act('Play', 'play', () => play(now()), 'play'));
-    if (step) row.acts.append(act(step[1], step[2], () => jobAction([id], step[0]), ''));
+  if (row.own) {
+    const active = j.status === 'active';
+    set(row, 'status', landed ? 'landed' : j.status, (v) => (row.li.dataset.s = v));
+    set(row, 's2', landed ? line : jobLine(j, true), (v) => { row.s2.textContent = v; row.s2.title = v; });
+    const part = landed ? '1' : partOf(j);
+    set(row, 'part', part, (v) => {
+      row.water.classList.toggle('tide', v === null);
+      pour(row);
+      row.water.hidden = v !== null && !+v && j.status !== 'active';
+    });
+    const first = state.next === id;
+    const cols = landed ? ['', '', ''] : [
+      j.total > 0 && j.status !== 'failed' && (active || j.done > 0) ? percent(j.done, j.total) : '',
+      active && j.speed > 0 ? rate(j.speed) : '',
+      active ? (j.eta >= 0 ? left(j.eta) : '') : j.status === 'queued' ? (first ? 'Next' : 'Waiting') : j.status === 'paused' ? 'Paused' : ''];
+    cols.forEach((c, i) => set(row, 'c' + i, c, (v) => (row.cols[i].textContent = v)));
+  } else {
+    set(row, 'fresh', !!j.fresh, (v) => (row.dot.hidden = !v));
+  }
+
+  const step = nextStep(j), opens = phoneFile(j), plays = !row.own && playable(j), togo = plays && unseen(j);
+  const gone = togo ? Math.round((j.watched.at / j.watched.length) * 60) / 60 : 0;
+  const what = landed ? 'landed' : plays ? 'play' + gone : opens ? 'open' : step && j.status !== 'seeding' ? step.join() : 'next';
+  set(row, 'act', what, () => {
+    let b;
+    if (landed) b = el('span', { class: 'rb', role: 'img', 'aria-label': 'Finished' }, icon('check'));
+    else if (plays) {
+      b = round(togo ? 'Go on from where you stopped' : 'Play', 'play', () => play(now()));
+      if (togo) b.prepend(ring(gone));
+    } else if (opens) b = round('Open', 'open', () => { seen(now()); openFile(phoneFile(now())); });
+    else if (what === 'next') b = el('span', { class: 'rb on-to', 'aria-hidden': 'true' }, icon('next'));
+    else b = round(step[1], step[2], () => jobAction([id], step[0]));
+    row.act.replaceChildren(b);
   });
-  showSelected(row, j.id);
+  showSelected(row, id);
+  return last;
+}
+
+// How far a glass is filled, in pixels: what moves by per cent, a browser
+// doesn't leave to the graphics part, and then has work to do all the time.
+let glass = 0;
+function pour(row) {
+  const { part } = row.last;
+  row.water.style.transform = part === null ? '' : glass ? 'translateX(' + ((part - 1) * glass).toFixed(1) + 'px)' : 'translateX(-100%)';
+}
+function measureGlass() {
+  const first = $('rows-now').firstElementChild, wide = first ? first.clientWidth : 0;
+  if (!wide || wide === glass) return;
+  glass = wide;
+  $('rows-now').style.setProperty('--wide', wide + 'px');
+  for (const row of state.rows.values()) if (row.own) pour(row);
 }
 
 function applyJobs(list) {
+  const first = !state.loaded, was = state.jobs;
   state.order = list.map((j) => j.id);
   state.jobs = new Map(list.map((j) => [j.id, j]));
-  const first = !state.loaded;
   state.loaded = true;
+  if (!first) {
+    for (const j of list) {
+      const before = was.get(j.id);
+      if (before && before.status === 'active' && ready(j)) land(j.id);
+    }
+  }
   let gone = false;
   for (const id of state.selected) if (!state.jobs.has(id)) { state.selected.delete(id); gone = true; }
   if (gone && !state.selected.size) closeLayer();
+  settle(first);
   renderJobs();
-  renderMeter();
+  renderSpeed();
+  renderTitle();
   if (first) renderHead();
   if (here.view === 'downloads' && here.at.length) {
     if (state.jobs.has(here.at[0])) renderDetail(); else goUp();
   }
 }
 
+// One that's just come in stays where it is for a moment, so that it's
+// seen, and then goes to those that are ready.
+state.landing = new Set();
+function land(id) {
+  state.landing.add(id);
+  setTimeout(() => {
+    state.landing.delete(id);
+    renderJobs();
+    const row = state.rows.get(id);
+    if (row && !row.own) row.li.classList.add('arrived');
+  }, 2600);
+}
+
 // ---------- sorting and filtering ----------
 //
-// Remembered by the browser, or not if it doesn't want to. Every order
-// starts the way that's usually wanted: biggest, fastest, furthest along.
+// Every order starts the way that's usually wanted: biggest, fastest,
+// furthest along.
 
-const prefs = (() => { try { return JSON.parse(localStorage.getItem('godl-sort') || '{}'); } catch { return {}; } })();
-function savePrefs() { try { localStorage.setItem('godl-sort', JSON.stringify(prefs)); } catch { /* not kept */ } }
-
-const STATUS_RANK = { active: 0, queued: 1, seeding: 2, paused: 3, failed: 4, canceled: 5, completed: 6 };
+const RANK = { active: 0, queued: 1, paused: 2, failed: 3, canceled: 4, seeding: 5, completed: 6 };
 const fraction = (j) => (j.total > 0 ? j.done / j.total : j.status === 'completed' ? 1 : 0);
 const JOB_ORDER = {
-  newest: () => 0,
   name: (a, b) => collator.compare(jobName(a), jobName(b)),
-  status: (a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status],
-  progress: (a, b) => fraction(b) - fraction(a),
   size: (a, b) => b.total - a.total,
+  progress: (a, b) => fraction(b) - fraction(a),
   speed: (a, b) => (b.speed || 0) - (a.speed || 0),
   // Those without an estimate come after all that have one.
   eta: (a, b) => (a.eta < 0) - (b.eta < 0) || a.eta - b.eta,
+  status: (a, b) => RANK[a.status] - RANK[b.status],
 };
+const JOB_SORTS = { newest: 'Newest', name: 'Name', size: 'Size', progress: 'Progress', speed: 'Speed', eta: 'Time left', status: 'State' };
 
-function sortJobs(list) {
-  const by = JOB_ORDER[prefs.jobs] || JOB_ORDER.newest, way = prefs.jobsRev ? -1 : 1;
+// Whether it's waiting for its turn without anything of it here yet.
+const inLine = (j) => j.status === 'queued' && !(j.done > 0);
+
+function sortJobs(list, usual) {
+  const by = JOB_ORDER[prefs.jobs], way = prefs.jobsRev ? -1 : 1;
   const pos = new Map(state.order.map((id, i) => [id, i]));
   const newest = (a, b) => pos.get(b.id) - pos.get(a.id);
   // Newest first where it's a tie, or equal rows would swap on every update.
-  return list.sort((a, b) => way * by(a, b) || (by === JOB_ORDER.newest ? way : 1) * newest(a, b));
+  return list.sort(by ? (a, b) => way * by(a, b) || newest(a, b) : (a, b) => way * usual(a, b, newest));
+}
+// Newest first, but those waiting come after the others in the order
+// they'll start in. Pausing one never moves it.
+const onTheWay = (a, b, newest) => inLine(a) - inLine(b) || (inLine(a) ? -newest(a, b) : newest(a, b));
+const latest = (a, b, newest) => (b.ended || b.created) - (a.ended || a.created) || newest(a, b);
+
+let only = '';   // the status asked for
+function listed() {
+  const q = $('job-filter').value.trim().toLowerCase(), now = [], done = [], off = [];
+  for (const j of state.jobs.values()) {
+    if (only && j.status !== only) continue;
+    if (q && !(jobName(j) + ' ' + j.source + ' ' + j.output).toLowerCase().includes(q)) continue;
+    (state.landing.has(j.id) ? now : ready(j) ? done : j.status === 'canceled' ? off : now).push(j);
+  }
+  return [sortJobs(now, onTheWay), sortJobs(done, latest), sortJobs(off, latest)];
 }
 
-function setSort(what, by) {
-  const now = prefs[what] || $(what === 'jobs' ? 'job-sort' : 'browse-sort').options[0].value;
-  // The same again, or "reverse", turns it round.
-  const turn = by === 'reverse' || by === now;
-  Object.assign(prefs, { [what]: turn ? now : by, [what + 'Rev']: turn ? !prefs[what + 'Rev'] : false });
-  savePrefs();
-  showSort();
+function relistJobs() {
+  moreJobs.reset();
+  renderJobs();
 }
-function showSort() {
-  $('job-sort').value = prefs.jobs || 'newest';
-  $('job-sort-rev').textContent = prefs.jobsRev ? 'Back to the usual order' : 'Reverse the order';
-  document.querySelectorAll('.cols button').forEach((b) => {
-    if (b.dataset.sort === prefs.jobs) b.setAttribute('aria-sort', prefs.jobsRev ? 'reversed' : 'usual'); else b.removeAttribute('aria-sort');
-  });
-  $('browse-sort').value = prefs.entries || 'name';
-  $('browse-sort-rev').textContent = prefs.entriesRev ? 'Back to the usual order' : 'Reverse the order';
+$('job-filter').addEventListener('input', relistJobs);
+$('show-all').addEventListener('click', () => { only = ''; endSearch($('job-find')); relistJobs(); });
+$('only').addEventListener('click', () => { only = ''; relistJobs(); });
+
+// The menus for an order: `what` is where it's remembered.
+function sortMenu(what, sorts, redraw) {
+  const now = prefs[what] || Object.keys(sorts)[0];
+  const to = (by, rev) => () => { Object.assign(prefs, { [what]: by, [what + 'Rev']: rev }); savePrefs(); redraw(); };
+  return [
+    'Sort by',
+    ...Object.entries(sorts).map(([by, text]) => ({ text, on: by === now, do: to(by, false) })),
+    null,
+    { text: prefs[what + 'Rev'] ? 'The usual way round' : 'The other way round', icon: 'sort', do: to(now, !prefs[what + 'Rev']) },
+  ];
 }
-$('job-sort').addEventListener('change', (e) => { setSort('jobs', e.target.value); relistJobs(); });
-document.querySelectorAll('.cols button').forEach((b) => b.addEventListener('click', () => { setSort('jobs', b.dataset.sort); relistJobs(); }));
-
-let only = '';   // the status chosen above the list
-const chips = new Map(['', ...Object.keys(WORDS)].map((s) => {
-  const n = el('b');
-  // Half in view isn't enough for the browser to bring it in by itself.
-  const chip = el('button', { type: 'button', onclick: () => { only = s; relistJobs(); }, onfocus: () => chip.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }, WORDS[s] || 'All', n);
-  $('chips').append(chip);
-  return [s, { chip, n, last: {} }];
-}));
-
-function renderChips() {
+$('job-more').addEventListener('click', () => {
   const counts = {};
   for (const j of state.jobs.values()) counts[j.status] = (counts[j.status] || 0) + 1;
-  // With one kind of download there's nothing to choose between.
-  $('chips').hidden = !only && Object.keys(counts).length < 2;
-  for (const [s, c] of chips) {
-    const n = s ? counts[s] || 0 : state.jobs.size;
-    set(c, 'n', n, () => (c.n.textContent = ' ' + n));
-    set(c, 'hidden', !n && s !== only, (v) => (c.chip.hidden = v));
-    set(c, 'on', s === only, (v) => c.chip.setAttribute('aria-pressed', String(v)));
-  }
-}
-
-function pickJobs() {
-  const q = $('job-filter').value.trim().toLowerCase();
-  return sortJobs([...state.jobs.values()].filter((j) => (!only || j.status === only)
-    && (!q || (jobName(j) + ' ' + j.source + ' ' + j.output).toLowerCase().includes(q))));
-}
+  const some = Object.keys(WORDS).filter((s) => counts[s] || s === only);
+  openMenu($('job-more'), [
+    { text: 'Select', icon: 'select', do: () => { selectingAsked = true; startSelecting(); renderSelection(); } },
+    { text: 'Sort by', icon: 'sort', note: JOB_SORTS[prefs.jobs || 'newest'], more: () => sortMenu('jobs', JOB_SORTS, relistJobs) },
+    { text: 'Show', icon: 'filter', note: only ? WORDS[only] : 'All', more: () => ['Show',
+      ...['', ...some].map((s) => ({ text: WORDS[s] || 'All', note: String(s ? counts[s] || 0 : state.jobs.size), on: s === only, do: () => { only = s; relistJobs(); } }))] },
+  ]);
+});
 
 // Puts the rows of `jobs` into a list, moving as few as it can.
-function place(ul, jobs) {
-  const keep = new Set(jobs.map((j) => state.rows.get(j.id)).filter(Boolean).map((row) => row.li));
+function place(ul, jobs, own) {
+  const keep = new Set(jobs.map((j) => state.rows.get(j.id)).filter((row) => row && row.own === own).map((row) => row.li));
   for (const li of [...ul.children]) if (!keep.has(li)) li.remove();
   let next = ul.firstChild;
   for (const j of jobs) {
     let row = state.rows.get(j.id);
-    if (!row) { row = makeRow(j); state.rows.set(j.id, row); }
+    if (!row || row.own !== own) {
+      if (row) row.li.remove();
+      row = makeRow(j, own);
+      state.rows.set(j.id, row);
+    }
     updateRow(row, j);
     if (row.li === next) next = next.nextSibling; else ul.insertBefore(row.li, next);
   }
 }
 
 const moreJobs = growing('div', renderJobs);
-$('rows-done').after(moreJobs.end);
+$('list').append(moreJobs.end);
 
 function renderJobs() {
   if (!state.loaded) return;
   const focused = document.activeElement;
-  const list = state.shown = pickJobs();
+  const [now, done, off] = listed();
+  state.shown = [...now, ...done, ...off];
+  state.next = sortJobs([...state.jobs.values()].filter((j) => j.status === 'queued'), (a, b, newest) => -newest(a, b)).map((j) => j.id)[0];
   for (const [id, row] of state.rows) if (!state.jobs.has(id)) { row.li.remove(); state.rows.delete(id); }
-  // Newest first, what's still going comes before what's over.
-  const parted = !prefs.jobs || prefs.jobs === 'newest';
-  const done = parted ? list.filter(over) : [];
-  const now = parted ? list.filter((j) => !over(j)) : list;
-  place($('rows-now'), now.slice(0, moreJobs.n));
-  place($('rows-done'), done.slice(0, Math.max(0, moreJobs.n - now.length)));
-  moreJobs.of(list.length);
-  $('list').classList.toggle('many', Math.min(list.length, moreJobs.n) > STEP);
+  let room = moreJobs.n;
+  for (const [ul, jobs, own, card] of [[$('rows-now'), now, true], [$('rows-done'), done, false, $('card-done')], [$('rows-off'), off, false, $('card-off')]]) {
+    place(ul, jobs.slice(0, room), own);
+    if (card) card.hidden = !jobs.length || !room;
+    room = Math.max(0, room - jobs.length);
+  }
+  $('rows-now').hidden = !now.length;
+  moreJobs.of(state.shown.length);
+  $('list').classList.toggle('many', Math.min(state.shown.length, moreJobs.n) > STEP);
+  measureGlass();
   if (focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
-  $('g-done').hidden = !(now.length && done.length);
-  $('cols').hidden = !list.length;
-  renderChips();
-  $('jobs-empty').hidden = state.jobs.size > 0;
-  $('jobs-nomatch').hidden = state.jobs.size === 0 || list.length > 0;
-  $('nomatch-text').textContent = $('job-filter').value.trim() ? 'No download matches “' + $('job-filter').value.trim() + '”.' : 'Nothing here is ' + (WORDS[only] || '').toLowerCase() + ' any more.';
-  $('job-tools').hidden = !$('back').hidden || here.view !== 'downloads' || state.jobs.size === 0;
+
+  $('only').hidden = !only;
+  if (only) $('only').replaceChildren(WORDS[only], icon('close'));
+  $('nomatch').hidden = state.shown.length > 0;
+  const q = $('job-filter').value.trim();
+  $('nomatch-text').textContent = q ? 'No download matches “' + q + '”.' : 'There’s none like that any more.';
+  let going = 0, fresh = false;
+  for (const j of state.jobs.values()) { if (j.status === 'active' || j.status === 'queued') going++; if (j.fresh) fresh = true; }
+  set(navLast, 'n', going, (n) => { $('nav-n').textContent = n; $('nav-n').hidden = !n; });
+  set(navLast, 'new', fresh && here.view !== 'downloads', (v) => ($('nav-new').hidden = !v));
   renderSelection();
 }
-function relistJobs() {
-  moreJobs.reset();
-  renderJobs();
+const navLast = { last: {} };
+
+// How much fits beside a name depends on what else is open.
+if (window.ResizeObserver) {
+  new ResizeObserver(([e]) => {
+    $('list').classList.toggle('narrow', e.contentRect.width < 780);
+    measureGlass();
+  }).observe($('list'));
 }
-$('job-filter').addEventListener('input', relistJobs);
-$('show-all').addEventListener('click', () => { only = ''; $('job-filter').value = ''; $('job-find').classList.remove('open'); relistJobs(); });
 
 // ---------- selecting downloads ----------
 
 let jobAnchor = null;
-let selectingAsked = false;   // by the button, so it stays with none selected
+let selectingAsked = false;   // by the menu, so it stays with none selected
 
 function startSelecting() {
   if (state.selecting) return;
@@ -681,7 +1138,12 @@ function selectJob(id, on) {
 }
 
 function showSelected(row, id) {
-  set(row, 'selected', state.selected.has(id), (v) => { row.check.checked = v; row.li.classList.toggle('sel', v); });
+  set(row, 'selected', state.selecting ? state.selected.has(id) : null, (v) => {
+    row.li.classList.toggle('on', !!v);
+    if (v === null) { row.link.removeAttribute('role'); row.link.removeAttribute('aria-checked'); return; }
+    row.link.setAttribute('role', 'checkbox');
+    row.link.setAttribute('aria-checked', String(v));
+  });
   set(row, 'open', here.view === 'downloads' && here.at[0] === id, (v) => row.li.classList.toggle('open', v));
 }
 
@@ -703,17 +1165,16 @@ function fitting(action) {
 
 function renderSelection() {
   const n = state.selected.size;
-  document.documentElement.classList.toggle('selecting', state.selecting);
+  page.classList.toggle('selecting', state.selecting);
   $('selbar').hidden = !state.selecting;
   for (const [id, row] of state.rows) showSelected(row, id);
   if (!state.selecting) return;
   const all = state.shown.length > 0 && state.shown.every((j) => state.selected.has(j.id));
-  $('sel-count').textContent = n ? n + ' selected' : 'Tap what you want to select';
-  $('sel-all').textContent = all ? 'Select none' : 'Select all';
+  $('sel-count').textContent = n ? n + ' selected' : 'Tap what you want';
+  $('sel-all').textContent = all ? 'None' : 'All';
   $('sel-all').dataset.all = all ? '' : '1';
   $('bulk').querySelectorAll('button').forEach((b) => (b.disabled = !fitting(b.dataset.action).length));
 }
-$('sel-start').addEventListener('click', () => { selectingAsked = true; startSelecting(); renderSelection(); });
 $('sel-clear').addEventListener('click', closeLayer);
 $('sel-all').addEventListener('click', () => {
   const on = !!$('sel-all').dataset.all;
@@ -732,94 +1193,55 @@ $('bulk').addEventListener('click', async (e) => {
 
 // Says whether it was done, rather than thought better of.
 async function jobAction(ids, action) {
-  const jobs = ids.map((id) => state.jobs.get(id)).filter(Boolean);
-  const them = jobs.length === 1 ? '“' + jobName(jobs[0]) + '”' : count(jobs.length, 'download');
+  const jobs = ids.map((id) => state.jobs.get(id)).filter(Boolean), one = jobs.length === 1;
+  const them = one ? '“' + jobName(jobs[0]) + '”' : count(jobs.length, 'download');
   let purge = false;
   if (action === 'remove') {
-    const how = await ask('Remove ' + them + '?', 'Taking ' + (jobs.length === 1 ? 'it' : 'them') + ' off the list leaves the files where they are. Deleted files can’t be brought back.', [
-      ['Remove from the list', 'list', 'primary'], ['Remove and delete the files', 'files', 'danger'],
+    const how = await ask('Remove ' + them + '?', 'Taking ' + (one ? 'it' : 'them') + ' off the list leaves the files where they are. Deleted files can’t be brought back.', [
+      ['Remove from the list', 'list', 'cta'], ['Remove and delete the files', 'files', 'chip bad'],
     ]);
     if (!how) return false;
     purge = how === 'files';
   } else if (action === 'retry' && jobs.some((j) => j.status === 'completed')) {
-    const yes = await ask('Download ' + them + ' again?', 'The finished ' + (jobs.length === 1 ? 'file is' : 'files are') + ' replaced.', [['Download again', true, 'primary']]);
-    if (!yes) return false;
+    if (!await ask('Download ' + them + ' again?', 'The finished ' + (one ? 'file is' : 'files are') + ' replaced.', [['Download again', true, 'cta']])) return false;
   }
   try {
     const r = await api('POST', 'api/jobs/action', { ids, action, purge });
     if (r.failed.length) toast((r.failed.length > 1 ? r.failed.length + ' couldn’t be changed: ' : '') + r.failed[0].error, true);
-    else if (action === 'remove') toast(jobs.length === 1 ? 'Removed' : count(jobs.length, 'download') + ' removed');
+    else if (action === 'remove') toast(one ? 'Removed' : count(jobs.length, 'download') + ' removed');
     return true;
-  } catch (err) { toast(err.message, true); return false; }
+  } catch (err) { sorry(err); return false; }
 }
 
-// ---------- speed ----------
+// ---------- what the Android app asks for ----------
 //
-// The last minute and a half of everything together, or as much of it as
-// the page has been open for. There's no scale beside it: pointing at a
-// moment reads its speed out in place of the current one.
+// Its messages lead to a download, and other apps hand links to it. The
+// page may be only just starting then, or have been out of sight for long;
+// what covers it makes way.
 
-const SPAN = 90000;
-const trace = [];   // [when, bytes per second]
-let pointed = null; // where in it, from 0 to 1
-
-function renderMeter() {
-  let down = 0, up = 0, running = 0, waiting = 0, seeding = 0, left = 0;
-  for (const j of state.jobs.values()) {
-    down += j.speed || 0;
-    up += j.upload || 0;
-    if (j.status === 'active') { running++; left = j.eta < 0 || left < 0 ? -1 : Math.max(left, j.eta); }
-    if (j.status === 'queued') waiting++;
-    if (j.status === 'seeding') seeding++;
-  }
-  const on = running > 0 || (seeding > 0 && up > 0);
-  $('meter').hidden = !on;
-  document.documentElement.classList.toggle('has-meter', on);
-  if (!on) { trace.length = 0; return; }
-  const what = running ? 'down' : 'up', now = Date.now();
-  if (trace.what !== what) { trace.length = 0; trace.what = what; }
-  trace.push([now, running ? down : up]);
-  while (trace[0][0] < now - SPAN) trace.shift();
-  trace.caption = running
-    ? joined([running + ' running', waiting > 0 ? waiting + ' waiting' : left > 0 && span(left) + ' left']) + (up > 0 ? '\nSending ' + rate(up) : '')
-    : 'Sending · ' + seeding + ' seeding';
-  drawMeter();
-}
-
-function drawMeter() {
-  if (!trace.length) return;
-  const [end, last] = trace[trace.length - 1], width = Math.max(end - trace[0][0], 5000);
-  const top = Math.max(1, ...trace.map(([, v]) => v)) * 1.12;
-  const x = (t) => 100 - ((end - t) / width) * 100, y = (v) => 100 - (v / top) * 100;
-  const path = trace.map(([t, v], i) => (i ? 'L' : 'M') + x(t).toFixed(2) + ' ' + y(v).toFixed(2)).join('');
-  $('m-line').setAttribute('d', path);
-  $('m-area').setAttribute('d', path + 'V100H' + x(trace[0][0]).toFixed(2) + 'Z');
-  let value = last, caption = trace.caption, mark = '';
-  if (pointed !== null) {
-    const t = end - (1 - pointed) * width;
-    const near = trace.reduce((a, b) => (Math.abs(b[0] - t) < Math.abs(a[0] - t) ? b : a));
-    value = near[1];
-    caption = Math.round((end - near[0]) / 1000) + ' s ago';
-    mark = 'M' + x(near[0]).toFixed(2) + ' 0V100';
-  }
-  $('m-at').setAttribute('d', mark);
-  // Twice a second is too fast to read.
-  if (pointed === null && drawMeter.at > end - 900) return;
-  drawMeter.at = pointed === null ? end : 0;
-  const [n, unit] = sized(value);
-  $('m-value').textContent = n;
-  $('m-unit').textContent = unit + '/s';
-  $('m-cap').textContent = caption;
-}
-const point = (e) => {
-  const r = $('m-graph').getBoundingClientRect();
-  pointed = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-  drawMeter();
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+const fromApp = (what) => async (...given) => {
+  while (!state.loaded) await pause(100);
+  while (layers.length) await closeLayer();
+  what(...given);
 };
-const unpoint = () => { pointed = null; drawMeter.at = 0; drawMeter(); };
-$('m-graph').addEventListener('pointermove', point);
-$('m-graph').addEventListener('pointerdown', point);
-for (const e of ['pointerleave', 'pointerup', 'pointercancel']) $('m-graph').addEventListener(e, unpoint);
+const withJob = (what) => fromApp(async (id) => {
+  // Told of a moment ago, it may not be known here as finished yet.
+  for (let n = 0; n < 100 && !ready(state.jobs.get(id) || {}); n++) await pause(100);
+  const j = state.jobs.get(id);
+  if (j) what(j);
+});
+window.godlShow = fromApp((id) => go(address('downloads', id)));
+window.godlWatch = withJob(play);
+window.godlOpen = withJob((j) => { seen(j); if (phoneFile(j)) openFile(phoneFile(j)); else go(address('downloads', j.id)); });
+window.godlAdd = fromApp(() => go('#new'));
+window.godlShare = fromApp(takeLinks);
+window.godlTorrent = fromApp((name, data) => takeTorrent(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name)));
+window.godlSay = (text) => toast(text, true);
+// Whether what's behind the clock is dark even by day.
+window.godlDark = () => !$('player').hidden;
+// Whether a phone had better lie on its side for the film.
+window.godlWide = () => video.videoWidth > video.videoHeight;
 
 // ---------- a download, opened ----------
 //
@@ -832,70 +1254,124 @@ const D = {
   final: '',         // the status those were last asked for in
   picks: new Map(),  // files ticked otherwise than they're being downloaded
   choice: null,      // a torrent's whole list, when it isn't running
+  last: {},
 };
 
 function openDetail(id) {
   const was = D.id;
-  document.documentElement.classList.toggle('detail-open', !!id);
   $('detail').hidden = !id;
   if (id === was) return;
-  Object.assign(D, { id, data: null, final: '', choice: null });
+  Object.assign(D, { id, data: null, final: '', choice: null, last: {} });
   D.picks.clear();
   for (const [key, row] of state.rows) showSelected(row, key);
   if (!id) {
     const row = state.rows.get(was);
-    if (row) row.name.focus({ preventScroll: true });
+    if (row) row.link.focus({ preventScroll: true });
+    drawVessel();
     return;
   }
   $('detail').scrollTop = 0;
-  $('d-bar').replaceChildren();
-  detailLast.last = {};
   $('d-files').replaceChildren();
   renderDetail();
   loadDetail();
   $('d-name').focus({ preventScroll: true });
 }
+$('d-back').addEventListener('click', goUp);
 $('d-close').addEventListener('click', goUp);
 
-const detailLast = { last: {} };
+const act = (label, name, onclick) => el('button', { type: 'button', class: 'act gl', onclick }, icon(name), label);
+
 function renderDetail() {
   const j = state.jobs.get(D.id);
   if (!j) return;
-  const id = j.id, row = detailLast;
-  $('detail').dataset.s = j.status;
-  set(row, 'icon', jobIcon(j), (v) => $('d-tile').replaceChildren(icon(v)));
-  set(row, 'name', jobName(j), (v) => ($('d-name').textContent = v));
-  set(row, 'line', j.status === 'failed' ? WORDS.failed : jobLine(j), (v) => ($('d-line').textContent = v));
-  set(row, 'error', j.status === 'failed' ? whyFailed(j) : '', (v) => { $('d-error').textContent = v; $('d-error').hidden = !v; });
-  set(row, 'part', partOf(j), (v) => setBar($('d-bar'), v));
+  const id = j.id, now = () => state.jobs.get(id), kind = jobKind(j);
+  if (j.fresh) seen(j);
+  set(D, 'name', jobName(j), (v) => ($('d-name').textContent = v));
+  set(D, 'kind', joined([kind === 'folder' || (j.type === 'torrent' && kind !== 'torrent' && !ready(j)) ? KIND_WORD[j.type === 'torrent' ? 'torrent' : 'folder'] : KIND_WORD[kind], sizeIs(j)]), (v) => ($('d-kind').textContent = v));
 
-  const step = nextStep(j), opens = phoneFile(j), plays = !opens && playable(j, D.data && D.data.files);
-  set(row, 'acts', [j.status, step && step[0], opens, plays].join(), () => {
+  // How much of it is there: as a number the water rises in, or as what it
+  // is once there's no number to tell.
+  const going = !over(j) && j.status !== 'seeding';
+  const number = going && (j.total > 0 || j.status === 'active');
+  set(D, 'vessel', number ? '' : kind, (v) => {
+    $('d-num').style.display = $('d-wet').style.display = v ? 'none' : '';
+    $('d-front').style.display = v ? '' : 'none';
+    $('d-pic').hidden = !v;
+    if (v) $('d-pic').replaceChildren(tile(v));
+  });
+  if (number) {
+    const [n, unit] = j.total > 0 ? [parseInt(percent(j.done, j.total), 10), '%'] : sized(j.done);
+    set(D, 'number', n + ' ' + unit, () => {
+      for (const t of [$('d-num'), $('d-wet')]) {
+        t.children[0].textContent = n;
+        t.children[1].textContent = unit;
+      }
+      sizeVessel();
+    });
+  }
+  // What's here floats in it.
+  Object.assign(vessel, { part: !number || j.total <= 0 ? null : j.done / j.total, calm: number ? j.status !== 'active' : !ready(j) });
+  if (!vessel.timer) drawVessel();
+
+  const here = j.done > 0 && going ? (j.total > 0 ? bytes(j.done) + ' here' : 'So far') : '';
+  const line = {
+    active: joined([busy(j) || here || 'Starting…', !busy(j) && j.speed > 0 && rate(j.speed), !busy(j) && j.eta >= 0 && left(j.eta)]),
+    queued: joined([here, 'Starts when another one is done']),
+    paused: joined([here, 'Paused']),
+    failed: joined([here, 'Failed']),
+    canceled: 'Canceled',
+    completed: unseen(j) ? unseenLine(j) : 'It’s here · ' + ago(j.ended || j.created),
+    seeding: joined(['It’s here', j.upload > 0 ? 'uploading ' + rate(j.upload) : 'uploading', 'ratio ' + (j.ratio || 0).toFixed(2)]),
+  }[j.status];
+  set(D, 'line', line, (v) => ($('d-line').textContent = v));
+  set(D, 'error', j.status === 'failed' ? whyFailed(j) : '', (v) => { $('d-error').textContent = v; $('d-error').hidden = !v; });
+
+  const step = nextStep(j), opens = phoneFile(j), shares = phoneFiles(j).length > 0, plays = playable(j, D.data && D.data.files);
+  set(D, 'acts', [j.status, step && step.join(), opens, shares, plays, unseen(j) > 0].join('|'), () => {
     const acts = [];
-    const add = (label, name, action, cls) => acts.push(button(label, name, () => jobAction([id], action), cls));
-    if (opens) acts.push(button('Open', 'open', () => openFile(opens), 'primary'));
-    if (plays) acts.push(button('Play', 'play', () => play(state.jobs.get(id)), over(j) ? 'primary' : ''));
-    if (step) add(step[1], step[2], step[0], step[0] === 'resume' || step[0] === 'retry' ? 'primary' : '');
-    if (j.status === 'completed') add('Download again', 'retry', 'retry');
-    else if (step && step[0] === 'resume') add('Start over', 'retry', 'retry');
-    if (!over(j) && j.status !== 'seeding') add('Cancel', 'stop', 'cancel');
-    add('Remove', 'trash', 'remove', 'danger');
+    if (plays) acts.push(act(unseen(j) ? 'Go on' : kind === 'note' ? 'Play' : ready(j) ? 'Watch' : 'Watch now', 'play', () => play(now())));
+    if (opens) acts.push(act('Open', 'open', () => openFile(phoneFile(now()))));
+    if (shares) acts.push(act('Share', 'share', () => shareFiles(phoneFiles(now()))));
+    if (step && j.status !== 'canceled') acts.push(act(step[1], step[2] === 'play' && plays ? 'download' : step[2], () => jobAction([id], step[0])));
+    if (j.status === 'canceled' || (j.status === 'completed' && acts.length < 2)) acts.push(act('Download again', 'retry', () => jobAction([id], 'retry')));
+    acts.push(act('Remove', 'trash', () => jobAction([id], 'remove')));
     $('d-acts').replaceChildren(...acts);
   });
-  set(row, 'facts', [j.source, j.output, j.via].join('\n'), () => {
-    const fact = (name, ...value) => [el('dt', { text: name }), el('dd', {}, ...value)];
+  set(D, 'facts', [j.source, j.output, j.via, j.type].join('\n'), () => {
     // Where godl keeps a .torrent it was handed is of no interest.
     const given = j.type === 'torrent' && /[\\/]uploads[\\/][0-9a-f]{8}-([^\\/]+)$/.exec(j.source);
-    const copy = el('button', { type: 'button', text: 'Copy', onclick: async () => {
-      if (await copyText(j.source)) { copy.textContent = 'Copied'; setTimeout(() => (copy.textContent = 'Copy'), 1800); }
-    } });
+    const web = /^(https?|magnet):/i.test(j.source);
+    const fact = (name, value, more) => el('div', {}, el('div', {}, el('dt', { text: name }), el('dd', { text: value })), more);
     $('d-facts').replaceChildren(
-      ...fact(j.type === 'webdav' ? 'On the server' : j.via === 'torbox' ? 'From, by way of TorBox' : 'From', given ? given[1] : j.source, ' ', /^(https?|magnet):/i.test(j.source) ? copy : ''),
-      ...fact('Saved to', j.output || '—'),
-      ...fact('Added', new Date(j.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })));
+      fact(j.type === 'webdav' ? 'On the server' : j.via === 'torbox' ? 'From, by way of TorBox' : 'From', given ? given[1] : web ? j.source.replace(/^https?:\/\/(www\.)?/, '') : j.source, web ? copyButton(() => j.source, 'Copy the link') : null),
+      fact('Saved to', j.output || '—', j.output ? copyButton(() => j.output, 'Copy where it is') : null),
+      fact('Added', new Date(j.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })));
   });
   if (D.data) renderFiles();
 }
+function copyButton(what, label) {
+  const b = round(label, 'copy', async () => {
+    if (!await copyText(what())) return;
+    setIcon(b.firstChild, 'check');
+    setTimeout(() => setIcon(b.firstChild, 'copy'), 1800);
+  });
+  return b;
+}
+
+$('d-more').addEventListener('click', () => {
+  const j = state.jobs.get(D.id);
+  if (!j) return;
+  const id = j.id, to = (action) => () => jobAction([id], action), web = /^(https?|magnet):/i.test(j.source);
+  openMenu($('d-more'), [
+    j.status === 'queued' && { text: 'Pause', icon: 'pause', do: to('pause') },
+    web && { text: 'Copy the link', icon: 'copy', now: true, do: async () => { if (await copyText(j.source)) toast('Link copied'); } },
+    j.status === 'completed' && { text: 'Download again', icon: 'retry', do: to('retry') },
+    j.status === 'active' || j.status === 'paused' || (j.status === 'failed' && resumable(j)) ? { text: 'Start over', icon: 'retry', do: to('retry') } : null,
+    !over(j) && j.status !== 'seeding' && { text: 'Cancel', icon: 'stop', do: to('cancel') },
+    { text: 'Select', icon: 'select', do: async () => { if (!beside.matches) goUp(); setTimeout(() => selectJob(id, true), 50); } },
+    { text: 'Remove', icon: 'trash', bad: true, do: to('remove') },
+  ].filter(Boolean));
+});
 
 async function loadDetail() {
   const id = D.id, j = state.jobs.get(id);
@@ -915,6 +1391,63 @@ async function loadDetail() {
 }
 setInterval(() => { if (!document.hidden) loadDetail(); }, 2000);
 
+// ---------- the water in it ----------
+//
+// It stands as high as the download has got. The number is there twice, the
+// second time in white and only where it's under water.
+
+const vessel = { part: 0, calm: true, level: null, high: 0, timer: 0, w: 0, h: 0 };
+
+function drawVessel(now = performance.now()) {
+  vessel.timer = 0;
+  const box = $('d-water');
+  if (!D.id || $('detail').hidden) { vessel.level = null; return; }
+  const still = vessel.calm || lessMotion.matches || document.hidden;
+  if (vessel.h !== box.clientHeight || vessel.w !== box.clientWidth) {
+    Object.assign(vessel, { w: box.clientWidth, h: box.clientHeight, level: null });
+    sizeVessel();
+  }
+  const { w, h } = vessel, big = h > 240;
+  // Without a size it's half full.
+  const part = vessel.part === null ? 0.45 : vessel.part;
+  const to = big ? h - 22 - part * (h - 154) : h - 34 - part * (h - 74);
+  if (vessel.level === null) vessel.level = to;
+  vessel.level += (to - vessel.level) * 0.06;
+  vessel.high += ((still ? 0.12 : big ? 1 : 0.7) - vessel.high) * (vessel.high ? 0.05 : 1);
+  const t = now * 0.034, up = vessel.high;
+  let d = '';
+  for (let x = -4; x <= w + 8; x += 8) {
+    const u = x + t;
+    d += (d ? 'L' : 'M') + x + ' ' + (vessel.level + up * (6.5 * Math.sin(u / 44) + 3.5 * Math.sin(u / 23 + 1.3) + 2 * Math.sin(u / 90))).toFixed(1);
+  }
+  $('d-top').setAttribute('d', d);
+  d += 'V' + (h + 4) + 'H-4Z';
+  $('d-near').setAttribute('d', d);
+  $('d-clip').setAttribute('d', d);
+  $('d-over').setAttribute('d', d);
+  const settled = Math.abs(to - vessel.level) < 0.3 && (!still || Math.abs(vessel.high - 0.12) < 0.02);
+  if (still && (settled || lessMotion.matches)) return;
+  // Some twenty times a second is smooth enough for something this slow.
+  vessel.timer = setTimeout(() => requestAnimationFrame(drawVessel), 34);
+}
+function sizeVessel() {
+  const { w, h } = vessel, big = h > 240;
+  if (!w) return;
+  for (const t of [$('d-num'), $('d-wet')]) {
+    // As large as it goes: a digit is some 0.62 of it wide, the unit half
+    // as large.
+    const n = t.children[0].textContent, unit = t.children[1].textContent;
+    const wide = n.length * 0.62 + (unit === '%' ? 0.41 : 0.1 + unit.length * 0.28);
+    const size = Math.min(big ? 196 : 136, (w * 0.86) / wide);
+    t.setAttribute('x', w / 2);
+    t.setAttribute('y', big ? h * 0.73 : h * 0.77);
+    t.style.fontSize = size + 'px';
+    t.style.letterSpacing = -size * 0.045 + 'px';
+    t.children[1].style.fontSize = size * 0.45 + 'px';
+    t.children[1].setAttribute('dx', size * 0.06);
+  }
+}
+
 // ---------- lists of files ----------
 
 function commonFolder(paths) {
@@ -923,13 +1456,14 @@ function commonFolder(paths) {
   return dir;
 }
 
-function fileText(f) {
+function fileText(f, off) {
   if (!(f.length > 0)) return f.done > 0 ? bytes(f.done) + ' so far' : '';
-  return f.done > 0 && f.done < f.length && !f.skipped ? percent(f.done, f.length) + ' of ' + bytes(f.length) : bytes(f.length);
+  if (off) return 'Left out · ' + bytes(f.length);
+  return f.done > 0 && f.done < f.length ? percent(f.done, f.length) + ' of ' + bytes(f.length) : bytes(f.length);
 }
 
-// Files with how far each has got, and with boxes to tick if `choose` is
-// given, which hears of every one that's changed, or opened by `open`.
+// Files with how far each has got, and with something to tick if `choose`
+// is given, which hears of every one that's changed, or opened by `open`.
 // Torrents hold them in any order; by name they can be found. Updated in
 // place: there can be thousands, asked for every two seconds.
 function fileList(choose, open) {
@@ -938,8 +1472,8 @@ function fileList(choose, open) {
   const more = growing('li', () => shown && list.show(...shown));
   const make = (f, i) => {
     const rest = f.path.slice(dir.length), cut = rest.lastIndexOf('/') + 1;
-    const name = el('span', {}, cut ? el('em', { text: rest.slice(0, cut) }) : null, rest.slice(cut));
-    const text = el('small'), bar = el('div', { class: 'bar', 'aria-hidden': 'true' });
+    const name = el('b', {}, cut ? el('em', { text: rest.slice(0, cut) }) : null, rest.slice(cut));
+    const text = el('small'), bar = el('div', { class: 'prog', 'aria-hidden': 'true', hidden: true }, el('i'));
     const box = choose ? el('input', { type: 'checkbox' }) : null;
     if (box) {
       box.addEventListener('click', () => {
@@ -949,13 +1483,15 @@ function fileList(choose, open) {
         choose(null);
       });
     }
-    const inner = open ? el('button', { type: 'button', onclick: () => open(files[i]) }, name, text, icon('open')) : el(box ? 'label' : 'div', {}, box, name, text);
-    return { li: el('li', { class: 'file' }, inner, bar), box, text, bar, last: {} };
+    const what = el('div', {}, name, text, bar);
+    const inner = open ? el('button', { type: 'button', onclick: () => open(files[i]) }, what, icon('open'))
+      : box ? el('label', {}, box, tick(), what) : el('div', {}, what);
+    return { li: el('li', { class: 'file' }, inner), box, text, bar, last: {} };
   };
   const list = {
     nodes: [where, ul],
-    show(all, on, changed) {
-      shown = [all, on, changed];
+    show(all, on) {
+      shown = [all, on];
       const same = paths.length === all.length && paths.every((p, i) => p === all[i].path);
       if (!same) {
         paths = all.map((f) => f.path);
@@ -975,13 +1511,12 @@ function fileList(choose, open) {
       more.end.before(...next.map((r) => r.li));
       more.of(files.length);
       rows.forEach((row, i) => {
-        const f = files[i], wanted = !on || on(f), part = f.length > 0 ? (f.done || 0) / f.length : 0;
-        set(row, 'text', fileText(f), (v) => (row.text.textContent = v));
-        set(row, 'part', part > 0 && part < 1 ? part.toFixed(4) : '0', (v) => setBar(row.bar, v));
-        set(row, 'off', !wanted || (!on && !!f.skipped), (v) => row.li.classList.toggle('off', v));
-        set(row, 'changed', !!changed && changed(f), (v) => row.li.classList.toggle('changed', v));
-        if (row.box) set(row, 'on', wanted, (v) => (row.box.checked = v));
-        if (row.box && row.box.checked !== wanted) row.box.checked = wanted;
+        const f = files[i], wanted = !on || on(f), off = !wanted || (!on && !!f.skipped);
+        const part = !off && f.length > 0 ? (f.done || 0) / f.length : 0;
+        set(row, 'text', fileText(f, off), (v) => (row.text.textContent = v));
+        set(row, 'part', part > 0 && part < 1 ? part.toFixed(4) : '', (v) => { row.bar.hidden = !v; row.bar.firstChild.style.transform = 'scaleX(' + v + ')'; });
+        set(row, 'off', off, (v) => row.li.classList.toggle('off', v));
+        if (row.box) row.box.checked = wanted;
       });
     },
   };
@@ -1000,7 +1535,8 @@ function renderFiles() {
   const others = j.type === 'torrent' && !choosing && !(whole && files.length);
   if (!choosing) D.picks.clear();
   // One file with the download's own name says nothing new.
-  box.hidden = !choosing && !others && files.length === 1 && base(files[0].path) === jobName(j);
+  const known = files.length === 1 && base(files[0].path) === jobName(j), note = (D.choice || D.data).note;
+  box.hidden = !choosing && !others && (known || (!files.length && (!note || j.type !== 'torrent')));
   const wants = (f) => (D.picks.has(f.index) ? D.picks.get(f.index) : !f.skipped);
   const want = (f, v) => { if (v === !f.skipped) D.picks.delete(f.index); else D.picks.set(f.index, v); };
   // Changes that have taken effect since aren't changes any more.
@@ -1017,27 +1553,24 @@ function renderFiles() {
     const head = el('div', { class: 'f-head' }, sum,
       choosing ? button('All', '', all(true), 'quiet') : null,
       choosing ? button('None', '', all(false), 'quiet') : null,
-      others ? button('Choose files…', '', startChoosing, 'quiet') : null);
-    const note = el('p', { class: 'hint' }), text = el('p'), msg = el('p', { class: 'msg', role: 'status' });
-    const apply = button('', '', applyChoice, 'primary');
-    const bar = el('div', { class: 'apply' }, text, el('div', { class: 'acts' }, apply, button(D.choice ? 'Cancel' : 'Undo', '', stopChoosing)), msg);
-    D.view = { list, sum, note, text, msg, apply, bar };
-    box.replaceChildren(head, note, bar, ...list.nodes);
+      others ? button('Choose files', '', startChoosing, 'quiet') : null);
+    const about = el('p', { class: 'hint' }), text = el('p'), msg = el('p', { class: 'msg', role: 'status' });
+    const apply = button('', '', applyChoice, 'cta');
+    const bar = el('div', { class: 'f-apply' }, text, msg, el('div', { class: 'acts' }, button(D.choice ? 'Cancel' : 'Undo', '', stopChoosing), apply));
+    D.view = { list, sum, about, text, msg, apply, bar };
+    box.replaceChildren(head, about, ...list.nodes, bar);
   }
   const v = D.view;
-  v.files = files;
-  v.want = want;
-  v.wants = wants;
+  Object.assign(v, { files, want, wants });
   const chosen = files.filter(wants), done = files.filter((f) => f.length > 0 && f.done >= f.length).length;
-  v.sum.textContent = D.choice || !files.length ? 'Files' : joined([count(files.length, 'file'), sizeOf(chosen) > 0 && bytes(sizeOf(chosen)), files.length > 1 && done > 0 && done < files.length && done + ' finished']);
-  v.note.textContent = (D.choice ? D.choice.note : D.data.note) || '';
-  v.note.hidden = !v.note.textContent;
+  v.sum.textContent = D.choice || !files.length ? 'Files' : joined([count(files.length, 'file'), files.length > 1 && done > 0 && done < files.length && done + ' of them here']);
+  v.about.textContent = note || '';
   v.bar.hidden = !(D.choice ? files.length : D.picks.size);
-  v.text.textContent = chosen.length ? count(chosen.length, 'file') + ' of ' + files.length + ' will be downloaded, ' + bytes(sizeOf(chosen)) + '.' : 'Tick at least one file.';
+  v.text.textContent = chosen.length ? count(chosen.length, 'file') + ' of ' + files.length + ', ' + bytes(sizeOf(chosen)) : 'Tick at least one file.';
   v.apply.textContent = D.choice ? 'Download ' + count(chosen.length, 'file') : 'Apply';
   v.apply.disabled = !chosen.length || D.applying;
-  v.list.nodes.forEach((n) => (n.hidden = !files.length));
-  if (files.length) v.list.show(files, choosing ? wants : null, (f) => D.picks.has(f.index));
+  v.list.nodes.forEach((n) => (n.hidden = !files.length || (known && !choosing)));
+  if (files.length) v.list.show(files, choosing ? wants : null);
 }
 
 async function startChoosing() {
@@ -1048,8 +1581,8 @@ async function startChoosing() {
   let choice;
   try {
     const r = await api('GET', 'api/jobs/' + encodeURIComponent(id) + '/torrent-choice');
-    choice = { files: r.files, note: j.status === 'completed' || j.status === 'seeding'
-      ? 'This torrent has finished. It starts again to fetch what you add; files already here aren’t downloaded twice.'
+    choice = { files: r.files, note: ready(j)
+      ? 'This torrent is finished. It starts again to fetch what you add; files already here aren’t downloaded twice.'
       : 'What’s already here of the files you leave out is kept.' };
   } catch (err) { choice = null; toast('Couldn’t list the files: ' + err.message, true); }
   if (D.id !== id || !D.choice) return;
@@ -1098,10 +1631,9 @@ function selectionSpec(on) {
 // ---------- adding a download ----------
 
 const KINDS = {
-  url: { hint: 'Any file on the web, saved as it is.', links: 'Links, one per line', output: 'Save to', submit: 'Start download' },
-  social: { hint: 'Video or sound from YouTube and the many other sites that yt-dlp knows.', links: 'Links, one per line', output: 'Save to folder', submit: 'Start download' },
-  torrent: { hint: 'A magnet link, or a .torrent file or a link to one.', links: 'Links, one per line', output: 'Save to folder', submit: 'Start download' },
-  watch: { hint: 'Plays here in the page, without saving it.', links: 'Link', submit: 'Watch' },
+  url: 'Any file on the web, saved as it is.',
+  social: 'Video or sound from YouTube and the many other sites that yt-dlp knows.',
+  torrent: 'A magnet link, or a .torrent file or a link to one.',
 };
 // Sites whose links are to pages with a video, as each site's own Share
 // gives them. For others there's the choice.
@@ -1115,43 +1647,55 @@ function isVideo(link) {
 }
 const isTorrent = (s) => /^magnet:|\.torrent([?#]|$)/i.test(s);
 const kindOf = (link) => (isTorrent(link) ? 'torrent' : isVideo(link) ? 'social' : 'url');
+const hostOf = (link) => { const m = /^https?:\/\/(?:[^@/]*@)?(?:www\.)?([^/:?#]+)/i.exec(link); return m ? m[1] : ''; };
+// A link to one video that names the list it's in as well.
+const inList = (link) => /[?&]list=/.test(link) && (/[?&]v=/.test(link) || /^https?:\/\/(www\.)?youtu\.be\/\w/i.test(link));
 
 let kind = 'url';
 let kindChosen = false;   // by hand; until then the links decide
+const chosen = { preset: 'best', pieces: 4, whole: false, folder: '', via: '' };
 
 // .torrent files handed over here. godl has them by now, under names of
 // its own making; what's shown is what they were called.
 let given = [];   // {name, path}
-const newLinks = () => [...given.map((g) => g.path), ...lines($('new-links').value)];
+const newLinks = () => [...given.map((g) => g.path), ...[].concat(...lines($('new-links').value).map(apart))];
+const apart = (line) => line.split(/\s+(?=https?:\/\/|magnet:\?)/i);
+
+// The links in what was pasted, dropped or shared: apps like to put a title
+// in front of one, and something after it.
+function linksIn(text) {
+  const start = /https?:\/\/|magnet:\?/i;
+  return [].concat(...lines(text).map((line) => apart(line).filter((part) => start.test(part)).map((part) => {
+    const link = part.slice(part.search(start));
+    return /^m/i.test(link) ? link : link.split(/\s/)[0];
+  })));
+}
 function renderGiven() {
   $('new-given').replaceChildren(...given.map((g) => el('li', {}, icon('torrent'), el('span', { text: g.name }),
-    el('button', { type: 'button', class: 'ib', 'aria-label': 'Leave out ' + g.name, title: 'Leave out', onclick: () => {
+    round('Leave out ' + g.name, 'close', () => {
       given = given.filter((x) => x !== g);
       renderGiven();
       linksChanged();
-    } }, icon('close')))));
+    }))));
+}
+
+const field = (id) => $(id).value.trim();
+// Options are for the kind of download they're shown with.
+function headerFields() {
+  return { headers: lines($('new-headers').value), cookie: field('new-cookie'), cookies_file: field('new-cookies-file') };
 }
 
 // How a torrent is downloaded is only a question once there's a TorBox
 // key. The settings answer it until it's answered here.
-let viaTouched = false;
-const viaChoice = () => ($('torrent-via').hidden ? '' : $('via-torbox').checked ? 'torbox' : 'p2p');
-function renderVia() {
+function viaChoice() {
   const s = state.info.settings;
-  $('torrent-via').hidden = !s.torbox_key_set;
-  if (!s.torbox_key_set) $('via-p2p').checked = true;
-  else if (!viaTouched) $(s.torbox_default ? 'via-torbox' : 'via-p2p').checked = true;
-  // Seeding is all there is under More options for a torrent, and TorBox
-  // torrents aren't seeded from here.
-  $('adv').hidden = kind === 'torrent' && viaChoice() === 'torbox';
-  if (viaChoice() !== 'torbox') say($('torbox-cached'), '');
+  return !s.torbox_key_set ? '' : chosen.via || (s.torbox_default ? 'torbox' : 'p2p');
 }
-document.querySelectorAll('#torrent-via input').forEach((r) => r.addEventListener('change', () => { viaTouched = true; renderVia(); checkCached(); }));
 
 // Says when TorBox already has the torrent, as it's then ready at once.
 let cachedSeq = 0;
 async function checkCached() {
-  const [source, more] = newLinks(), note = $('torbox-cached'), seq = ++cachedSeq;
+  const [source, more] = newLinks(), note = $('via-says'), seq = ++cachedSeq;
   if (kind !== 'torrent' || viaChoice() !== 'torbox' || !source || more || !isTorrent(source)) { say(note, ''); return; }
   say(note, 'Asking TorBox…');
   try {
@@ -1162,98 +1706,213 @@ async function checkCached() {
   } catch { if (seq === cachedSeq) say(note, ''); }
 }
 
-function setKind(k) {
-  kind = k;
-  const t = KINDS[k], links = newLinks();
-  document.querySelectorAll('#new-kind button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.kind === k)));
-  const mixed = !kindChosen && new Set(links.map(kindOf)).size > 1;
-  $('new-hint').textContent = mixed ? 'Files, videos and torrents together: each is fetched its own way.' : t.hint;
-  $('links-label').textContent = t.links;
-  $('output-label').textContent = t.output || '';
-  $('f-quality').hidden = !(k === 'social' || k === 'watch');
-  $('f-watch-cookies').hidden = k !== 'watch';
-  $('torrent-extra').hidden = k !== 'torrent';
-  $('dl-fields').hidden = k === 'watch';
-  document.querySelectorAll('#adv > div').forEach((d) => (d.hidden = !d.className.split(' ').includes('kind-' + k)));
-  renderVia();
-  renderPick();
-}
-document.querySelectorAll('#new-kind button').forEach((b) => b.addEventListener('click', () => { kindChosen = true; setKind(b.dataset.kind); linksChanged(); }));
+// ---------- what a link leads to ----------
+//
+// Looked up as soon as there's one link, and never in the way: it can be
+// downloaded before the answer's here.
 
-// The files of the one torrent entered, fetched as soon as it is, all of
-// them ticked.
-let picked = null;   // {source, path, name, files, off}
-let pickSeq = 0;     // the latest request; answers to earlier ones are dropped
+const look = { key: '', what: '', seq: 0, of: null, error: '', waiting: false };
+let picked = null;   // the one torrent: {source, path, name, files, off}
 let pickView = null;
 
-async function loadPick() {
-  const srcs = kind === 'torrent' ? newLinks() : [], source = srcs[0], note = $('torrent-status');
-  if (srcs.length !== 1 || !isTorrent(source)) {
-    pickSeq++;
-    picked = null;
-    say(note, srcs.length > 1 ? 'Each of these downloads all its files. Add them one at a time to choose.' : '');
-    renderPick();
-    return;
-  }
-  if (picked && picked.source === source) return;
-  const seq = ++pickSeq;
+// What was found belongs to the link it was found for: with another in the
+// box, it's gone at once.
+const lookingAt = (links) => (links.length === 1 ? kind + ' ' + links[0] : '');
+function forgetOthers(links) {
+  if (look.what === lookingAt(links)) return;
+  look.seq++;
+  Object.assign(look, { key: '', what: '', of: null, error: '', waiting: false });
   picked = null;
-  renderPick();
-  say(note, source.startsWith('magnet:') ? 'Asking other people for the list of files. That can take a minute; you can also start without it.' : 'Reading the torrent…');
-  try {
-    const r = await api('POST', 'api/torrent/files', { source });
-    if (seq !== pickSeq) return;
-    picked = { source, path: r.source, name: r.name, files: r.files, off: new Set() };
-    say(note, r.files.length === 1 ? r.name + ', ' + bytes(r.files[0].length) : '');
-  } catch (err) {
-    if (seq === pickSeq) say(note, 'Couldn’t list its files: ' + err.message, 'err');
-  }
-  renderPick();
 }
 
+async function lookUp() {
+  const all = newLinks(), link = all.length === 1 ? all[0] : '';
+  const body = { type: kind, links: [link], ...(kind === 'torrent' ? {} : headerFields()) };
+  if (kind === 'social') Object.assign(body, { cookies_from_browser: field('new-browser'), single: inList(link) && !chosen.whole });
+  const can = kind === 'torrent' ? isTorrent(link) : /^https?:\/\/[^/]+\.?[^/]*/i.test(link);
+  const key = can ? JSON.stringify(body) : '';
+  if (key === look.key) return;
+  const seq = ++look.seq;
+  Object.assign(look, { key, what: key && lookingAt(all), of: null, error: '', waiting: !!key });
+  picked = null;
+  renderNew();
+  if (!key) return;
+  try {
+    if (kind === 'torrent') {
+      const r = await api('POST', 'api/torrent/files', { source: link });
+      if (seq !== look.seq) return;
+      picked = { source: link, path: r.source, name: r.name, files: r.files, off: new Set() };
+      look.of = { name: r.name };
+    } else {
+      const r = await api('POST', 'api/preview', body);
+      if (seq !== look.seq) return;
+      look.of = r;
+    }
+  } catch (err) {
+    if (seq !== look.seq) return;
+    look.error = err.message;
+  }
+  look.waiting = false;
+  renderNew();
+}
+
+const lengthIs = (s) => {
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? h + ' h' + (m ? ' ' + m + ' min' : '') : m ? m + ' min' + (s % 60 ? ' ' + (s % 60) + ' s' : '') : s + ' s';
+};
+const LINES = { 4320: '8K', 2160: '4K' };
+const QUALITY = { best: 'Best', '1080p': '1080p', '720p': '720p', '480p': '480p', worst: 'Smallest', audio: 'Sound only' };
+
+function renderLook() {
+  const box = $('look'), { of, error, waiting, key } = look, link = newLinks()[0] || '';
+  box.hidden = !key;
+  if (!key) { $('look-pic').replaceChildren(); return; }
+  box.classList.toggle('busy', waiting && kind === 'social');
+  let what = kind === 'social' ? 'film' : kind === 'torrent' ? 'torrent' : 'file', name = '', about = '';
+  if (waiting) {
+    name = hostOf(link) || 'This torrent';
+    about = kind === 'torrent' && link.startsWith('magnet:') ? 'Asking other people what’s in it. That can take a minute, and you can start without it.' : 'Having a look…';
+  } else if (error) {
+    what = 'file';
+    name = kind === 'torrent' ? 'Couldn’t list its files' : 'Couldn’t look it up';
+    about = error;
+  } else if (kind === 'torrent') {
+    name = of.name;
+    about = joined(['Torrent', bytes(sizeOf(picked.files)), picked.files.length > 1 && count(picked.files.length, 'file')]);
+  } else if (kind === 'url') {
+    name = of.name;
+    what = typeOf(name) || 'file';
+    about = of.page ? 'This is a web page, not a file. If there’s a video in it, choose Video.' : joined([KIND_WORD[what], of.size >= 0 ? bytes(of.size) : 'size not known', hostOf(link)]);
+  } else {
+    name = of.name || hostOf(link);
+    about = joined([of.live && 'Live now', of.count > 1 ? count(of.count, 'video') : of.duration > 0 && lengthIs(of.duration), hostOf(link)]);
+  }
+  $('look-name').textContent = name;
+  $('look-about').textContent = about;
+  const pic = of && of.picture;
+  $('look-pic').replaceChildren(...(waiting && kind === 'social' ? [] : [pic ? el('img', { src: pic, alt: '' }) : tile(what)]));
+}
+
+// ---------- the form ----------
+
 function renderPick() {
-  const box = $('torrent-pick'), some = picked && picked.files.length > 1 && kind === 'torrent';
+  const box = $('torrent-pick'), some = kind === 'torrent' && picked && picked.files.length > 1;
   box.hidden = !some;
-  if (some && (!pickView || pickView.of !== picked)) {
-    const p = picked, all = (v) => () => { p.files.forEach((f) => (v ? p.off.delete(f.index) : p.off.add(f.index))); renderPick(); };
-    const list = fileList((f, v) => { if (!f) renderPick(); else if (v) p.off.delete(f.index); else p.off.add(f.index); });
+  if (!some) return null;
+  if (!pickView || pickView.of !== picked) {
+    const p = picked, all = (v) => () => { p.files.forEach((f) => (v ? p.off.delete(f.index) : p.off.add(f.index))); renderNew(); };
+    const list = fileList((f, v) => { if (!f) renderNew(); else if (v) p.off.delete(f.index); else p.off.add(f.index); });
     pickView = { of: p, list, sum: el('strong') };
     box.replaceChildren(el('div', { class: 'f-head' }, pickView.sum, button('All', '', all(true), 'quiet'), button('None', '', all(false), 'quiet')), ...list.nodes);
   }
-  const on = some ? picked.files.filter((f) => !picked.off.has(f.index)) : null;
-  if (some) {
-    pickView.sum.textContent = on.length + ' of ' + count(picked.files.length, 'file') + ' · ' + bytes(sizeOf(on));
-    pickView.list.show(picked.files, (f) => !picked.off.has(f.index));
-  }
-  $('new-submit').textContent = KINDS[kind].submit + (some && picked.off.size && on.length ? ' of ' + count(on.length, 'file') : '');
-  $('new-submit').disabled = !!some && !on.length;
+  const on = picked.files.filter((f) => !picked.off.has(f.index));
+  pickView.sum.textContent = on.length + ' of ' + count(picked.files.length, 'file');
+  pickView.list.show(picked.files, (f) => !picked.off.has(f.index));
+  return on;
 }
+
+// Everything in the form that depends on what's in it.
+function renderNew() {
+  const links = newLinks(), one = links.length === 1, kinds = links.map(kindOf), of = look.of;
+  const mixed = !kindChosen && new Set(kinds).size > 1, some = links.length > 0 || kindChosen;
+  document.querySelectorAll('#new-kind button').forEach((b) => b.setAttribute('aria-checked', String(!mixed && b.dataset.kind === kind)));
+  const drop = $('new-kind').firstElementChild;
+  drop.style.transform = 'translateX(' + Object.keys(KINDS).indexOf(kind) * 100 + '%)';
+  drop.style.opacity = mixed ? 0 : 1;
+  const area = $('new-links');
+  area.rows = Math.min(6, Math.max(1, area.value.split('\n').length));
+  area.style.height = area.rows * 28 + 'px';
+  $('links-label').textContent = links.length > 1 ? links.length + ' links' : 'Link';
+  $('torrent-open').hidden = links.length > given.length && kind !== 'torrent';
+  const n = (k) => kinds.filter((x) => x === k).length;
+  $('new-hint').textContent = mixed ? joined([n('url') && count(n('url'), 'file'), n('social') && count(n('social'), 'video'), n('torrent') && count(n('torrent'), 'torrent')]) + '. Each is fetched its own way.'
+    : links.length > 1 && kind === 'torrent' ? 'Each of these downloads all its files. Add them one at a time to choose.'
+      : links.length ? '' : KINDS[kind];
+  renderLook();
+
+  $('f-list').hidden = !(kind === 'social' && one && inList(links[0]));
+  // What the video doesn't have isn't offered.
+  const lines = (of && kind === 'social' && of.lines) || 0;
+  const have = state.info.presets.map((p) => p.name).filter((p) => !lines || p === 'worst' || !(parseInt(p, 10) >= lines));
+  if (!have.includes(chosen.preset)) chosen.preset = 'best';
+  $('f-quality').hidden = !(some && kind === 'social') && !(mixed && n('social'));
+  choices($('qualities'), have.map((p) => [p, p === 'best' && lines ? 'Best · ' + (LINES[lines] || lines + 'p') : QUALITY[p] || p]), chosen.preset, (v) => { chosen.preset = v; renderNew(); });
+  choices($('lists'), [[false, 'Only this video'], [true, 'The whole list']], chosen.whole, (v) => { chosen.whole = v; renderNew(); lookUp(); });
+  choices($('pieces'), [1, 4, 8, 16].map((v) => [v, String(v)]), chosen.pieces, (v) => { chosen.pieces = v; renderNew(); });
+  $('f-pieces').hidden = !(some && kind === 'url' && !mixed) || !!(of && of.page);
+  $('f-via').hidden = !(kind === 'torrent' || (mixed && n('torrent'))) || !viaChoice();
+  choices($('vias'), [['torbox', 'TorBox'], ['p2p', 'Directly']], viaChoice(), (v) => { chosen.via = v; renderNew(); checkCached(); });
+  // TorBox torrents aren't seeded from here.
+  const seeds = viaChoice() !== 'torbox';
+  document.querySelectorAll('#adv .field').forEach((f) => {
+    const c = f.classList, all = !/kind-/.test(f.className);
+    f.hidden = !all && (mixed || !c.contains('kind-' + kind) || (c.contains('seeds') && !seeds));
+  });
+  const set = [...document.querySelectorAll('#adv .field:not([hidden]) input, #adv .field:not([hidden]) textarea')].filter((f) => f.value.trim()).length;
+  $('adv-says').textContent = set ? set + ' set' : mixed ? 'Speed' : { url: 'Speed, checksum', social: 'Speed, sign-in, format', torrent: seeds ? 'Speed, uploading' : 'Speed' }[kind];
+  $('new-folder-name').textContent = folderName(chosen.folder);
+
+  const on = renderPick();
+  let size = 0;
+  if (one && of) size = kind === 'url' ? of.size : kind === 'social' ? of.sizes[chosen.preset] : on ? sizeOf(on) : sizeOf(picked.files);
+  const what = links.length > 1 ? ' ' + count(links.length, 'link') : one && of && of.count > 1 ? ' ' + count(of.count, 'video') : on && on.length < picked.files.length ? ' ' + count(on.length, 'file') : '';
+  $('new-does').textContent = 'Download' + what + (size > 0 ? ' · ' + bytes(size) : '');
+  $('new-submit').disabled = !!on && !on.length;
+  $('new-watch').hidden = !(kind === 'social' && one && !(of && of.count > 1));
+}
+
+document.querySelectorAll('#new-kind button').forEach((b) => b.addEventListener('click', () => {
+  kindChosen = true;
+  kind = b.dataset.kind;
+  linksChanged();
+}));
+$('new-kind').addEventListener('keydown', (e) => {
+  const all = [...$('new-kind').querySelectorAll('button')], i = all.indexOf(e.target), way = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (i < 0 || !way) return;
+  const to = all[(i + way + all.length) % all.length];
+  to.focus();
+  to.click();
+});
 
 let linksTimer = null;
 function linksChanged() {
   const links = newLinks();
-  if (!links.length && kind !== 'watch') kindChosen = false;
+  if (!links.length) kindChosen = kindChosen && !$('view-new').hidden && document.activeElement !== $('new-links');
   if (!kindChosen && links.length) {
     const kinds = new Set(links.map(kindOf));
-    setKind(kinds.size === 1 ? kindOf(links[0]) : 'url');
+    kind = kinds.size === 1 ? kindOf(links[0]) : 'url';
   }
   say($('new-msg'), '');
+  forgetOthers(links);
+  renderNew();
   // Typing and pasting settle first.
   clearTimeout(linksTimer);
-  linksTimer = setTimeout(() => { loadPick(); checkCached(); }, 500);
+  linksTimer = setTimeout(() => { lookUp(); checkCached(); }, 450);
 }
 $('new-links').addEventListener('input', linksChanged);
+// In a box for one link, Enter is for being done with it.
+$('new-links').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.shiftKey || lines(e.target.value).length !== 1) return;
+  e.preventDefault();
+  $('new-form').requestSubmit ? $('new-form').requestSubmit() : $('new-submit').click();
+});
+$('adv').addEventListener('input', () => { clearTimeout(linksTimer); linksTimer = setTimeout(() => { renderNew(); lookUp(); }, 700); });
 
-// Puts links into the form, leaving what's there. The Android app calls
-// this with what another app shared.
+function openNew() {
+  if (window.matchMedia('(hover: hover)').matches) $('new-links').focus();
+  renderNew();
+}
+$('new-close').addEventListener('click', goBack);
+
+// Puts links into the form, leaving what's there.
 function takeLinks(text) {
-  const box = $('new-links'), have = lines(box.value);
+  const box = $('new-links'), have = lines(box.value), found = linksIn(text);
   if (!newLinks().length) kindChosen = false;
-  box.value = [...have, ...lines(text).filter((l) => !have.includes(l))].join('\n');
+  box.value = [...have, ...(found.length ? found : lines(text)).filter((l) => !have.includes(l))].join('\n');
   go('#new');
   linksChanged();
 }
-window.godlShare = takeLinks;
 
 async function takeTorrent(file) {
   go('#new');
@@ -1266,29 +1925,29 @@ async function takeTorrent(file) {
     linksChanged();
   } catch (err) { say($('new-msg'), file.name + ': ' + err.message, 'err'); }
 }
-$('torrent-file').addEventListener('change', async (e) => {
-  for (const f of [...e.target.files]) await takeTorrent(f);
-  e.target.value = '';
-});
+document.querySelectorAll('.torrent-file').forEach((input) => input.addEventListener('change', async () => {
+  for (const f of [...input.files]) await takeTorrent(f);
+  input.value = '';
+}));
 
-$('paste').addEventListener('click', async () => {
+async function paste() {
+  if (state.info.android) { location.href = 'godl-paste:'; return; }
   try {
     const text = await navigator.clipboard.readText();
     if (text.trim()) takeLinks(text); else toast('There’s nothing to paste', true);
   } catch {
+    go('#new');
     $('new-links').focus();
     toast('The browser didn’t allow that. Paste into the box instead.', true);
   }
-});
+}
+$('paste').addEventListener('click', paste);
+$('start-paste').addEventListener('click', () => { if ($('paste').hidden) { go('#new'); $('new-links').focus(); } else paste(); });
 
 // Links and .torrent files can be pasted or dropped anywhere on the page.
-const typing = (e) => inField(e.target) || !$('player').hidden || $('ask').open;
-const linksIn = (data) => {
-  const text = data.getData('text/uri-list') || data.getData('text/plain') || '';
-  return lines(text).filter((l) => /^(https?:\/\/|magnet:)/i.test(l)).join('\n');
-};
+const typing = (e) => inField(e.target) || !$('player').hidden || asking();
 function takeData(data) {
-  const torrents = [...data.files].filter((f) => /\.torrent$/i.test(f.name)), links = linksIn(data);
+  const torrents = [...data.files].filter((f) => /\.torrent$/i.test(f.name)), links = linksIn(data.getData('text/uri-list') || data.getData('text/plain') || '').join('\n');
   torrents.forEach(takeTorrent);
   if (!torrents.length && links) takeLinks(links);
   return torrents.length > 0 || !!links;
@@ -1310,137 +1969,208 @@ document.addEventListener('drop', (e) => {
   if (!takeData(e.dataTransfer)) toast('That isn’t a link or a .torrent file', true);
 });
 
+// ---------- where to ----------
+
+const folderName = (path) => base(path || state.info.downloads) || path;
+// Where downloads went before, the latest first.
+function usedFolders() {
+  const used = [];
+  for (const id of [...state.order].reverse()) {
+    const j = state.jobs.get(id), all = j && j.output;
+    if (!all) continue;
+    const dir = j.type === 'url' ? all.replace(/[\\/][^\\/]*$/, '') : all;
+    if (dir && dir !== state.info.downloads && !used.includes(dir)) used.push(dir);
+  }
+  return used.slice(0, 4);
+}
+// Answers with a folder, "" for the usual one, or nothing if it's to stay.
+async function pickFolder(title, now) {
+  const usual = state.info.downloads, own = el('input', { type: 'text', placeholder: usual, spellcheck: 'false', autocapitalize: 'off' });
+  const all = [usual, ...(now && now !== usual ? [now] : []), ...usedFolders()].filter((d, i, a) => a.indexOf(d) === i);
+  if (now && !usedFolders().includes(now) && now !== usual) own.value = '';
+  const use = (dir) => ask.close({ dir: dir === usual ? '' : dir });
+  own.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); use(own.value.trim()); } });
+  const list = el('div', { class: 'well lines where-to' }, ...all.map((dir) => el('button', { type: 'button', class: 'line', onclick: () => use(dir) },
+    el('b', {}, base(dir) || dir, el('small', { text: dir })), dir === (now || usual) ? icon('check') : null)));
+  const how = el('label', { class: 'well field' }, el('span', { class: 'lab', text: 'Another folder' }), own);
+  const answer = ask(title, '', [['Use the one I typed', 'own', 'cta']], [list, how]);
+  const go = $('ask-acts').firstElementChild;
+  go.hidden = true;
+  own.addEventListener('input', () => (go.hidden = !own.value.trim()));
+  const how2 = await answer;
+  return how2 === 'own' ? own.value.trim() : how2 && how2.dir;
+}
+$('new-folder').addEventListener('click', async () => {
+  const dir = await pickFolder('Save to', chosen.folder);
+  if (dir !== undefined) chosen.folder = dir;
+  renderNew();
+});
+
+// ---------- starting it ----------
+
 function newJobs(type, links) {
-  const body = { type, links, output: $('new-output').value.trim(), rate: $('new-rate').value.trim() };
-  // Options are for the kind of download they're shown with.
-  if (type === 'social') body.preset = $('new-preset').value;
+  // A folder is written with a slash at its end, where a name could be meant.
+  const dir = chosen.folder, bare = type === 'url' && dir && !/[\\/]$/.test(dir) && !/\.\w{1,8}$/.test(dir);
+  const body = { type, links, output: bare ? dir + '/' : dir, rate: field('new-rate') };
+  if (type === 'social') Object.assign(body, { preset: chosen.preset, single: links.every(inList) && !chosen.whole });
   if (type === 'torrent') body.via = viaChoice();
   if (type !== kind) return body;
-  if (type === 'url') Object.assign(body, { concurrency: +$('new-conc').value || 4, sha256: $('new-sha').value.trim() });
-  if (type === 'social') Object.assign(body, { format: $('new-format').value.trim(), cookies_from_browser: $('new-browser').value.trim() });
-  if (type !== 'torrent') Object.assign(body, { headers: lines($('new-headers').value), cookie: $('new-cookie').value.trim(), cookies_file: $('new-cookies-file').value.trim() });
+  const of = links.length === 1 && look.of;
+  if (type === 'url') Object.assign(body, { concurrency: chosen.pieces, sha256: field('new-sha') });
+  if (type === 'social') Object.assign(body, { format: field('new-format'), cookies_from_browser: field('new-browser') });
+  if (type !== 'torrent') Object.assign(body, headerFields(), of && !of.page && !(of.count > 1) ? { title: of.name } : {});
   if (type === 'torrent') {
-    if (picked) {
+    if (picked && links.length === 1) {
       body.links = [picked.path];
       body.torrent_files = selectionSpec(picked.files.map((f) => !picked.off.has(f.index)));
     }
-    if (body.via !== 'torbox') Object.assign(body, { seed_ratio: +$('new-seed-ratio').value || 0, seed_time: $('new-seed-time').value.trim() });
+    if (body.via !== 'torbox') Object.assign(body, { seed_ratio: +$('new-seed-ratio').value || 0, seed_time: field('new-seed-time') });
   }
   return body;
+}
+function keepBrowser() {
+  prefs.watchCookies = field('new-browser');
+  savePrefs();
 }
 
 $('new-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const links = kind === 'watch' ? lines($('new-links').value) : newLinks(), msg = $('new-msg');
+  const links = newLinks(), msg = $('new-msg');
   if (!links.length) { say(msg, 'Paste a link first.', 'err'); $('new-links').focus(); return; }
-  if (kind === 'watch') {
-    const quality = { '1080p': 1080, '720p': 720, '480p': 480, worst: 360 }[$('new-preset').value] || 0;
-    prefs.watchCookies = $('watch-cookies').value.trim();
-    savePrefs();
-    openPlayer({ kind: 'link', link: links[0], quality, cookies: prefs.watchCookies }, links[0]);
-    return;
-  }
   const sorted = new Map();
   for (const l of links) { const k = kindChosen ? kind : kindOf(l); sorted.set(k, [...(sorted.get(k) || []), l]); }
   $('new-submit').disabled = true;
   say(msg, 'Starting…');
+  keepBrowser();
   let started = 0;
-  const failed = [], left = [];
+  const failed = [], stay = [];
   for (const [type, some] of sorted) {
     try {
       const r = await api('POST', 'api/jobs', newJobs(type, some));
       started += r.started.length;
-      for (const f of r.failed) { failed.push(f.error); left.push(...(some.length === 1 ? some : [f.source])); }
-    } catch (err) { failed.push(err.message); left.push(...some); }
+      for (const f of r.failed) { failed.push(f.error); stay.push(...(some.length === 1 ? some : [f.source])); }
+    } catch (err) { failed.push(err.message); stay.push(...some); }
   }
   $('new-submit').disabled = false;
   // What didn't work stays, to be put right.
-  $('new-links').value = left.filter((l) => !given.some((g) => g.path === l)).join('\n');
-  given = given.filter((g) => left.includes(g.path));
+  $('new-links').value = stay.filter((l) => !given.some((g) => g.path === l)).join('\n');
+  given = given.filter((g) => stay.includes(g.path));
   renderGiven();
   if (failed.length) {
+    renderNew();
     say(msg, (started ? count(started, 'download') + ' started. ' + failed.length + ' didn’t: ' : '') + failed[0], 'err');
     return;
   }
-  say(msg, '');
   picked = null;
   kindChosen = false;
+  kind = 'url';
   $('new-sha').value = '';
+  chosen.whole = false;
   linksChanged();
-  setKind('url');
   toast(started === 1 ? 'Download started' : started + ' downloads started');
-  go('#downloads');
+  if (trail[trail.length - 2] === '#downloads') history.back(); else go('#downloads', true);
+});
+
+$('new-watch').addEventListener('click', () => {
+  const link = newLinks()[0], quality = parseInt(chosen.preset, 10) || (chosen.preset === 'worst' ? 360 : 0);
+  keepBrowser();
+  openPlayer({ kind: 'link', link, quality, cookies: prefs.watchCookies }, (look.of && look.of.name) || link);
 });
 
 // ---------- servers ----------
 
-function renderConnections() {
-  const conns = state.info.connections;
-  $('conn-empty').hidden = conns.length > 0 || !$('conn-form').hidden;
-  $('conn-list').replaceChildren(...conns.map((c) => el('li', { class: 'row' },
-    el('span', { class: 'tile plain' }, icon('server')),
-    el('a', { class: 'name', href: address('remote', c.name), text: c.name }),
-    el('span', { class: 'r-line one', text: joined([c.url.replace(/^https?:\/\//, ''), c.username]) }),
-    el('div', { class: 'r-acts' }, el('button', { type: 'button', class: 'ib', 'aria-label': 'Remove ' + c.name, title: 'Remove', onclick: () => removeConnection(c.name) }, icon('trash'))),
-    el('div', { class: 'bar', 'aria-hidden': 'true' }))));
-}
-async function removeConnection(name) {
-  if (!await ask('Remove the server “' + name + '”?', 'Its address and password are forgotten. Nothing on it is touched.', [['Remove', true, 'danger']])) return;
-  try {
-    state.info.connections = await api('DELETE', 'api/connections/' + encodeURIComponent(name));
-    renderConnections();
-    toast('Removed');
-  } catch (err) { toast(err.message, true); }
-}
-function showConnForm(on) {
-  $('conn-form').hidden = !on;
-  $('conn-new').hidden = on;
-  renderConnections();
-  if (on) $('conn-name').focus(); else { $('conn-form').reset(); say($('conn-msg'), ''); }
-}
-$('conn-new').addEventListener('click', () => showConnForm(true));
-$('conn-cancel').addEventListener('click', () => showConnForm(false));
-$('conn-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const name = $('conn-name').value.trim();
-  try {
-    state.info.connections = await api('POST', 'api/connections', {
-      name, url: $('conn-url').value.trim(), username: $('conn-user').value.trim(),
-      password: $('conn-pass').value, insecure: $('conn-insecure').checked,
-    });
-    showConnForm(false);
-    toast('“' + name + '” saved');
-  } catch (err) { say($('conn-msg'), err.message, 'err'); }
-});
-
-const browse = { conn: null, path: '', entries: null, selected: new Set(), anchor: null, seq: 0 };
+const ENTRY_SORTS = { name: 'Name', size: 'Size', modified: 'Newest' };
+const browse = { conn: null, path: '', entries: null, shown: [], rows: new Map(), selected: new Set(), anchor: null, seq: 0, output: '' };
 
 function openFolder([conn, ...dirs]) {
+  const all = state.info.connections, known = all.some((c) => c.name === conn);
+  if (!known) {
+    // Back where one was last, or to the first.
+    browse.conn = null;
+    renderServers();
+    const to = all.find((c) => c.name === prefs.server) || all[0];
+    if (to) setTimeout(() => { if (here.view === 'remote') go(address('remote', to.name), true); });
+    return;
+  }
   const path = '/' + dirs.map((d) => d + '/').join('');
-  $('conns').hidden = !!conn;
-  $('browser').hidden = !conn;
-  document.documentElement.classList.toggle('has-browser', !!conn);
-  if (!conn) { browse.conn = null; renderConnections(); return; }
+  if (prefs.server !== conn) { prefs.server = conn; savePrefs(); }
   if (browse.conn === conn && browse.path === path) return;
   Object.assign(browse, { conn, path, entries: null, anchor: null });
   browse.selected.clear();
-  $('browse-filter').value = '';
-  $('browse-find').classList.remove('open');
-  const crumbs = [conn, ...dirs].map((d, i, all) => {
-    const last = i === all.length - 1;
-    return [i ? icon('next') : null, el('a', { href: address('remote', ...all.slice(0, i + 1)), 'aria-current': last && 'location', text: d })];
-  });
-  $('crumbs').hidden = !dirs.length;
-  $('crumbs').replaceChildren(...[].concat(...crumbs).filter(Boolean));
+  endSearch($('browse-find'));
+  $('browse-up').hidden = !dirs.length;
+  $('browse-name').textContent = dirs.length ? dirs[dirs.length - 1] : conn;
+  // Where it is, each part of the way there a link.
+  const way = [conn, ...dirs].slice(0, -1).map((d, i, up) => [i ? ' / ' : null, el('a', { href: address('remote', ...up.slice(0, i + 1)), text: d })]);
+  const at = all.find((c) => c.name === conn);
+  $('crumbs').replaceChildren(...(dirs.length ? [].concat(...way).filter(Boolean) : [joined([hostOf(at.url) || at.url, at.username])]));
+  renderServers();
   loadFolder();
 }
+
+function renderServers() {
+  const all = state.info.connections, adding = !$('conn-form').hidden;
+  $('conn-chips').hidden = !all.length;
+  $('conn-chips').replaceChildren(...all.map((c) => el('a', {
+    class: 'chip gl', href: address('remote', c.name), 'aria-current': c.name === browse.conn ? 'true' : null,
+  }, c.name === browse.conn ? icon('server') : null, c.name)));
+  $('conn-empty').hidden = all.length > 0 || adding;
+  $('browser').hidden = !browse.conn || adding;
+  renderHead();
+}
+
+async function removeConnection(name) {
+  if (!await ask('Remove the server “' + name + '”?', 'Its address and password are forgotten. Nothing on it is touched.', [['Remove', true, 'cta']])) return;
+  try {
+    state.info.connections = await api('DELETE', 'api/connections/' + encodeURIComponent(name));
+    browse.conn = null;
+    if (here.at.length) go('#remote', true); else openFolder([]);
+    toast('Removed');
+  } catch (err) { sorry(err); }
+}
+// The form takes the place of the folder, and Back takes it away again.
+function addServer() {
+  if (!$('conn-form').hidden) return;
+  $('conn-form').hidden = false;
+  renderServers();
+  $('conn-url').focus();
+  openLayer(() => {
+    $('conn-form').hidden = true;
+    $('conn-form').reset();
+    say($('conn-msg'), '');
+    renderServers();
+  });
+}
+$('conn-new').addEventListener('click', addServer);
+$('conn-first').addEventListener('click', addServer);
+$('conn-cancel').addEventListener('click', closeLayer);
+// The name most would give it, as long as none's been typed.
+$('conn-url').addEventListener('change', () => {
+  const host = hostOf($('conn-url').value.trim());
+  if (host && !$('conn-name').value) $('conn-name').value = (/^[\d.]+$/.test(host) ? 'nas' : host.split('.').slice(-2)[0]).replace(/[^\w-]/g, '');
+});
+$('conn-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = field('conn-name');
+  try {
+    state.info.connections = await api('POST', 'api/connections', {
+      name, url: field('conn-url'), username: field('conn-user'), password: $('conn-pass').value, insecure: $('conn-insecure').checked,
+    });
+    browse.conn = null;
+    await closeLayer();
+    if (here.hash === address('remote', name)) openFolder([name]); else go(address('remote', name), true);
+    toast('“' + name + '” saved');
+  } catch (err) { say($('conn-msg'), err.message, 'err'); }
+});
 
 async function loadFolder() {
   const { conn, path } = browse, seq = ++browse.seq;
   $('entries').replaceChildren();
   moreEntries.of(0);
   $('entries-empty').hidden = true;
-  $('browse-dock').hidden = true;
+  browse.shown = [];
+  browse.rows = new Map();
+  renderChosen();
   say($('browse-msg'), 'Opening…');
   try {
     const r = await api('GET', 'api/webdav/list?conn=' + encodeURIComponent(conn) + '&path=' + encodeURIComponent(path));
@@ -1482,194 +2212,328 @@ function renderFolder(y = 0) {
 }
 function drawEntries() {
   for (const e of browse.shown.slice(browse.rows.size, moreEntries.n)) {
-    const box = el('input', { type: 'checkbox', 'aria-label': 'Select ' + e.name });
-    box.addEventListener('click', () => selectEntry(e.path, box.checked));
-    const type = e.dir ? 'folder' : typeOf(e.name) || 'file';
+    const box = el('input', { type: 'checkbox', 'aria-label': 'Choose ' + e.name });
+    box.addEventListener('click', () => chooseEntry(e.path, box.checked));
+    const what = e.dir ? 'folder' : typeOf(e.name) || 'file';
+    const text = [el('b', { text: e.name, title: e.name }), el('span', { text: joined([!e.dir && e.size >= 0 && bytes(e.size), e.modified && new Date(e.modified * 1000).toLocaleDateString([], { dateStyle: 'medium' })]) })];
+    const mark = el('label', { class: 'mark' }, box, tick());
     // A folder opens; a file has nowhere to go, so it's ticked.
-    const name = e.dir
-      ? el('a', { class: 'name', href: address('remote', ...here.at, e.name), text: e.name })
-      : el('span', { class: 'name', text: e.name, onclick: () => selectEntry(e.path, !browse.selected.has(e.path)) });
-    const li = el('li', { class: e.dir ? 'row dir' : 'row' },
-      el('label', { class: 'tile' }, box, icon(type, 'pic'), icon('check', 'tick')),
-      name,
-      el('span', { class: 'r-line', text: joined([!e.dir && e.size >= 0 && bytes(e.size), e.modified && new Date(e.modified * 1000).toLocaleDateString([], { dateStyle: 'medium' })]) }),
-      el('div', { class: 'r-acts' }, isMedia(type) ? el('button', { type: 'button', class: 'ib', 'aria-label': 'Play ' + e.name, title: 'Play', onclick: () => openPlayer({ kind: 'webdav', conn: browse.conn, path: e.path }, e.name) }, icon('play')) : null),
-      el('div', { class: 'bar', 'aria-hidden': 'true' }));
-    $('entries').append(li);
-    browse.rows.set(e.path, { li, box });
+    const name = e.dir ? el('a', { class: 'x', href: address('remote', ...here.at, e.name) }, ...text) : el('div', { class: 'x', onclick: () => chooseEntry(e.path, !browse.selected.has(e.path)) }, ...text);
+    $('entries').append(el('li', { class: 'row' }, tile(what), name,
+      isMedia(what) ? round('Play ' + e.name, 'play', () => openPlayer({ kind: 'webdav', conn: browse.conn, path: e.path }, e.name)) : null, mark));
+    browse.rows.set(e.path, box);
   }
   moreEntries.of(browse.shown.length);
-  renderEntrySelection();
+  renderChosen();
 }
 
-function selectEntry(path, on) {
+function chooseEntry(path, on) {
   setRange(browse.shown.map((e) => e.path), browse.anchor, path, on, (k, v) => (v ? browse.selected.add(k) : browse.selected.delete(k)));
   browse.anchor = path;
   shiftHeld = false;
-  renderEntrySelection();
+  renderChosen();
 }
-function renderEntrySelection() {
-  const chosen = browse.entries.filter((e) => browse.selected.has(e.path)), n = chosen.length;
-  for (const [path, r] of browse.rows) {
-    r.box.checked = browse.selected.has(path);
-    r.li.classList.toggle('sel', r.box.checked);
-  }
-  const all = browse.shown.length > 0 && browse.shown.every((e) => browse.selected.has(e.path));
-  $('browse-dock').hidden = !browse.entries.length;
-  $('browse-all').checked = all;
-  $('browse-all').indeterminate = n > 0 && !all;
-  const size = chosen.reduce((sum, e) => sum + Math.max(0, e.dir ? 0 : e.size), 0);
-  $('browse-count').textContent = n ? joined([n + ' selected', !chosen.some((e) => e.dir) && bytes(size)]) : 'Select all';
-  $('browse-dl').textContent = n ? 'Download ' + count(n, 'item') : 'Download this folder';
+const allChosen = () => browse.shown.length > 0 && browse.shown.every((e) => browse.selected.has(e.path));
+function renderChosen() {
+  const some = (browse.entries || []).filter((e) => browse.selected.has(e.path)), n = some.length;
+  for (const [path, box] of browse.rows) box.checked = browse.selected.has(path);
+  $('browse-all').hidden = !browse.shown.length;
+  $('browse-all').textContent = allChosen() ? 'None' : 'All';
+  const dock = n > 0 && here.view === 'remote';
+  $('browse-dock').hidden = !dock;
+  page.classList.toggle('has-dock', dock);
+  if (!dock) return;
+  $('browse-count').textContent = n + ' chosen';
+  $('browse-size').textContent = joined([!some.some((e) => e.dir) && bytes(some.reduce((sum, e) => sum + Math.max(0, e.size), 0)), 'to ' + folderName(browse.output)]);
 }
-$('browse-all').addEventListener('change', (e) => {
-  for (const en of browse.shown) if (e.target.checked) browse.selected.add(en.path); else browse.selected.delete(en.path);
-  renderEntrySelection();
+$('browse-all').addEventListener('click', () => {
+  const on = !allChosen();
+  for (const e of browse.shown) if (on) browse.selected.add(e.path); else browse.selected.delete(e.path);
+  renderChosen();
 });
+$('browse-clear').addEventListener('click', () => { browse.selected.clear(); renderChosen(); });
+$('browse-up').addEventListener('click', goUp);
 $('browse-filter').addEventListener('input', () => renderFolder());
-$('browse-sort').addEventListener('change', (e) => { setSort('entries', e.target.value); renderFolder(); });
+$('browse-more').addEventListener('click', () => openMenu($('browse-more'), [
+  { text: 'Download this folder', icon: 'download', do: () => fetchChosen([browse.path]) },
+  { text: 'Save to', icon: 'folder', note: folderName(browse.output), do: whereTo },
+  { text: 'Sort by', icon: 'sort', note: ENTRY_SORTS[prefs.entries || 'name'], more: () => sortMenu('entries', ENTRY_SORTS, () => renderFolder()) },
+  null,
+  { text: 'Remove this server', icon: 'trash', bad: true, do: () => removeConnection(browse.conn) },
+]));
+async function whereTo() {
+  const dir = await pickFolder('Save to', browse.output);
+  if (dir !== undefined) browse.output = dir;
+  renderChosen();
+}
+$('browse-to').addEventListener('click', whereTo);
 
-$('browse-dl').addEventListener('click', async () => {
-  const paths = browse.selected.size ? [...browse.selected] : [browse.path];
+async function fetchChosen(paths) {
   $('browse-dl').disabled = true;
   try {
-    const r = await api('POST', 'api/webdav/download', { conn: browse.conn, paths, output: $('browse-output').value.trim() });
+    const r = await api('POST', 'api/webdav/download', { conn: browse.conn, paths, output: browse.output });
     if (r.failed.length) toast(r.failed.length + ' didn’t start: ' + r.failed[0].error, true);
-    if (r.started.length) toast(count(r.started.length, 'download') + ' started, into ' + r.output);
+    if (r.started.length) toast(count(r.started.length, 'download') + ' started, into ' + folderName(r.output));
     browse.selected.clear();
-    renderEntrySelection();
-  } catch (err) { toast(err.message, true); }
+    renderChosen();
+  } catch (err) { sorry(err); }
   $('browse-dl').disabled = false;
-});
+}
+$('browse-dl').addEventListener('click', () => fetchChosen([...browse.selected]));
 
 // ---------- sharing a folder ----------
 
+const sharing = { dir: '', who: 'password', at: 0, password: '' };
+
+// Easy to read out and to type in: two words and a number.
+const WORDS_A = 'amber breezy bright calm clear cosy crisp early easy fair fine fresh gentle glad golden grand green happy honest jolly kind lively lucky mellow merry mild misty neat noble quick quiet rapid ready rosy royal shiny silent silver simple smooth snowy soft solid sparkly spring steady still stormy strong summer sunny sweet swift tidy tiny upper vivid warm wavy wild windy winter witty young'.split(' ');
+const WORDS_B = 'anchor apple bakery beach berry boat bridge brook candle canyon castle cedar cherry cloud coast comet coral creek dolphin falcon feather ferry field forest garden harbour hazel hill island jungle kettle lagoon lantern lemon lighthouse lily maple meadow mirror moon mountain ocean orchard otter owl palm pebble pepper pine planet pond puffin rainbow raven river sail shore sparrow star stone tulip valley violet willow'.split(' ');
+function newPassword() {
+  const r = crypto.getRandomValues(new Uint32Array(3));
+  return WORDS_A[r[0] % WORDS_A.length] + '-' + WORDS_B[r[1] % WORDS_B.length] + '-' + String(1000 + (r[2] % 9000));
+}
+
+function openShare() {
+  if (!$('share-pass').value) $('share-pass').value = newPassword();
+  renderShareForm();
+}
+function renderShareForm() {
+  const app = state.info.android, locked = sharing.who === 'password';
+  $('share-folder-name').textContent = folderName(sharing.dir);
+  choices($('share-who'), [['password', 'With a password'], ['open', 'Anyone nearby'], ['local', app ? 'Only this phone' : 'Only this computer']], sharing.who, (v) => { sharing.who = v; renderShareForm(); });
+  $('share-who-says').textContent = { password: '', open: 'Anyone on your network can open it, without a password.', local: 'Only what runs on this ' + (app ? 'phone' : 'computer') + ' can open it.' }[sharing.who];
+  $('share-pass-field').hidden = $('share-user-field').hidden = !locked;
+}
+
+// Whether it's only for this computer itself.
+const own = (url) => /\/\/(127\.|localhost|\[::1\])/.test(url);
 function applyShare(s) {
   const key = JSON.stringify(s || null);
   if (applyShare.last === key) return;
   applyShare.last = key;
+  state.share = s || null;
+  page.classList.toggle('sharing', !!s);
   $('share-running').hidden = !s;
   $('share-form').hidden = !!s;
-  if (!s) return;
-  $('share-root').textContent = s.root;
-  $('share-urls').replaceChildren(...s.urls.map((u) => {
-    const [scheme, rest] = u.replace(/\/$/, '').split('//'), pic = icon('copy');
-    const copy = el('button', { type: 'button', class: 'btn', title: 'Copy', 'aria-label': 'Copy ' + u, onclick: async () => {
-      if (!await copyText(u)) return;
-      toast('Address copied');
-      setIcon(pic, 'check');
-      setTimeout(() => setIcon(pic, 'copy'), 1800);
-    } }, pic);
-    // If it doesn't fit on one line, it's not to break inside the numbers.
-    return el('li', {}, el('a', { href: u, target: '_blank', rel: 'noopener' }, scheme + '//', el('wbr'), rest), copy);
-  }));
+  if (s) {
+    // The first that others can reach.
+    sharing.at = Math.max(0, s.urls.findIndex((u) => !own(u)));
+    hidePassword();
+    renderShare();
+  }
+  renderHead();
+}
+function renderShare() {
+  const s = state.share, local = s.urls.every(own);
+  const short = (u) => u.replace(/^http:\/\//, '').replace(/\/$/, '');
+  const url = s.urls[sharing.at] || '';
+  $('share-root').textContent = base(s.root) || s.root;
+  $('share-root').title = s.root;
+  $('share-says').textContent = local ? 'is open on this ' + (state.info.android ? 'phone' : 'computer') + ' only.' : 'is open to your network. Point another phone’s camera here.';
+  $('share-qr').closest('.code').hidden = local || !url;
+  if (!local && url) $('share-qr').src = 'api/share/qr?i=' + sharing.at + '&of=' + encodeURIComponent(url);
+  $('share-url').textContent = short(url);
+  $('share-url').href = url;
+  // One may be on several networks, and only one of them the right one.
+  const others = s.urls.map((u, i) => [u, i]).filter(([u]) => local || !own(u));
+  $('share-others').replaceChildren(...(others.length < 2 ? [] : others.map(([u, i]) => el('button', {
+    type: 'button', class: 'chip gl', 'aria-pressed': String(i === sharing.at), text: short(u), onclick: () => { sharing.at = i; renderShare(); },
+  }))));
+  $('share-pass-line').hidden = !s.protected;
+  $('share-write-now').checked = s.allow_write;
+  $('share-write-says').textContent = s.allow_write ? 'They can change this folder.' : 'They can only look and copy.';
   $('share-note').textContent = [
-    s.username ? 'Sign in as “' + s.username + '” with the password you chose.' : 'No password needed.',
-    s.allow_write ? 'Files can be uploaded and deleted.' : 'Files can only be read.',
+    s.protected ? s.username ? 'Sign in as “' + s.username + '”.' : 'Any username will do.' : 'No password is needed.',
+    'As a drive, it’s ' + short(url) + '/dav/ (WebDAV).',
     s.tls ? 'Browsers warn about the certificate, because godl made it itself.' : '',
   ].filter(Boolean).join(' ');
 }
-document.querySelectorAll('[name=share-who]').forEach((r) => r.addEventListener('change', () => ($('share-login').hidden = !$('share-password').checked)));
+$('share-copy').addEventListener('click', async () => {
+  if (!await copyText(state.share.urls[sharing.at])) return;
+  $('share-copy').textContent = 'Copied';
+  setTimeout(() => ($('share-copy').textContent = 'Copy'), 1800);
+});
+
+// It's only asked for when it's to be shown.
+function hidePassword() {
+  sharing.password = '';
+  $('share-pass-shown').textContent = '••••••••';
+  $('share-pass-do').textContent = 'Show';
+}
+$('share-pass-line').addEventListener('click', async () => {
+  if (sharing.password) { hidePassword(); return; }
+  try {
+    sharing.password = (await api('GET', 'api/share/password')).password;
+    $('share-pass-shown').textContent = sharing.password;
+    $('share-pass-do').textContent = 'Hide';
+  } catch (err) { sorry(err); }
+});
+$('share-write-now').addEventListener('change', async (e) => {
+  try { applyShare(await api('PUT', 'api/share', { allow_write: e.target.checked })); } catch (err) { sorry(err); e.target.checked = !e.target.checked; }
+});
+
+$('share-folder').addEventListener('click', async () => {
+  const dir = await pickFolder('Share a folder', sharing.dir);
+  if (dir !== undefined) sharing.dir = dir;
+  renderShareForm();
+});
 $('share-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const login = $('share-password').checked;
-  const missing = login && ['share-user', 'share-pass'].find((id) => !$(id).value.trim());
-  if (missing) { say($('share-msg'), 'Choose a username and a password first.', 'err'); $(missing).focus(); return; }
-  say($('share-msg'), '');
+  const locked = sharing.who === 'password', msg = $('share-msg');
+  if (locked && !field('share-pass')) { say(msg, 'Choose a password first.', 'err'); $('share-pass').focus(); return; }
+  say(msg, '');
   try {
     applyShare(await api('POST', 'api/share', {
-      dir: $('share-dir').value.trim(), port: +$('share-port').value || 8080,
-      host: $('share-local').checked ? '127.0.0.1' : '0.0.0.0',
-      username: login ? $('share-user').value.trim() : '', password: login ? $('share-pass').value : '',
-      allow_write: $('share-write').checked, self_signed: $('share-tls').checked, insecure_no_auth: $('share-noauth').checked,
+      dir: sharing.dir, port: +$('share-port').value || 8080, host: sharing.who === 'local' ? '127.0.0.1' : '0.0.0.0',
+      username: locked ? field('share-user') : '', password: locked ? field('share-pass') : '',
+      allow_write: $('share-write').checked, self_signed: $('share-tls').checked, insecure_no_auth: sharing.who === 'open',
     }));
     $('share-pass').value = '';
     window.scrollTo(0, 0);
-  } catch (err) { say($('share-msg'), err.message, 'err'); }
+  } catch (err) { say(msg, err.message, 'err'); }
+});
+$('share-stop').addEventListener('click', async () => {
+  try { await api('DELETE', 'api/share'); applyShare(null); openShare(); toast('No longer shared'); } catch (err) { sorry(err); }
 });
 // What was wrong is being put right.
-for (const f of ['conn', 'share']) $(f + '-form').addEventListener('input', () => say($(f + '-msg'), ''));
-$('share-stop').addEventListener('click', async () => {
-  try { await api('DELETE', 'api/share'); applyShare(null); toast('No longer shared'); } catch (err) { toast(err.message, true); }
-});
+for (const f of ['conn', 'share', 'net', 'tb']) $(f + '-form').addEventListener('input', () => say($(f + '-msg'), ''));
 
 // ---------- settings ----------
+//
+// Each is kept as soon as it's changed.
+
+const LIMITS = ['64K', '128K', '256K', '512K', '1M', '1.5M', '2M', '3M', '4M', '5M', '6M', '8M', '10M', '12M', '15M', '20M', '25M', '30M', '40M', '50M', '60M', '80M', '100M', '150M', '200M', '300M', '500M'];
+const perSecond = (s) => {
+  const [, n, unit] = /^([\d.]+)\s*([kmg]?)/i.exec(s.trim()) || [];
+  return n ? n * ({ k: 1024, m: 1048576, g: 1073741824 }[unit.toLowerCase()] || 1) : 0;
+};
 
 function fillSettings() {
   const s = state.info && state.info.settings;
   if (!s) return;
-  $('s-max').value = s.max_concurrent;
-  $('s-default-rate').value = s.default_rate_limit;
-  $('s-global-rate').value = s.global_rate_limit;
+  $('s-max').textContent = s.max_concurrent || 'No limit';
+  $('s-max').classList.toggle('word', !s.max_concurrent);
+  $('s-less').disabled = s.max_concurrent === 1;
+  $('s-more').disabled = !s.max_concurrent;
+  const limit = perSecond(s.global_rate_limit), at = LIMITS.findIndex((l) => perSecond(l) >= limit);
+  $('s-rate').value = String(limit && at >= 0 ? at : LIMITS.length);
+  showLimit(limit);
+  $('s-each').value = s.default_rate_limit;
   $('s-retry').checked = s.auto_retry;
-  $('s-retry-max').value = s.auto_retry_max_attempts;
+  $('s-times').value = s.auto_retry_max_attempts;
+  $('l-times').hidden = !s.auto_retry;
   $('s-notify').checked = s.notify_on_complete;
   $('s-tray').checked = s.show_tray;
-  $('s-web').checked = s.webui;
-  $('s-web-port').value = s.webui_port;
-  $('s-web-net').checked = s.webui_network;
-  $('s-web-user').value = s.webui_username;
-  $('s-web-pass').value = '';
-  $('s-web-pass-state').textContent = s.webui_password_set ? 'Empty keeps the one you have' : '';
-  $('s-tb-key').value = '';
-  $('s-tb-key-state').textContent = s.torbox_key_set ? 'Saved. Empty keeps it' : 'From torbox.app, Settings';
-  $('s-tb-clear').checked = false;
+  $('s-port').value = s.webui_port;
+  $('s-net').checked = s.webui_network;
+  const lan = state.info.lan && state.info.lan[0];
+  $('s-net-says').textContent = s.webui_network && lan ? 'At ' + lan + ':' + s.webui_port + ', as “' + s.webui_username + '”.' : 'On your own network, with a password.';
+  $('net-form').hidden = true;
+  $('tb-form').hidden = s.torbox_key_set;
+  $('tb-about').hidden = s.torbox_key_set;
+  $('tb-on').hidden = !s.torbox_key_set;
   $('s-tb-default').checked = s.torbox_default;
   $('s-tb-keep').checked = s.torbox_keep;
-  fillSettings.was = JSON.stringify(readSettings());
-  settingsChanged();
 }
-function readSettings() {
-  return {
-    max_concurrent: +$('s-max').value || 0,
-    default_rate_limit: $('s-default-rate').value.trim(),
-    global_rate_limit: $('s-global-rate').value.trim(),
-    auto_retry: $('s-retry').checked,
-    auto_retry_max_attempts: +$('s-retry-max').value || 1,
-    notify_on_complete: $('s-notify').checked,
-    show_tray: $('s-tray').checked,
-    webui: $('s-web').checked,
-    webui_port: +$('s-web-port').value || 0,
-    webui_network: $('s-web-net').checked,
-    webui_username: $('s-web-user').value.trim(),
-    webui_password: $('s-web-pass').value,
-    torbox_api_key: $('s-tb-key').value.trim(),
-    torbox_key_clear: $('s-tb-clear').checked,
-    torbox_default: $('s-tb-default').checked,
-    torbox_keep: $('s-tb-keep').checked,
-  };
+function showLimit(limit = perSecond(LIMITS[$('s-rate').value] || '')) {
+  $('s-rate-says').textContent = limit ? rate(limit) : 'None';
+  $('s-rate-fill').style.width = 'calc(34px + (100% - 34px) * ' + $('s-rate').value / LIMITS.length + ')';
 }
-// Shows what matters given the rest, and the buttons once there's
-// something to save.
-function settingsChanged() {
-  const key = state.info.settings.torbox_key_set;
-  $('l-retry-max').hidden = !$('s-retry').checked;
-  $('s-web-user').closest('.line').hidden = $('s-web-pass').closest('.line').hidden = !$('s-web-net').checked;
-  $('s-tb-clear-wrap').hidden = !key;
-  $('s-tb-default').closest('.switch').hidden = $('s-tb-keep').closest('.switch').hidden = !key && !$('s-tb-key').value;
-  const changed = JSON.stringify(readSettings()) !== fillSettings.was;
-  $('settings-dock').hidden = !changed;
-  document.documentElement.classList.toggle('has-dock', changed);
-  if (changed) say($('settings-msg'), 'Not saved yet');
+
+// Says whether it was kept. One after the other, as each sends them all.
+let saving = Promise.resolve();
+function save(change) {
+  saving = saving.then(async () => {
+    const s = state.info.settings, body = { webui_password: '', torbox_api_key: '', torbox_key_clear: false };
+    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
+    state.info.settings = await api('PUT', 'api/settings', Object.assign(body, change));
+  });
+  const done = saving.then(() => { fillSettings(); return true; });
+  saving = saving.catch(() => {});
+  return done;
 }
-$('settings-form').addEventListener('input', settingsChanged);
-$('settings-undo').addEventListener('click', fillSettings);
-$('settings-form').addEventListener('submit', async (e) => {
+const keep = (change, said) => save(change).then(() => said && toast(said), (err) => { sorry(err); fillSettings(); });
+
+const step = (by) => () => {
+  const n = state.info.settings.max_concurrent;
+  keep({ max_concurrent: by > 0 ? (n === 10 ? 0 : n + 1) : n ? Math.max(1, n - 1) : 10 });
+};
+$('s-less').addEventListener('click', step(-1));
+$('s-more').addEventListener('click', step(1));
+$('s-rate').max = LIMITS.length;
+$('s-rate').addEventListener('input', () => showLimit());
+$('s-rate').addEventListener('change', () => keep({ global_rate_limit: LIMITS[$('s-rate').value] || '' }));
+$('s-each').addEventListener('change', () => keep({ default_rate_limit: field('s-each') }, 'Saved'));
+$('s-times').addEventListener('change', () => keep({ auto_retry_max_attempts: +$('s-times').value || 1 }, 'Saved'));
+for (const [id, key] of [['s-retry', 'auto_retry'], ['s-notify', 'notify_on_complete'], ['s-tray', 'show_tray'], ['s-tb-default', 'torbox_default'], ['s-tb-keep', 'torbox_keep']]) {
+  $(id).addEventListener('change', (e) => keep({ [key]: e.target.checked }));
+}
+
+// ---------- the page itself, and other devices ----------
+
+$('s-net').addEventListener('change', async () => {
+  const s = state.info.settings;
+  if (!$('s-net').checked) {
+    $('net-form').hidden = true;
+    if (!s.webui_network) return;
+    if (await ask('Close it to other devices?', 'They can’t open this page any more.', [['Close it', true, 'cta']])) moveTo({ webui_network: false });
+    else $('s-net').checked = true;
+    return;
+  }
+  if (s.webui_network) return;
+  $('s-user').value = s.webui_username || 'godl';
+  $('s-pass').placeholder = s.webui_password_set ? 'Empty keeps the one you have' : '';
+  $('net-form').hidden = false;
+  $(s.webui_username && !s.webui_password_set ? 's-pass' : 's-user').focus();
+});
+$('net-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const body = readSettings(), was = state.info.settings;
-  const moved = !body.webui || body.webui_port !== was.webui_port || body.webui_network !== was.webui_network;
-  say($('settings-msg'), body.torbox_api_key ? 'Checking the TorBox key…' : 'Saving…');
+  const username = field('s-user'), password = $('s-pass').value;
+  if (!username || !(password || state.info.settings.webui_password_set)) { say($('net-msg'), 'Choose a username and a password first.', 'err'); return; }
+  try { await moveTo({ webui_network: true, webui_username: username, webui_password: password }, true); } catch (err) { say($('net-msg'), err.message, 'err'); }
+});
+$('s-port').addEventListener('change', async () => {
+  const port = +$('s-port').value;
+  if (port === state.info.settings.webui_port) return;
+  if (await ask('Move this page to port ' + port + '?', 'It opens there straight away.', [['Move it', true, 'cta']])) moveTo({ webui_port: port });
+  else fillSettings();
+});
+$('s-off').addEventListener('click', async () => {
+  if (await ask('Turn this page off?', 'Downloads go on. Running “godl web” in a terminal opens it again.', [['Turn it off', true, 'cta']])) moveTo({ webui: false });
+});
+
+// The page is served afresh after these, maybe elsewhere.
+async function moveTo(change, tell) {
+  const port = state.info.settings.webui_port;
+  try { await save(change); } catch (err) { if (tell) throw err; sorry(err); fillSettings(); return; }
+  leaveFeed();
+  state.left = true;
+  if (change.webui === false) { banner('This page is off. Running “godl web” in a terminal opens it again.'); return; }
+  banner(change.webui_network ? 'Saved. Sign in with the username and password you’ve just chosen…' : 'Saved. Opening it again…');
+  setTimeout(async () => {
+    const now = state.info.settings.webui_port;
+    if (now !== port) { location.port = String(now); return; }
+    // With https turned on in a terminal, it's at another address now.
+    try { await fetch('manifest.webmanifest', { cache: 'no-store' }); location.reload(); } catch { banner('This page has moved. Run “godl web” in a terminal to open it again.'); }
+  }, 1200);
+}
+
+// ---------- TorBox ----------
+
+$('tb-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const key = field('s-tb-key'), msg = $('tb-msg');
+  if (!key) { say(msg, 'Paste your key first.', 'err'); $('s-tb-key').focus(); return; }
+  say(msg, 'Checking it with TorBox…');
   try {
-    state.info.settings = await api('PUT', 'api/settings', body);
-    fillSettings();
-    renderVia();
-    if (!moved) { toast('Settings saved'); return; }
-    if (state.info.android) { setTimeout(() => location.reload(), 1000); return; }
-    // There's nothing at this address any more.
-    leaveFeed();
-    state.left = true;
-    banner(body.webui ? 'Saved. This page has moved: run "godl web" in a terminal to open it again.' : 'The web interface is off. Running "godl web" in a terminal turns it on again.');
-  } catch (err) { say($('settings-msg'), err.message, 'err'); }
+    await save({ torbox_api_key: key, torbox_default: true });
+    $('s-tb-key').value = '';
+    say(msg, '');
+    toast('Connected to TorBox');
+  } catch (err) { say(msg, err.message, 'err'); }
+});
+$('tb-off').addEventListener('click', async () => {
+  if (await ask('Disconnect from TorBox?', 'godl forgets your key. Torrents are downloaded directly again.', [['Disconnect', true, 'cta']])) keep({ torbox_key_clear: true }, 'Disconnected');
 });
 
 // ---------- player ----------
@@ -1687,11 +2551,16 @@ const P = {
   files: [], main: 0,   // what else there is to play: {n, name}; and which of it plays unasked
   id: null, info: null, plays: false, direct: false, offset: 0,
   audio: 0, subs: -1, cues: null, seeking: false,
+  told: 0,           // where it was when that was last kept
 };
 const video = $('p-video');
 let subTrack = null;
 
-function playerWait(text) { $('p-wait').textContent = text || ''; $('p-wait').hidden = !text; }
+function playerWait(text) {
+  $('p-wait').textContent = text || '';
+  $('p-wait').hidden = !text;
+  $('player').classList.toggle('waiting', !!text);
+}
 
 function openPlayer(req, title, jobID) {
   P.req = req;
@@ -1701,9 +2570,10 @@ function openPlayer(req, title, jobID) {
   // It covers the page, so nothing there is to be reached meanwhile. What
   // just happened is still told.
   $('player').append($('toasts'));
-  for (const n of document.body.children) n.inert = n !== $('player');
+  for (const n of page.children) n.inert = n !== $('player');
   $('player').hidden = false;
-  document.body.style.overflow = 'hidden';
+  page.style.overflow = 'hidden';
+  stillWater(true);
   $('player').focus({ preventScroll: true });
   openLayer(endPlayer);
   if (jobID) loadFiles(jobID);
@@ -1711,18 +2581,20 @@ function openPlayer(req, title, jobID) {
 }
 
 function endPlayer() {
+  keepPlace();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   $('player').hidden = true;
-  document.body.append($('toasts'));
-  for (const n of document.body.children) n.inert = false;
-  document.body.style.overflow = '';
+  page.append($('toasts'));
+  for (const n of page.children) n.inert = false;
+  page.style.overflow = '';
   P.req = null;
   reset();
+  stillWater(false);
 }
 
 // Taking the address away drops the connection, which stops godl's ffmpeg.
 function reset() {
-  Object.assign(P, { id: null, info: null, plays: false, direct: false, offset: 0, audio: 0, subs: -1, cues: null, seeking: false });
+  Object.assign(P, { id: null, info: null, plays: false, direct: false, offset: 0, audio: 0, subs: -1, cues: null, seeking: false, told: 0 });
   video.pause();
   video.removeAttribute('src');
   video.load();
@@ -1730,35 +2602,36 @@ function reset() {
   showTime();
   playerWait('');
   $('player').className = 'player';
-  $('p-fallback').hidden = $('p-ext').hidden = $('p-audio-wrap').hidden = $('p-subs-wrap').hidden = true;
+  $('p-fallback').hidden = $('p-ext').hidden = $('p-audio-wrap').hidden = $('p-subs-wrap').hidden = $('p-note').hidden = true;
 }
 
-// Where there's more than one to play, the name of the one playing is
-// also where another is chosen.
+// Where there's more than one to play, another can be chosen.
 async function loadFiles(jobID) {
   try {
     const { files } = await api('GET', 'api/jobs/' + encodeURIComponent(jobID) + '/files');
     if (files.length < 2 || !P.req || P.req.job !== jobID) return;
     const dir = commonFolder(files.map((f) => f.name));
-    P.files = files.map((f) => ({ n: f.file, name: f.name.slice(dir.length) })).sort((a, b) => collator.compare(a.name, b.name));
-    P.main = files.reduce((a, b) => (b.size > a.size ? b : a)).file;
-    $('p-file').replaceChildren(...P.files.map((f) => el('option', { value: String(f.n), text: f.name })));
+    P.files = files.map((f) => ({ file: f.name, name: f.name.slice(dir.length) })).sort((a, b) => collator.compare(a.name, b.name));
+    P.main = files.reduce((a, b) => (b.size > a.size ? b : a)).name;
+    $('p-file').replaceChildren(...P.files.map((f) => el('option', { value: f.file, text: f.name })));
     showFiles();
   } catch { /* the main file still plays */ }
 }
-const thisFile = () => P.files.find((f) => f.n === (P.req.file || P.main));
+const thisFile = () => P.files.find((f) => f.file === (P.req.file || (P.info && P.info.file) || P.main));
 function showFiles() {
-  const many = P.files.length > 1;
-  $('p-title').hidden = many;
-  $('p-file').hidden = !many;
-  if (many) $('p-file').value = String(thisFile().n);
+  const many = P.files.length > 1, f = many && thisFile();
+  $('p-file-wrap').hidden = !many;
+  if (!f) return;
+  $('p-file').value = f.file;
+  $('p-title').textContent = f.name;
 }
-function playFile(n) {
-  P.req = Object.assign({}, P.req, { file: n });
+function playFile(file) {
+  keepPlace();
+  P.req = Object.assign({}, P.req, { file });
   showFiles();
   startSession();
 }
-$('p-file').addEventListener('change', () => playFile(+$('p-file').value));
+$('p-file').addEventListener('change', () => playFile($('p-file').value));
 
 async function startSession() {
   const req = P.req;
@@ -1770,7 +2643,7 @@ async function startSession() {
   } catch (err) {
     if (P.req !== req) return;
     const signIn = req.kind === 'link' && !req.cookies && /sign in|not a bot|cookies/i.test(err.message);
-    showFallback('It didn’t open', err.message + (signIn ? ' Go back and name the browser you’re signed in with (for example firefox), then try again.' : ''));
+    showFallback('It didn’t open', err.message + (signIn ? ' Go back, and under “More options” name the browser you’re signed in with (for example firefox). Then try again.' : ''));
     return;
   }
   if (P.req !== req) return;
@@ -1778,6 +2651,7 @@ async function startSession() {
   r.subs = r.subs || [];
   Object.assign(P, { id: r.id, info: r, direct: r.direct });
   if (req.kind === 'link' && r.name) $('p-title').textContent = r.name;
+  showFiles();
   $('player').classList.toggle('music', !r.video);
   $('p-ext').hidden = false;
   $('p-audio').replaceChildren(...r.audio.map((t) => el('option', { value: String(t.index), text: trackLabel(t, 'Track') })));
@@ -1785,12 +2659,19 @@ async function startSession() {
   $('p-subs').replaceChildren(el('option', { value: '-1', text: 'No subtitles' }), ...r.subs.map((t) => el('option', { value: String(t.index), disabled: !t.text, text: trackLabel(t, 'Subtitles') + (t.text ? '' : ' (not supported)') })));
   $('p-subs-wrap').hidden = r.subs.length === 0;
   showTime();
+  showArriving();
 
   const v = r.video;
   // Of a file as it is, the browser says itself if it can't.
   P.plays = !v || (v.mime ? video.canPlayType(v.mime) !== '' || !!(window.MediaSource && MediaSource.isTypeSupported(v.mime)) : r.direct);
-  if (P.plays) load(0);
-  else showFallback(browserName() + ' can’t show ' + v.codec.toUpperCase() + ' video', 'godl doesn’t convert video, but another app can play it as it is.', true);
+  if (!P.plays) {
+    showFallback(browserName() + ' can’t show ' + v.codec.toUpperCase() + ' video', 'godl doesn’t convert video, but another app can play it as it is.', true);
+    return;
+  }
+  const at = r.at || keptPlace();
+  P.told = at;
+  if (at) toast('Going on from ' + clock(at));
+  load(at);
 }
 
 function trackLabel(t, fallback) {
@@ -1819,6 +2700,40 @@ async function load(t) {
   video.play().catch(() => {});
 }
 
+// One that's still on its way says how much of it is here.
+function showArriving() {
+  const j = P.req && P.req.job && state.jobs.get(P.req.job), on = !!j && j.status === 'active' && j.total > 0;
+  $('p-note').hidden = !on;
+  if (on) $('p-note').textContent = 'Still arriving · ' + percent(j.done, j.total);
+}
+
+// ---------- where it was stopped ----------
+//
+// Of a download, godl keeps that; of what's on a server or behind a link,
+// this browser does. Nobody wants a song to go on from its middle.
+
+const LONG = 20 * 60;
+const placeKey = () => (!P.req ? '' : P.req.kind === 'webdav' ? P.req.conn + ':' + P.req.path : P.req.kind === 'link' ? P.req.link : '');
+function keptPlace() {
+  const p = (prefs.places || {})[placeKey()];
+  return p ? p[0] : 0;
+}
+function keepPlace() {
+  const t = now(), length = duration(), id = P.id;
+  if (!id || !P.plays || !length || (!P.info.video && length < LONG) || Math.abs(t - P.told) < 2) return;
+  P.told = t;
+  const key = placeKey();
+  if (!key) { api('POST', 'api/play/' + id + '/at', { t, length }).catch(() => {}); return; }
+  // Its last few minutes are for the names.
+  const all = Object.entries(prefs.places || {}).filter(([k]) => k !== key).slice(-40);
+  if (t > 20 && t < length * 0.95) all.push([key, [Math.floor(t), Math.floor(length)]]);
+  prefs.places = Object.fromEntries(all);
+  savePrefs();
+}
+setInterval(() => { if (!video.paused) keepPlace(); if (P.id) showArriving(); }, 10000);
+window.addEventListener('pagehide', keepPlace);
+document.addEventListener('visibilitychange', () => { if (document.hidden) keepPlace(); });
+
 // ---------- its controls ----------
 
 const now = () => P.offset + (video.currentTime || 0);
@@ -1828,15 +2743,22 @@ function showTime(t = now()) {
   const d = duration(), bar = $('p-seek');
   if (!P.seeking) bar.value = d ? String(Math.round((t / d) * 1000)) : '0';
   bar.disabled = !d;
-  bar.style.setProperty('--at', bar.value / 10 + '%');
+  $('p-done').style.width = 'calc(30px + (100% - 30px) * ' + bar.value / 1000 + ')';
   bar.setAttribute('aria-valuetext', clock(t));
   $('p-cur').textContent = clock(t);
   $('p-dur').textContent = clock(d);
+  // As much as the browser has.
+  let got = 0;
+  for (let i = 0; i < video.buffered.length; i++) {
+    if (video.buffered.start(i) <= video.currentTime + 1) got = P.offset + video.buffered.end(i);
+  }
+  $('p-got').style.transform = 'scaleX(' + (d ? Math.min(1, got / d).toFixed(3) : 0) + ')';
 }
 function showPlaying() {
   setIcon($('p-play').firstElementChild, video.paused ? 'play' : 'pause');
   $('p-play').setAttribute('aria-label', video.paused ? 'Play' : 'Pause');
   $('p-play').title = video.paused ? 'Play' : 'Pause';
+  if (video.paused) keepPlace();
   stir();
 }
 video.addEventListener('play', showPlaying);
@@ -1864,8 +2786,9 @@ video.addEventListener('error', async () => {
 const browserName = () => (state.info.android ? 'This app' : 'This browser');
 // An album plays through.
 video.addEventListener('ended', () => {
+  keepPlace();
   const next = P.files[P.files.indexOf(thisFile()) + 1];
-  if (P.info && !P.info.video && next) playFile(next.n);
+  if (P.info && !P.info.video && next) playFile(next.file);
 });
 
 const dragged = () => ($('p-seek').value / 1000) * duration();
@@ -1902,7 +2825,7 @@ function showVolume() {
   setIcon($('p-mute').firstElementChild, v ? 'volume' : 'muted');
   $('p-mute').setAttribute('aria-pressed', String(!v));
   $('p-volume').value = String(v);
-  $('p-volume').style.setProperty('--at', v * 100 + '%');
+  $('p-loud').style.width = 'calc(30px + (100% - 30px) * ' + v + ')';
 }
 function setVolume(v) {
   video.muted = false;
@@ -1922,6 +2845,12 @@ function fullScreen() {
   else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();   // an iPhone has its own player for that
 }
 $('p-full').addEventListener('click', fullScreen);
+document.addEventListener('fullscreenchange', () => {
+  const on = !!document.fullscreenElement;
+  setIcon($('p-full').firstElementChild, on ? 'shrink' : 'full');
+  $('p-full').title = on ? 'Leave full screen' : 'Full screen';
+  $('p-full').setAttribute('aria-label', $('p-full').title);
+});
 $('p-close').addEventListener('click', closeLayer);
 
 // The controls lie over the picture, and go once nothing has moved for a
@@ -1930,13 +2859,13 @@ $('p-close').addEventListener('click', closeLayer);
 let quietTimer = 0, finger = false, byKey = false;
 function stir() {
   clearTimeout(quietTimer);
-  $('player').classList.remove('quiet');
+  $('player').classList.remove('hushed');
   quietTimer = setTimeout(hush, document.activeElement.tagName === 'SELECT' ? 10000 : 3000);
 }
 function hush() {
   if (video.paused || !P.info || !P.info.video || !$('p-fallback').hidden || !$('p-wait').hidden) return;
-  if (!finger && $('player').querySelector('.p-head:hover, .p-controls:hover')) stir();
-  else $('player').classList.add('quiet');
+  if (!finger && $('player').querySelector('.p-head > :hover, .p-keys .rb:hover, .p-bar:hover')) stir();
+  else $('player').classList.add('hushed');
 }
 $('player').addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') { finger = false; stir(); } });
 $('player').addEventListener('pointerdown', (e) => {
@@ -1946,23 +2875,23 @@ $('player').addEventListener('pointerdown', (e) => {
 });
 $('p-stage').addEventListener('click', () => {
   if (!finger) playPause();
-  else if ($('player').classList.contains('quiet') || !P.info || !P.info.video) stir();
-  else $('player').classList.add('quiet');
+  else if ($('player').classList.contains('hushed') || !P.info || !P.info.video) stir();
+  else $('player').classList.add('hushed');
 });
 $('p-stage').addEventListener('dblclick', () => { if (!finger) fullScreen(); });
 // Once something was clicked, the space bar is for pausing again.
-const letGo = (e) => { if (!byKey && e.target.closest('.p-controls, #p-file')) $('player').focus({ preventScroll: true }); };
+const letGo = (e) => { if (!byKey && e.target.closest('.p-head, .p-keys, .p-bar')) $('player').focus({ preventScroll: true }); };
 $('player').addEventListener('click', (e) => { if (e.target.closest('button')) letGo(e); });
 $('player').addEventListener('change', letGo);
 
 document.addEventListener('keydown', (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || $('ask').open) return;
-  const field = inField(e.target);
+  if (e.ctrlKey || e.metaKey || e.altKey || asking()) return;
+  const typed = inField(e.target);
   if (!$('player').hidden) {
     byKey = true;
     stir();
     if (e.key === 'Escape') closeLayer();
-    if (field || !$('p-fallback').hidden) return;
+    if (typed || !$('p-fallback').hidden) return;
     const at = video.muted ? 0 : video.volume;
     const does = {
       k: playPause, f: fullScreen, m: () => $('p-mute').click(),
@@ -1973,11 +2902,13 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
-    if (field) e.target.blur();
-    else if (state.selecting) closeLayer();
-    else if (!$('back').hidden || D.id) goUp();
-  } else if (e.key === '/' && !field) {
-    const box = [$('job-filter'), $('browse-filter')].find((b) => !b.closest('.tools').hidden);
+    if (layers.length) closeLayer();
+    else if (typed && e.target.closest('.find')) endSearch(e.target.closest('.find'));
+    else if (typed && here.view !== 'new') e.target.blur();
+    else if (here.view === 'new') goBack();
+    else if (here.view === 'downloads' ? D.id : here.at.length > 1) goUp();
+  } else if (e.key === '/' && !typed && $('menu').hidden) {
+    const box = [$('job-filter'), $('browse-filter')].find((b) => !b.closest('.tools').hidden && !b.closest('.find').hidden);
     if (box) { e.preventDefault(); box.focus(); }
   }
 });
@@ -2047,7 +2978,7 @@ video.addEventListener('webkitendfullscreen', () => { if (P.cues) subTrack.mode 
 function placeCues() {
   const { clientWidth: w, clientHeight: h } = $('p-stage');
   const tall = video.videoWidth ? (w * video.videoHeight) / video.videoWidth : h;
-  $('p-cues').style.setProperty('--under', Math.max(0, (h - tall) / 2) + 'px');
+  $('p-cues').style.setProperty('--below', Math.max(0, (h - tall) / 2) + 'px');
 }
 video.addEventListener('resize', placeCues);
 if (window.ResizeObserver) new ResizeObserver(placeCues).observe($('p-stage'));
@@ -2074,7 +3005,7 @@ async function showFallback(title, why, links) {
   $('p-links').replaceChildren();
   $('p-fallback').hidden = false;
   $('player').classList.add('aside');
-  $('player').classList.remove('quiet');
+  $('player').classList.remove('hushed');
   if (!links) return;
   let r;
   try {
@@ -2085,31 +3016,41 @@ async function showFallback(title, why, links) {
   }
   if (P.id !== id) return;
   const url = location.origin + r.stream;
-  const field = el('input', { type: 'text', readonly: true, value: url, 'aria-label': 'Address for other apps' });
-  const copy = button('Copy', 'copy', async () => {
-    if (await copyText(url)) copy.lastChild.textContent = 'Copied';
-    else { field.focus(); field.setSelectionRange(0, url.length); copy.lastChild.textContent = 'Press Copy'; }
-    setTimeout(() => (copy.lastChild.textContent = 'Copy'), 1800);
+  const address = el('input', { type: 'text', readonly: true, value: url, 'aria-label': 'Address for other apps' });
+  const copy = button('Copy', '', async () => {
+    if (await copyText(url)) copy.textContent = 'Copied';
+    else { address.focus(); address.setSelectionRange(0, url.length); copy.textContent = 'Press Copy'; }
+    setTimeout(() => (copy.textContent = 'Copy'), 1800);
   });
   // On a phone it goes straight to an app. VLC's link does nothing if VLC
   // isn't installed, so it's offered beside the address, never instead.
-  const first = android ? button('Choose an app', 'open', () => openFile(url), 'primary')
-    : isPhone() ? el('a', { class: 'btn primary', href: 'vlc://' + url }, icon('open'), 'Open in VLC') : null;
+  const first = android ? button('Choose an app', 'open', () => openFile(url), 'cta')
+    : isPhone() ? el('a', { class: 'cta', href: 'vlc://' + url }, icon('open'), 'Open in VLC') : null;
   const rest = [
-    !r.download ? button('Download it with godl', 'godl', saveLink)
-      : !android ? el('a', { class: 'btn', href: r.download, download: '' }, icon('godl'), 'Download to this device') : null,
-    P.plays ? button('Back to the video', '', closeLayer) : null,
+    !r.download ? button('Download it with godl', 'download', saveLink)
+      : !android ? el('a', { class: 'chip', href: r.download, download: '' }, icon('download'), 'Save it on this device') : null,
+    P.plays ? button('Back to the video', 'back', closeLayer) : null,
   ].filter(Boolean);
   $('p-links').replaceChildren(...[
     first && el('div', { class: 'acts' }, first),
     el('p', { text: 'This address plays it in any app that opens one. In VLC, that’s Open Network Stream.' }),
-    el('div', { class: 'p-link' }, field, copy),
+    el('div', { class: 'well p-link' }, address, copy),
     el('p', { class: 'hint', text: (r.remote ? 'It has every audio language, and works' : 'It works') + ' for 12 hours, on any device that can reach this page.' }),
     rest.length && el('div', { class: 'acts' }, ...rest),
   ].filter(Boolean));
 }
 
 const isPhone = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+async function saveLink() {
+  try {
+    const r = await api('POST', 'api/jobs', { type: 'social', links: [P.req.link] });
+    if (r.failed.length) throw new Error(r.failed[0].error);
+    toast('Download started');
+  } catch (err) { sorry(err); }
+}
+
+// ---------- start ----------
 
 // Puts text on the clipboard. The Clipboard API only exists on
 // https or localhost, so a phone using the page over the home network
@@ -2128,7 +3069,7 @@ async function copyText(text) {
   ta.style.opacity = '0';
   ta.style.fontSize = '16px'; // anything smaller makes iOS zoom the page
   ta.contentEditable = 'true';
-  document.body.append(ta);
+  page.append(ta);
   const range = document.createRange();
   range.selectNodeContents(ta);
   const sel = window.getSelection();
@@ -2142,33 +3083,20 @@ async function copyText(text) {
   return ok;
 }
 
-async function saveLink() {
-  try {
-    const r = await api('POST', 'api/jobs', { type: 'social', links: [P.req.link] });
-    if (r.failed.length) throw new Error(r.failed[0].error);
-    toast('Download started');
-  } catch (err) { toast(err.message, true); }
-}
-
-// ---------- start ----------
-
 async function init() {
   try {
     state.info = await api('GET', 'api/state');
   } catch (err) { if ($('banner').hidden) banner(err.message); return; }
-  const { version, android, downloads, presets, share } = state.info;
-  document.documentElement.classList.toggle('app', !!android);
+  const { version, android, share } = state.info;
+  page.classList.toggle('app', !!android);
   const where = android ? 'this phone' : 'the computer godl runs on';
   document.querySelectorAll('.where').forEach((n) => (n.textContent = where));
   $('version').textContent = version;
-  if (/^Mac/.test(navigator.platform)) $('paste-key').textContent = '⌘V';
-  $('new-preset').replaceChildren(...presets.map((p) => el('option', { value: p.name, text: p.name + ' – ' + p.description })));
-  for (const id of ['new-output', 'browse-output', 'share-dir']) $(id).placeholder = downloads;
-  $('paste').hidden = !(navigator.clipboard && navigator.clipboard.readText && window.isSecureContext) || android;
-  $('watch-cookies').value = prefs.watchCookies || '';
+  $('paste').hidden = !android && !(navigator.clipboard && navigator.clipboard.readText && window.isSecureContext);
+  $('new-browser').value = prefs.watchCookies || '';
   applyShare(share);
-  showSort();
-  setKind('url');
+  renderShareForm();
+  renderNew();
   show();
   connectFeed();
 }

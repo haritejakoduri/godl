@@ -1,12 +1,23 @@
 <resources>
-    <!-- As in the page's app.css. -->
-    <color name="header">#1b5cd0</color>
-    <color name="bar">#ffffff</color>
-    <color name="page">#ffffff</color>
-    <bool name="dark">false</bool>
+    <!-- As in the page's app.css: the sky from the top down, and the sea. -->
+    <color name="sky">#ebf7ff</color>
+    <color name="horizon">#b4e0ff</color>
+    <color name="sea">#37a6ff</color>
+    <color name="below">#1266e3</color>
+    <color name="deep">#0b4cc8</color>
+    <color name="crest">#e6ffffff</color>
+    <!-- Beside godl's name in the messages. -->
+    <color name="water">#0e57d6</color>
+    <bool name="night">false</bool>
     <style name="App" parent="android:Theme.DeviceDefault.Light.NoActionBar">
-        <item name="android:windowBackground">@color/page</item>
-        <item name="android:statusBarColor">@color/header</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">@drawable/water</item>
+        <item name="android:windowSplashScreenBackground">@color/sky</item>
+        <!-- The page itself is behind the clock, the phone's buttons and the camera. -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The water's surface, across the screen. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="360dp" android:height="48dp" android:viewportWidth="360" android:viewportHeight="48">
+    <path android:fillColor="@color/sea" android:pathData="M-2,24C40,12 80,12 128,24S216,38 262,26 330,14 362,22V48H-2z" />
+    <path android:strokeColor="@color/crest" android:strokeWidth="2.5" android:pathData="M-2,24C40,12 80,12 128,24S216,38 262,26 330,14 362,22" />
+</vector>

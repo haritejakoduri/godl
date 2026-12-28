@@ -1,0 +1,3 @@
+# The same on every system. godl's pages are built into it just as they're
+# checked out, and git for Windows would give them other line ends.
+* text=auto eol=lf

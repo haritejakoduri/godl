@@ -10,6 +10,8 @@ use anyhow::Result;
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 mod actions;
+// Without an icon, there's none to be told to go.
+#[cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
 mod instance;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 mod menu;

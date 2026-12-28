@@ -3,7 +3,6 @@ package io.github.haritejakoduri.godl;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -22,6 +21,7 @@ import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
 import android.view.DisplayCutout;
@@ -40,7 +40,6 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
-import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -53,9 +52,9 @@ import org.json.JSONObject;
 /** A window on godl's web interface, from edge to edge: the page's sky is behind the clock and its sea behind the phone's buttons. */
 public final class MainActivity extends Activity {
     /** What a message asks of the page, and of which download. */
-    static final String ADD = "godlAdd", WATCH = "godlWatch", OPEN = "godlOpen", SHOW = "godlShow", JOB = "job";
+    static final String ADD = "godlAdd", WATCH = "godlWatch", OPEN = "godlOpen", SHOW = "godlShow", UPDATE = "godlUpdate", JOB = "job";
 
-    private static final int PICK_FILE = 1;
+    private static final int PICK_FILE = 1, ALLOW = 2, ALLOW_AND_UPDATE = 3;
     /** As much of a .torrent as godl takes. */
     private static final int MAX_TORRENT = 16 << 20;
 
@@ -235,6 +234,7 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         DaemonService.seen(this, this);
+        Updates.opened(getApplicationContext());
     }
 
     @Override
@@ -310,6 +310,7 @@ public final class MainActivity extends Activity {
             case WATCH:
             case OPEN:
             case SHOW:
+            case UPDATE:
                 wish = words(action, i.getStringExtra(JOB));
                 break;
             // These only fill in the page's form. Starting the download is left to the user.
@@ -400,6 +401,9 @@ public final class MainActivity extends Activity {
             case "godl-open":
                 openElsewhere(Uri.decode(with));
                 break;
+            case "godl-update":
+                Updates.wish(this, with);
+                break;
             case "godl-share":
                 List<File> files = new ArrayList<>();
                 for (String path : with.split(",")) {
@@ -415,6 +419,25 @@ public final class MainActivity extends Activity {
                 }
                 break;
             default:
+        }
+    }
+
+    /** Has the page say how it is with a new version of godl. */
+    void version() {
+        if (main && ready) {
+            web.evaluateJavascript("godlVersion(" + Updates.state(this) + ")", null);
+        }
+    }
+
+    /** Goes to where the user can let godl install apps, which is all that Android offers for it. */
+    void allow(boolean andUpdate) {
+        try {
+            startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", getPackageName(), null)),
+                    andUpdate ? ALLOW_AND_UPDATE : ALLOW);
+        } catch (ActivityNotFoundException e) {
+            if (andUpdate) {
+                Updates.wanted(getApplicationContext());   // Android asks for it then, or says no.
+            }
         }
     }
 
@@ -437,14 +460,9 @@ public final class MainActivity extends Activity {
                 (path, u) -> runOnUiThread(() -> view(u == null ? Files.address(this, f) : u, f.getName(), "*/*")));
     }
 
-    private void view(Uri u, String name, String otherwise) {
-        String type = Files.type(name, otherwise);
-        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(u, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        if ("application/vnd.android.package-archive".equals(type)) {
-            // Installing takes a permission that's better left to the phone's own file app.
-            i = new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS);
-            Toast.makeText(this, "Install it from here, in the folder “godl”", Toast.LENGTH_LONG).show();
-        } else if (!"content".equals(u.getScheme())) {
+    void view(Uri u, String name, String otherwise) {
+        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(u, Files.type(name, otherwise)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (!"content".equals(u.getScheme())) {
             i = Intent.createChooser(i, null);
         }
         try {
@@ -470,6 +488,10 @@ public final class MainActivity extends Activity {
         if (request == PICK_FILE && picking != null) {
             picking.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
             picking = null;
+        } else if (request == ALLOW_AND_UPDATE && Updates.allowed(this)) {
+            Updates.wanted(getApplicationContext());
+        } else if (request == ALLOW_AND_UPDATE) {
+            Updates.denied();
         }
     }
 
@@ -509,6 +531,7 @@ public final class MainActivity extends Activity {
             tried = false;
             ready = isOurs(Uri.parse(url));
             fit();
+            version();
             hand();
         }
 

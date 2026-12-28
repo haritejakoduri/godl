@@ -1243,6 +1243,49 @@ window.godlDark = () => !$('player').hidden;
 // Whether a phone had better lie on its side for the film.
 window.godlWide = () => video.videoWidth > video.videoHeight;
 
+// ---------- new versions of the Android app ----------
+//
+// The app looks for them, gets them and has Android install them: see
+// Updates.java. Here it says how that is, and hears what the user wants.
+
+let update = null;
+const tellApp = (what) => (location.href = 'godl-update:' + what);
+const mayInstall = async () => update.allowed || ask('Let godl install its updates?', 'Android asks for this only once: turn on “Allow from this source” on the next screen, then come back here.', [['Go on', true, 'cta']]);
+
+function updateText() {
+  const { step, version, size, part, looked, trouble } = update, next = 'godl ' + version;
+  if (step === 'looking') return ['Checking for updates…', ''];
+  if (step === 'getting') return ['Getting ' + next + '…', part + '% of ' + bytes(size)];
+  if (step === 'installing') return ['Installing ' + next + '…', 'godl closes for that. Downloads go on afterwards.'];
+  if (step === 'out') return [next + ' is out', trouble || bytes(size), trouble ? 'Try again' : 'Update'];
+  if (step === 'ready') return [next + ' is ready', trouble || (update.ask ? 'It takes a moment.' : 'It goes in once you’ve left godl and nothing is on the way.'), trouble ? 'Try again' : 'Update'];
+  if (trouble) return ['Couldn’t check for updates', trouble, 'Try again'];
+  return ['godl ' + state.info.version + ' is up to date', looked ? 'Checked ' + ago(looked) : '', 'Check now'];
+}
+function renderUpdate() {
+  if (!update || !state.info) return;
+  const [what, more, does] = updateText(), { step, auto, allowed, silent } = update;
+  // Outside of the settings only if it's up to the user.
+  const tell = update.ask && step !== 'looking' && step !== 'none';
+  page.classList.toggle('told', tell);
+  for (const n of document.querySelectorAll('.news')) {
+    n.hidden = n.id !== 'card-updates' && !tell;
+    const line = n.querySelector('.line:last-child'), go = line.lastChild;
+    line.querySelector('span').textContent = what;
+    line.querySelector('small').textContent = more;
+    go.textContent = does || '';
+    go.hidden = !does;
+    go.onclick = step === 'none' ? () => tellApp('look') : window.godlUpdate;
+  }
+  $('s-update').checked = auto;
+  $('s-update-says').textContent = silent ? 'Over Wi-Fi, once you’ve left it and nothing is on the way.' : 'It gets them over Wi-Fi, then Android asks you.';
+  $('s-allow').hidden = allowed || !auto;
+}
+window.godlVersion = (now) => { update = now; renderUpdate(); };
+window.godlUpdate = fromApp(async () => { if (await mayInstall()) tellApp('install'); });
+$('s-update').addEventListener('change', (e) => tellApp(e.target.checked ? 'on' : 'off'));
+$('s-allow').addEventListener('click', async () => { if (await mayInstall()) tellApp('allow'); });
+
 // ---------- a download, opened ----------
 //
 // Everything there is to know and do about one, its files with it. Those
@@ -3097,6 +3140,7 @@ async function init() {
   applyShare(share);
   renderShareForm();
   renderNew();
+  renderUpdate();
   show();
   connectFeed();
 }

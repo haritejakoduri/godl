@@ -136,6 +136,7 @@
 <!-- Downloads -->
 <section id="view-downloads" class="view">
   <div class="list" id="list">
+    <section class="gl card news" hidden><div class="line"><b><span></span><small></small></b><button type="button" class="chip"></button></div></section>
     <button type="button" class="chip gl only" id="only" hidden></button>
     <ul class="flow" id="rows-now" aria-label="On the way"></ul>
     <section class="gl card" id="card-done" aria-labelledby="h-done" hidden><h2 id="h-done">Ready to open</h2><ul class="rows two" id="rows-done"></ul></section>
@@ -154,6 +155,7 @@
       <label class="act gl filebtn"><svg class="i" aria-hidden="true"><use href="#i-torrent"/></svg>Open torrent<input type="file" class="torrent-file" accept=".torrent,application/x-bittorrent"></label>
       <a class="act gl" href="#remote"><svg class="i" aria-hidden="true"><use href="#i-server"/></svg>My server</a>
     </div>
+    <section class="gl card news" hidden><div class="line"><b><span></span><small></small></b><button type="button" class="chip"></button></div></section>
   </div>
 
   <aside class="detail" id="detail" aria-labelledby="d-name" hidden>
@@ -348,6 +350,14 @@
       <label class="line"><b>Keep them in my TorBox account<small>Otherwise they’re removed there once they’re here.</small></b><input type="checkbox" id="s-tb-keep"><i class="sw"></i></label>
       <button type="button" class="line" id="tb-off"><b class="bad">Disconnect</b></button>
     </div>
+  </section>
+
+  <!-- In the Android app, which sees to it itself. -->
+  <section class="gl card set news" id="card-updates" aria-labelledby="h-up" hidden>
+    <h2 id="h-up">Updates</h2>
+    <label class="line"><b>Update godl automatically<small id="s-update-says"></small></b><input type="checkbox" id="s-update"><i class="sw"></i></label>
+    <button type="button" class="line" id="s-allow"><b>Let godl install its updates<small>Android asks for your OK, once.</small></b><em class="go">Allow</em></button>
+    <div class="line"><b><span></span><small></small></b><button type="button" class="chip"></button></div>
   </section>
 
   <p class="foot-note">godl <span id="version"></span> · <a href="guide" target="_blank" rel="noopener">User guide</a> · <a href="licenses.txt" target="_blank" rel="noopener">Licences</a></p>

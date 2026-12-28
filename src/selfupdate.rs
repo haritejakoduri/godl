@@ -256,7 +256,8 @@ mod tests {
     /// finds an update.
     #[test]
     fn assets_are_the_ones_the_scripts_build() {
-        let script = |n: &str| fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts").join(n)).unwrap();
+        let read = |n: &str| fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(n)).unwrap();
+        let script = |n: &str| read(&format!("scripts/{n}"));
         let find = |re: &str, text: &str| -> BTreeSet<String> {
             regex::Regex::new(re).unwrap().captures_iter(text).map(|c| c[1].to_string()).collect()
         };
@@ -267,5 +268,12 @@ mod tests {
         assert_eq!(built, RAW.iter().map(|r| r.2.to_string()).collect());
         let rpms = find(r#"build-rpm\.sh"?\s+"?(\w+)"#, &all);
         assert_eq!(rpms, RPM.iter().map(|a| a.to_string()).collect());
+
+        // The Android app looks for its own.
+        assert!(script("sign-android.sh").contains(r#"OUT="dist/godl-$VERSION-android.apk""#));
+        let app = read("android/java/io/github/haritejakoduri/godl/Updates.java");
+        for has in [r#""/godl-" + version + "-android.apk""#, &format!("{:?}", DOWNLOADS.trim_end_matches("/download"))] {
+            assert!(app.contains(has), "{has}");
+        }
     }
 }

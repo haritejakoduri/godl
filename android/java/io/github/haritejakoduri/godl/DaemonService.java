@@ -47,7 +47,9 @@ public final class DaemonService extends Service {
     /** Is notified when there may be something new to say. */
     private static final Object TURN = new Object();
     /** The app's window, while it's on screen. */
-    private static volatile MainActivity window;
+    static volatile MainActivity window;
+    /** Whether this is there. A new version of godl waits until it isn't. */
+    static volatile boolean running;
 
     private volatile boolean stopped;
     /** Whether it was here that everything was paused: then it's here that it can be resumed. */
@@ -80,6 +82,7 @@ public final class DaemonService extends Service {
 
     @Override
     public void onCreate() {
+        running = true;
         messages = getSystemService(NotificationManager.class);
         messages.createNotificationChannel(new NotificationChannel(GOING, "On the way", NotificationManager.IMPORTANCE_LOW));
         messages.createNotificationChannel(new NotificationChannel(READY, "Ready to open", NotificationManager.IMPORTANCE_DEFAULT));
@@ -131,6 +134,7 @@ public final class DaemonService extends Service {
             return;
         }
         String said = "";
+        int was = -1;
         for (int idle = 0; !stopped && idle <= IDLE;) {
             MainActivity w = window;
             String now = Native.status();
@@ -146,6 +150,10 @@ public final class DaemonService extends Service {
                 said = "";
                 last = status;
                 back();
+            }
+            if (busy >= 0 && was != Math.min(busy, 1)) {
+                was = Math.min(busy, 1);
+                Updates.busy(this, busy > 0);
             }
             news(Native.ended());
             if (busy > 0 && w != null) {
@@ -219,8 +227,8 @@ public final class DaemonService extends Service {
     /** @param on whether it's there to stay, or can be swiped away */
     private Notification ongoing(boolean on) {
         JSONObject s = last;
-        Notification.Builder b = message(GOING, s.optString("title", "Starting…"), s.optString("text"))
-                .setContentIntent(app(ONGOING, null, null))
+        Notification.Builder b = message(this, GOING, s.optString("title", "Starting…"), s.optString("text"))
+                .setContentIntent(app(this, ONGOING, null, null))
                 .setCategory(Notification.CATEGORY_PROGRESS)
                 .setShowWhen(false)
                 .setOnlyAlertOnce(true)
@@ -243,13 +251,13 @@ public final class DaemonService extends Service {
             button(b, "Stop sharing", does(UNSHARE, null));
         }
         if (s.length() > 0) {
-            button(b, "Add", app(ONGOING, MainActivity.ADD, null));
+            button(b, "Add", app(this, ONGOING, MainActivity.ADD, null));
         }
         return b.build();
     }
 
-    private Notification.Builder message(String kind, String title, String text) {
-        return new Notification.Builder(this, kind).setSmallIcon(R.drawable.status).setColor(getColor(R.color.water))
+    static Notification.Builder message(Context c, String kind, String title, String text) {
+        return new Notification.Builder(c, kind).setSmallIcon(R.drawable.status).setColor(c.getColor(R.color.water))
                 .setContentTitle(title).setContentText(text);
     }
 
@@ -264,9 +272,9 @@ public final class DaemonService extends Service {
     }
 
     /** Opens the app, for one of the things it does there with a download. */
-    private PendingIntent app(int n, String does, String job) {
-        Intent i = new Intent(this, MainActivity.class).setAction(does).putExtra(MainActivity.JOB, job);
-        return PendingIntent.getActivity(this, n, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    static PendingIntent app(Context c, int n, String does, String job) {
+        Intent i = new Intent(c, MainActivity.class).setAction(does).putExtra(MainActivity.JOB, job);
+        return PendingIntent.getActivity(c, n, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     /** What a message does needs a number of its own, or it'd be the same for all of them. */
@@ -317,14 +325,14 @@ public final class DaemonService extends Service {
     private Notification here(JSONObject d, List<File> files, Bitmap picture) {
         String id = d.optString("id");
         boolean plays = d.optBoolean("plays");
-        PendingIntent open = app(number(id), plays ? MainActivity.WATCH : MainActivity.SHOW, id);
-        Notification.Builder b = message(READY, d.optString("title"), d.optString("text"))
+        PendingIntent open = app(this, number(id), plays ? MainActivity.WATCH : MainActivity.SHOW, id);
+        Notification.Builder b = message(this, READY, d.optString("title"), d.optString("text"))
                 .setLargeIcon(picture)
                 .setContentIntent(open)
                 .setOnlyAlertOnce(true)
                 .setGroup(READY)
                 .setAutoCancel(true);
-        button(b, plays ? "Watch" : "Open", plays ? open : app(number(id), MainActivity.OPEN, id));
+        button(b, plays ? "Watch" : "Open", plays ? open : app(this, number(id), MainActivity.OPEN, id));
         if (!files.isEmpty() && files.size() <= Files.MOST) {
             button(b, "Share", PendingIntent.getActivity(this, number(id), Files.share(this, files),
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
@@ -334,9 +342,9 @@ public final class DaemonService extends Service {
 
     private Notification gone(JSONObject d) {
         String id = d.optString("id");
-        Notification.Builder b = message(FAILED, d.optString("title"), d.optString("text"))
+        Notification.Builder b = message(this, FAILED, d.optString("title"), d.optString("text"))
                 .setStyle(new Notification.BigTextStyle().bigText(d.optString("text")))
-                .setContentIntent(app(number(id), MainActivity.SHOW, id))
+                .setContentIntent(app(this, number(id), MainActivity.SHOW, id))
                 .setGroup(FAILED)
                 .setAutoCancel(true);
         button(b, "Try again", does(AGAIN, id));
@@ -357,9 +365,9 @@ public final class DaemonService extends Service {
         }
         Notification.InboxStyle list = new Notification.InboxStyle();
         titles.values().forEach(list::addLine);
-        messages.notify(kind, HEADING, message(kind, titles.size() + (kind.equals(READY) ? " downloads are here" : " didn’t arrive"), null)
+        messages.notify(kind, HEADING, message(this, kind, titles.size() + (kind.equals(READY) ? " downloads are here" : " didn’t arrive"), null)
                 .setStyle(list)
-                .setContentIntent(app(HEADING, null, null))
+                .setContentIntent(app(this, HEADING, null, null))
                 .setGroup(kind)
                 .setGroupSummary(true)
                 .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
@@ -408,7 +416,9 @@ public final class DaemonService extends Service {
     @Override
     public void onDestroy() {
         stopped = true;
+        running = false;
         hold(false);
+        Updates.left(this);
         synchronized (TURN) {
             TURN.notifyAll();
         }

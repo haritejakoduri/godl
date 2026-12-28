@@ -283,7 +283,7 @@ summary.line b { flex-shrink: 0; flex-basis: auto; }
 .line small { display: block; font-size: 14px; line-height: 1.35; font-weight: 400; color: var(--soft); }
 .line em { flex: 0 1 auto; min-width: 0; margin: 0 4px 0 12px; overflow: hidden; font-style: normal; color: var(--soft); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .line em.go { flex: none; margin-right: 8px; font-weight: 640; color: var(--go); }
-.line > input:not([type=checkbox]) { width: 38%; max-width: 150px; height: 44px; margin-left: 12px; padding: 0 14px; border-radius: 22px; background: var(--well); box-shadow: var(--well-edge); text-align: right; }
+.line > input:not([type=checkbox]) { width: 42%; min-width: 118px; max-width: 150px; height: 44px; margin-left: 12px; padding: 0 14px; border-radius: 22px; background: var(--well); box-shadow: var(--well-edge); text-align: right; }
 .line > input:not([type=checkbox]):focus { box-shadow: var(--well-edge), 0 0 0 2.5px var(--ring); }
 .lines > details { position: relative; }
 details[open] > summary .i { transform: rotate(90deg); }

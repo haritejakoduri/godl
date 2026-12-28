@@ -604,7 +604,7 @@ main { padding: 0 var(--side) var(--under); }
 .set .fields .hint, .set .fields .msg { padding: 0 6px; }
 .step { display: flex; align-items: center; border-radius: 24px; }
 .step output { width: 46px; font-size: 20px; font-weight: 700; text-align: center; }
-.step output.word { width: 78px; font-size: 16px; }
+.step output.word { width: 70px; font-size: 16px; }
 .slide { display: block; padding: 12px 18px 14px; }
 .slide label { display: flex; }
 .slide em { margin-right: 0; }

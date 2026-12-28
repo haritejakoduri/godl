@@ -732,7 +732,8 @@ body[data-view=share].sharing { --level: calc(var(--top) + 172px); }
 body[data-view=new] { --level: calc(var(--top) - 12px); }
 body:not([data-view=downloads]) .speed, .fresh-start .head, .fresh-start .speed, body[data-view=new] .head { display: none; }
 body[data-view=remote] .top, body[data-view=new] .top, .fresh-start .top, .sharing .top { min-height: 0; }
-.alone { --level: calc(var(--top) + 219px); --sea: var(--opened); }
+body[data-view=downloads].alone { --level: calc(var(--top) + 219px); --sea: var(--opened); }
+.alone .rays { -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0), #000 180px); mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0), #000 180px); }
 .alone .top, .alone .list, .alone .surf { display: none; }
 .alone main { padding-top: var(--top); }
 

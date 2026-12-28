@@ -97,7 +97,10 @@ pub async fn serve(f: impl Fn(Req) -> Reply + Send + Sync + 'static) -> Server {
                             headers: p.headers,
                             body: body.collect().await?.to_bytes(),
                         };
-                        let rep = f(req);
+                        // It may well wait for something. On one of the
+                        // runtime's own threads, a few of those would leave
+                        // none for what's being tested.
+                        let rep = tokio::task::spawn_blocking(move || f(req)).await.unwrap();
                         let mut b = Response::builder().status(rep.status);
                         for (k, v) in rep.headers {
                             b = b.header(k, v);

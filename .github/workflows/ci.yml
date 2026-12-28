@@ -18,6 +18,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
@@ -102,6 +103,7 @@ jobs:
   windows:
     needs: build
     runs-on: windows-latest
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -135,6 +137,7 @@ jobs:
   # macOS links against Apple's SDK, so its release is built on a Mac too.
   macos:
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy

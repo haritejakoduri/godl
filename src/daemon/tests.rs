@@ -107,10 +107,12 @@ pub(super) async fn file_server(data: Bytes) -> Server {
     serve(move |r| Reply::file(&r, &data)).await
 }
 
-/// Answers nothing until told to.
+/// Answers nothing until told to, or for so long that the test has failed:
+/// it couldn't end while this waits.
 async fn stuck_server(go: Arc<AtomicBool>, data: Bytes) -> Server {
     serve(move |r| {
-        while !go.load(Ordering::SeqCst) {
+        let start = Instant::now();
+        while !go.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(5));
         }
         Reply::file(&r, &data)

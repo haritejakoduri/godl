@@ -637,7 +637,8 @@ async fn folders_to_choose_from() {
         std::fs::create_dir_all(rig.dir.path().join(d)).unwrap();
     }
     let real = crate::folders::real(rig.dir.path());
-    let at = |p: &str| paths::to_string(&if p.is_empty() { real.clone() } else { real.join(p) });
+    let at =
+        |p: &str| paths::to_string(&if p.is_empty() { real.clone() } else { real.join(p.replace('/', std::path::MAIN_SEPARATOR_STR)) });
     let url = |p: &str| {
         let url = reqwest::Url::parse_with_params("http://x/api/folders", [("path", p)]).unwrap();
         format!("{}?{}", url.path(), url.query().unwrap())
@@ -746,7 +747,7 @@ async fn another_folder_to_download_to() {
         went.push(rig.completed(id).await.output);
     }
     let docs = crate::kinds::folder("doc", &Default::default(), std::path::Path::new(&films));
-    assert_eq!(went, [paths::to_string(&rig.out("films/a.bin")), paths::to_string(&docs.join("b.pdf"))]);
+    assert_eq!(went, [paths::to_string(&rig.out("films").join("a.bin")), paths::to_string(&docs.join("b.pdf"))]);
 
     // What's here stays where it is, and the usual one isn't written down.
     let (_, saved) = set(&usual).await;

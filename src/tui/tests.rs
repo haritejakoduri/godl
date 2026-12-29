@@ -1733,13 +1733,14 @@ fn a_folder_for_one_download_or_to_share() {
     let e = ui.press("f");
     looked(&mut ui, e, &[]);
     ui.press("\n");
-    ui.shows("/d/godl/");
+    let within = crate::jobreq::into_folder("/d/godl".as_ref());
+    ui.shows(&within);
     ui.press("G");
     while ui.find("Save to").1 != ui.find("▶").1 {
         ui.press("k");
     }
     ui.press("jj");
-    assert_eq!(added(ui.press("\n")).output, "/d/godl/");
+    assert_eq!(added(ui.press("\n")).output, within);
 
     let mut ui = Ui::many(1);
     assert!(matches!(ask(ui.press("3")), Ask::Downloads));

@@ -130,7 +130,16 @@ fn flags_parse_as_they_always_have() {
         panic!()
     };
     assert_eq!(u.request.options().unwrap().headers, ["A:1", "B:2", "User-Agent: me", "Cookie: a=b"]);
-    for ok in ["godl rm 1 -p", "godl connections rm x", "godl tray --attached", "godl __daemon", "godl", "godl web --port 9000"] {
+    for ok in [
+        "godl rm 1 -p",
+        "godl retry 1",
+        "godl retry --refused",
+        "godl connections rm x",
+        "godl tray --attached",
+        "godl __daemon",
+        "godl",
+        "godl web --port 9000",
+    ] {
         assert!(parse(ok).is_ok(), "{ok}");
     }
     for bad in [
@@ -141,6 +150,8 @@ fn flags_parse_as_they_always_have() {
         "godl pause",
         "godl pause x --all",
         "godl retry --all",
+        "godl retry",
+        "godl retry x --refused",
         "godl serve . -p 70000",
     ] {
         assert!(!matches!(parse(bad).err().unwrap().kind(), ErrorKind::DisplayHelp), "{bad}");
@@ -192,12 +203,14 @@ fn digests_and_durations() {
 fn job_cells() {
     use crate::store::JobStatus::*;
     assert_eq!(jobs::status_cell(Failed, "no space"), "failed: no space");
+    let bot = "yt-dlp: [youtube] a: Sign in to confirm you’re not a bot. Use --cookies";
+    assert_eq!(jobs::status_cell(Failed, bot), "failed: YouTube thinks this is a bot");
     assert_eq!((jobs::status_cell(Failed, ""), jobs::status_cell(Paused, "old")), ("failed".into(), "paused".into()));
 }
 
 fn share(host: &str, tls: bool, user: &str) -> crate::fileserver::Share {
     crate::fileserver::Share {
-        root: "/srv".into(),
+        place: crate::fileserver::Place::new("/srv".into(), Default::default()),
         host: host.into(),
         port: 81,
         tls,

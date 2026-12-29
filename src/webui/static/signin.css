@@ -1,0 +1,12 @@
+/* What a video site refused: see signin.js. */
+
+.refused .line { flex-wrap: wrap; padding: 12px 14px 14px 18px; }
+.refused .line b { flex: 1 1 230px; margin: 2px 0; }
+.refused .cta { flex: none; width: auto; min-height: 48px; margin-left: 14px; padding: 0 22px; border-radius: 24px; font-size: 16px; }
+.d-said { margin-top: 12px; padding: 14px 18px 16px; }
+.d-said p { margin: 0; overflow-wrap: anywhere; }
+.d-said .cta { margin-top: 14px; }
+.d-said .cta + .hint, .d-said p + .hint { margin-top: 10px; }
+@media (max-width: 520px) {
+  .refused .cta { flex: 1 0 100%; margin: 12px 4px 0 0; }
+}

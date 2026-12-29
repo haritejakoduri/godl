@@ -78,7 +78,7 @@ pub fn status(jobs: &[JobView], shared: Option<&Shared>) -> Status {
         can_resume: s.paused > 0,
         sharing: shared.is_some(),
         again: next.map(|j| j.job.id.clone()),
-        waits: first.map_or(0, |j| j.due),
+        waits: first.map_or(0, |j| j.due.max(-1)),
     }
 }
 

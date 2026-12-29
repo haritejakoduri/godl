@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 
 use super::{Daemon, client, web};
 use crate::{
-    kinds, limiter,
+    browsers, disk, folders, kinds, limiter, paths,
     store::{JobOptions, Settings, VIA_P2P, VIA_TORBOX},
     torbox,
 };
@@ -51,6 +51,11 @@ impl Daemon {
                 bail!("{dir:?} can't be the folder for {kind:?}");
             }
         }
+        s.sign_in_with = s.sign_in_with.trim().into();
+        if !s.sign_in_with.is_empty() && browsers::name(&s.sign_in_with).is_none() {
+            bail!("godl can’t use the sign-in of {:?}", s.sign_in_with);
+        }
+        self.check_folders(&mut s)?;
         web::validate(&s)?;
         self.check_torbox_key(&mut s).await?;
         // Before saving: "on" with a port that's taken isn't what was
@@ -63,10 +68,42 @@ impl Daemon {
         if s.show_tray != self.settings.read().unwrap().show_tray {
             client::show_tray(s.show_tray);
         }
+        let signed_in = !s.sign_in_with.is_empty() && s.sign_in_with != self.settings.read().unwrap().sign_in_with;
         self.adopt_settings(s.clone());
+        if signed_in {
+            self.ask_sites_again(true);
+            self.look_again_where_refused();
+        }
         self.follow_replan();
         self.start_queued();
         Ok(s)
+    }
+
+    /// Checks folders that are new: one that was fine may be on a drive that
+    /// isn't there just now, and other settings can still be changed then.
+    fn check_folders(&self, s: &mut Settings) -> Result<()> {
+        let now = self.settings();
+        s.download_dir = s.download_dir.trim().into();
+        if !s.download_dir.is_empty() && s.download_dir != now.download_dir {
+            s.download_dir = self.usable_folder(&s.download_dir)?;
+        }
+        for (kind, dir) in s.sort_folders.iter().filter(|(k, d)| !d.is_empty() && now.sort_folders.get(*k) != Some(d)) {
+            if disk::wait(|| self.folders.is_private(Path::new(dir))) {
+                bail!("{dir:?} can't be the folder for {kind:?}: godl keeps its own things there");
+            }
+        }
+        Ok(())
+    }
+
+    /// A folder to save to from now on, checked. Empty if that's the usual
+    /// one, which stays that even if the system moves it.
+    pub(super) fn usable_folder(&self, dir: &str) -> Result<String> {
+        disk::wait(|| {
+            let dir = self.folders.usable(dir)?;
+            self.save_drives();
+            let usual = self.usual_downloads().is_ok_and(|u| folders::same(&u, &dir));
+            Ok(if usual { String::new() } else { paths::to_string(&dir) })
+        })
     }
 
     /// Catches a mistyped key here rather than at the first torrent. Only

@@ -289,7 +289,7 @@ footer a { text-decoration: underline; text-underline-offset: 3px; }
 <p>godl has a look before it fetches anything, and shows what you’d get: its name, how big it is, and for a video its picture and how long it runs. Then you choose:</p>
 <ul>
 <li><b>Quality</b> for a video, or <b>Pieces at once</b> for a file. More pieces can be faster.</li>
-<li><b>Save to</b>, with the folders you used before, and <b>Another folder</b> for any other.</li>
+<li><b>Save to</b>: go through your folders and drives, or make a new one. Those you used before are at the top, and <b>Type a path</b> takes one you know.</li>
 <li><b>More options</b>: a speed limit, a checksum, signing in.</li>
 <li>When to <b>Start</b>: <b>Now</b>, <b>Tonight</b> at 11 PM, or <b>Pick a time</b>. The Android app also has <b>On Wi-Fi</b>.</li>
 </ul>
@@ -332,6 +332,11 @@ godl social -i links.txt -p 720p <span class="c"># many at once</span></pre></di
 <h3>Videos only you can see</h3>
 <p>For private videos, or those for members or adults, godl can use the browser you’re signed in with. On the page that’s <b>Signed in with this browser</b>, under <b>More options</b>.</p>
 <div class="term"><pre>godl social &lt;link&gt; --cookies-from-browser firefox</pre></div>
+<p>Or choose a browser once, for all videos: <b>Settings</b>, <b>Sign in to video sites with</b>. godl lists those it finds on its computer. The site then sees your downloads as yours, and Google can restrict an account for that, so sign in there with a spare one first. On Windows, Chrome and Edge often keep their sign-in locked; Firefox usually works. The phone apps don’t have this.</p>
+<h3>When a site refuses</h3>
+<p>“YouTube thinks this is a bot” means that it has had many requests from where you are. godl then leaves the site alone for a while, and what else you want from there waits. Later it tries one, and goes on if that works. A browser’s sign-in usually helps, and so can turning off a VPN. “This video needs an account” is what a private one says, or one for members or adults.</p>
+<p><b>Try all again</b>, above your downloads, has another go at everything that was refused.</p>
+<div class="term"><pre>godl retry --refused</pre></div>
 <h3>New videos by themselves</h3>
 <p>Follow a channel or a playlist, and godl looks for new videos every hour and downloads them; <b>Settings</b> can make that less often, and <b>Refresh</b> looks right away. Paste its link, or that of any of its videos, under <b>Add</b>, and press <b>Follow</b>. Those you follow are under <b>Watch</b>. Videos from before you followed are left alone.</p>
 <p>For each you can choose the quality, whether you’re told, and how many are kept: older ones are then deleted by themselves, but never one you’re half-way through, have moved, or asked to keep.</p>
@@ -488,18 +493,19 @@ godl webdav mynas /Photos -o ~/Pictures <span class="c"># the whole folder</span
 <div class="by"><div>
 <p>This is the other way round: a folder of yours, for a phone or another computer at home.</p>
 <ol>
-<li>Under <b>Devices</b>, press <b>Share a folder</b> and choose it.</li>
+<li>Under <b>Devices</b>, press <b>Share a folder</b>. Your download folder is filled in; <b>Change</b> takes any other.</li>
 <li>Choose who can open it: <b>With a password</b>, <b>Anyone nearby</b> or <b>Only this computer</b>.</li>
 <li>Press <b>Start sharing</b>, and point the other phone’s camera at the code.</li>
 </ol>
 <p>The code opens the folder with nothing to type. Without a camera, type in the address and the password.</p>
-<p>The others see a page with what’s in the folder. They can open and play things there, and download everything as one zip, or only what they tick. If <b>Others can add and delete</b> is on, they can also add files and delete them. You can change that at any time, and <b>Stop sharing</b> ends it all.</p>
+<p>The others see a page with what’s in the folder. They can open and play things there, and download everything as one zip, or only what they tick. If <b>Others can add and delete</b> is on, they can also add files and delete them. You can change that and the folder at any time, with the address and the password staying the same, and <b>Stop sharing</b> ends it all.</p>
 </div>
 <div class="shot" role="img" aria-label="A shared folder’s code for another phone’s camera, with its address below.">
 <div class="code"><svg viewBox="0 0 25 25" shape-rendering="crispEdges"><path d="M0 0h7v1h-7zM8 0h7v1h-7zM18 0h7v1h-7zM0 1h1v1h-1zM6 1h1v1h-1zM12 1h3v1h-3zM18 1h1v1h-1zM24 1h1v1h-1zM0 2h1v1h-1zM2 2h3v1h-3zM6 2h1v1h-1zM9 2h3v1h-3zM13 2h4v1h-4zM18 2h1v1h-1zM20 2h3v1h-3zM24 2h1v1h-1zM0 3h1v1h-1zM2 3h3v1h-3zM6 3h1v1h-1zM10 3h4v1h-4zM15 3h2v1h-2zM18 3h1v1h-1zM20 3h3v1h-3zM24 3h1v1h-1zM0 4h1v1h-1zM2 4h3v1h-3zM6 4h1v1h-1zM12 4h1v1h-1zM16 4h1v1h-1zM18 4h1v1h-1zM20 4h3v1h-3zM24 4h1v1h-1zM0 5h1v1h-1zM6 5h1v1h-1zM9 5h1v1h-1zM11 5h3v1h-3zM18 5h1v1h-1zM24 5h1v1h-1zM0 6h7v1h-7zM8 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM14 6h1v1h-1zM16 6h1v1h-1zM18 6h7v1h-7zM8 7h2v1h-2zM13 7h3v1h-3zM0 8h2v1h-2zM3 8h2v1h-2zM6 8h1v1h-1zM9 8h1v1h-1zM11 8h2v1h-2zM14 8h2v1h-2zM18 8h1v1h-1zM24 8h1v1h-1zM1 9h2v1h-2zM7 9h2v1h-2zM10 9h2v1h-2zM14 9h1v1h-1zM17 9h1v1h-1zM19 9h5v1h-5zM0 10h1v1h-1zM2 10h1v1h-1zM4 10h3v1h-3zM9 10h1v1h-1zM11 10h2v1h-2zM15 10h1v1h-1zM18 10h1v1h-1zM20 10h1v1h-1zM24 10h1v1h-1zM1 11h1v1h-1zM4 11h2v1h-2zM11 11h1v1h-1zM14 11h1v1h-1zM16 11h1v1h-1zM18 11h1v1h-1zM21 11h2v1h-2zM0 12h1v1h-1zM2 12h2v1h-2zM5 12h3v1h-3zM9 12h4v1h-4zM14 12h3v1h-3zM18 12h2v1h-2zM0 13h2v1h-2zM5 13h1v1h-1zM7 13h1v1h-1zM9 13h3v1h-3zM13 13h3v1h-3zM19 13h2v1h-2zM0 14h5v1h-5zM6 14h1v1h-1zM13 14h1v1h-1zM15 14h3v1h-3zM20 14h2v1h-2zM23 14h2v1h-2zM0 15h1v1h-1zM2 15h2v1h-2zM9 15h1v1h-1zM11 15h1v1h-1zM14 15h3v1h-3zM20 15h5v1h-5zM0 16h1v1h-1zM2 16h1v1h-1zM4 16h3v1h-3zM8 16h3v1h-3zM12 16h2v1h-2zM15 16h6v1h-6zM22 16h2v1h-2zM8 17h1v1h-1zM10 17h1v1h-1zM13 17h1v1h-1zM15 17h2v1h-2zM20 17h1v1h-1zM22 17h1v1h-1zM24 17h1v1h-1zM0 18h7v1h-7zM11 18h1v1h-1zM13 18h2v1h-2zM16 18h1v1h-1zM18 18h1v1h-1zM20 18h1v1h-1zM24 18h1v1h-1zM0 19h1v1h-1zM6 19h1v1h-1zM9 19h1v1h-1zM11 19h1v1h-1zM13 19h1v1h-1zM15 19h2v1h-2zM20 19h1v1h-1zM23 19h2v1h-2zM0 20h1v1h-1zM2 20h3v1h-3zM6 20h1v1h-1zM8 20h1v1h-1zM10 20h1v1h-1zM12 20h1v1h-1zM14 20h8v1h-8zM23 20h1v1h-1zM0 21h1v1h-1zM2 21h3v1h-3zM6 21h1v1h-1zM8 21h2v1h-2zM11 21h1v1h-1zM13 21h7v1h-7zM22 21h3v1h-3zM0 22h1v1h-1zM2 22h3v1h-3zM6 22h1v1h-1zM9 22h1v1h-1zM11 22h3v1h-3zM17 22h1v1h-1zM19 22h3v1h-3zM23 22h2v1h-2zM0 23h1v1h-1zM6 23h1v1h-1zM8 23h5v1h-5zM18 23h2v1h-2zM21 23h4v1h-4zM0 24h7v1h-7zM8 24h2v1h-2zM11 24h2v1h-2zM14 24h1v1h-1zM16 24h4v1h-4zM21 24h1v1h-1zM24 24h1v1h-1z"/></svg></div>
 <div class="gl line"><span>192.168.1.23:8080</span><em>Copy</em></div>
 <div class="gl line"><span>Password</span><em>Show</em></div>
 </div></div>
+<p>Before you share your home folder or a whole drive, godl asks whether you mean it. The folder with its own things, such as your passwords, is never shown to anyone.</p>
 <h3>As a drive</h3>
 <p>With <code>/dav/</code> at its end, the same address opens as a drive in Windows Explorer, in the Finder on a Mac, and in the file managers of Linux.</p>
 <h3>In a terminal</h3>
@@ -507,7 +513,8 @@ godl webdav mynas /Photos -o ~/Pictures <span class="c"># the whole folder</span
 godl serve ~/Public --password "blue boat 7" <span class="c"># any username will do</span>
 godl serve ~/Public --username alice --allow-write <span class="c"># others can add and delete</span>
 godl serve ~/Public --username alice --self-signed <span class="c"># over https, with a certificate that browsers warn about</span>
-godl serve ~/Public --host 127.0.0.1 <span class="c"># only this computer, so without a password</span></pre></div>
+godl serve ~/Public --host 127.0.0.1 <span class="c"># only this computer, so without a password</span>
+godl serve ~ --username alice --whole <span class="c"># all of your home folder, or a whole drive</span></pre></div>
 <p>This shows the addresses and the code, and shares the folder until you press <kbd>Ctrl</kbd> <kbd>C</kbd>. Without a password, godl won’t open a folder to your network, so that nobody can look into it by accident.</p>
 </section>
 
@@ -517,6 +524,7 @@ godl serve ~/Public --host 127.0.0.1 <span class="c"># only this computer, so wi
 <h3>With Android</h3>
 <p>On the phone, download the file that ends in <code>.apk</code> from <a href="https://github.com/haritejakoduri/godl/releases">the Releases page</a>, and open it. It needs Android 8 or later, and then <a href="#update">updates itself</a>.</p>
 <p>In your browser, a video app or any other, press Share and choose <strong>Download with godl</strong>. The link is then filled in already.</p>
+<p>Downloads go to <code>Download/godl</code>. Android lets godl save in Download and Documents by itself. When you choose another folder, an SD card, or share files that other apps saved, godl tells you why and opens the setting <b>All files access</b>, where you turn it on or say no.</p>
 <p>While something is on the way, a message shows how much and for how long, with <b>Pause all</b> and <b>Add</b>. Once it’s here, the next one has <b>Watch</b> or <b>Open</b>, and <b>Share</b> to send it on.</p>
 </div>
 <div class="shot" role="img" aria-label="Two of the phone’s messages. The first says that two downloads are on the way, with the buttons Pause all and Add. The second says that a film is here, with the buttons Watch and Share.">
@@ -554,9 +562,11 @@ godl web --off</pre></div>
 <div><dt><kbd>d</kbd> <kbd>D</kbd></dt><dd>Remove it, or its files too. Both ask first.</dd></div>
 <div><dt><kbd>x</kbd> <kbd>R</kbd></dt><dd>Cancel it, or start it over.</dd></div>
 <div><dt><kbd>v</kbd> <kbd>V</kbd></dt><dd>Choose several, or all. The keys above are then for all of them.</dd></div>
+<div><dt><kbd>A</kbd></dt><dd>Try all again that a video site refused.</dd></div>
 <div><dt><kbd>/</kbd></dt><dd>Search.</dd></div>
 <div><dt><kbd>t</kbd> <kbd>T</kbd></dt><dd>Sort by something else, or the other way round.</dd></div>
 <div><dt><kbd>1</kbd> to <kbd>4</kbd></dt><dd>Downloads, Servers, Share, Settings. <kbd>tab</kbd> goes to the next.</dd></div>
+<div><dt><kbd>f</kbd></dt><dd>On a folder, when you add a download or share one: look through those there are.</dd></div>
 </dl>
 <h3>Keys in a server’s folder</h3>
 <dl class="short keys-of">
@@ -571,6 +581,7 @@ godl web --off</pre></div>
 <h2>Settings</h2>
 <p>They’re the same on the page and in the terminal. There’s nothing to save: each is kept as soon as you change it.</p>
 <dl>
+<div><dt><b>Download folder</b></dt><dd>Where new downloads go. What you already have stays where it is. <b>Use the usual folder again</b> goes back.</dd></div>
 <div><dt><b>At the same time</b></dt><dd>How many downloads run at once. The others wait, and start by themselves.</dd></div>
 <div><dt><b>Speed limit</b></dt><dd>For everything from links and servers together. Torrents are held to it on their own, and so is each video.</dd></div>
 <div><dt><b>Limit for each new download</b></dt><dd>For those that aren’t given one of their own.</dd></div>
@@ -581,6 +592,7 @@ godl web --off</pre></div>
 <div><dt><b>Only at set times</b></dt><dd>Downloads run between the two times you choose, such as 11 PM and 7 AM, and wait for the rest of the day. The computer or phone has to be on.</dd></div>
 <div><dt><b>Unpack ZIP, RAR and 7z</b></dt><dd>Into a folder beside the archive. One that needs a password is left as it is, and says so. With <b>Delete the archive afterwards</b> only what was in it stays.</dd></div>
 <div><dt><b>Sort into folders</b></dt><dd>Videos, music, pictures, documents, apps and archives each go in their own. <b>Choose the folders</b> says which. A folder you pick for a download goes before that.</dd></div>
+<div><dt><b>Sign in to video sites with</b></dt><dd>A browser on this computer, for <a href="#social">videos only you can see</a>.</dd></div>
 <div><dt><b>Update godl automatically</b></dt><dd>In the Android app: see <a href="#update">Stay up to date</a>.</dd></div>
 <div><dt><b>Open this from my other devices</b></dt><dd>For <a href="#phone">phones and other computers</a>.</dd></div>
 <div><dt><b>Turn this page off</b></dt><dd><code>godl web</code> turns it on again.</dd></div>
@@ -610,7 +622,8 @@ godl web --off</pre></div>
 <section class="gl sheet" id="know">
 <h2>Good to know</h2>
 <ul>
-<li>Downloads go to your Downloads folder, unless you choose another.</li>
+<li>Downloads go to a folder named godl in your Downloads folder, unless you choose another. <b>Download folder</b> under <b>Settings</b> changes it for all of them.</li>
+<li>When the drive or SD card a download goes to isn’t connected, it waits, and goes on by itself once it’s back.</li>
 <li>Speed limits are written like 500K or 2M, for each second.</li>
 <li>Closing the page or the terminal never stops a download. Turning off the computer does, and they go on the next time you open godl.</li>
 <li>The list and the settings are in <code>~/.local/share/godl</code>. They stay there if you uninstall godl.</li>
@@ -618,7 +631,7 @@ godl web --off</pre></div>
 </ul>
 <h3>For scripts</h3>
 <dl>
-<div><dt><code>GODL_DOWNLOADS_DIR</code></dt><dd>Where downloads go when no folder is given.</dd></div>
+<div><dt><code>GODL_DOWNLOADS_DIR</code></dt><dd>Where downloads go when no folder is given, nor chosen under <b>Settings</b>.</dd></div>
 <div><dt><code>GODL_DATA_DIR</code></dt><dd>Where godl keeps its list, its settings, yt-dlp and ffmpeg.</dd></div>
 <div><dt><code>GODL_SERVE_PASSWORD</code></dt><dd>The password for <code>godl serve</code>. <code>GODL_WEB_PASSWORD</code> is the one for <code>godl web</code>, and <code>GODL_WEBDAV_PASSWORD</code> the one for <code>godl connection add</code>.</dd></div>
 <div><dt><code>GODL_NO_ANIMATION=1</code></dt><dd>Nothing moves in the terminal.</dd></div>

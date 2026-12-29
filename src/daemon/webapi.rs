@@ -14,7 +14,7 @@ use axum::{
     Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, Method, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response as HttpResponse},
     routing::{delete, get, post, put},
 };
@@ -29,8 +29,9 @@ use super::{
     run::look_at_video,
 };
 use crate::{
+    browsers,
     connections::{Connection, Kind},
-    disk, fileserver, format, httpserve, jobreq, limiter, paths, qr,
+    fileserver, folders, format, httpserve, jobreq, limiter, paths, qr,
     reqhdr::{self, HeaderSet},
     social,
     store::{DEFAULT_WEBUI_PORT, JobOptions, JobStatus, JobType, Settings},
@@ -38,7 +39,7 @@ use crate::{
     urlname::{self, Playlist},
     version::VERSION,
     webdav,
-    webui::{Broadcaster, Input, OpenRequest, OrStatus, Place, Reply, Source, body, is_media, json},
+    webui::{Broadcaster, Failure, Input, OpenRequest, OrStatus, Place, Reply, Source, body, is_media, json},
 };
 
 const BAD_REQUEST: StatusCode = StatusCode::BAD_REQUEST;
@@ -78,6 +79,7 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .route("/api/connections/{name}", delete(remove_connection))
         .route("/api/webdav/list", get(webdav_list))
         .route("/api/webdav/download", post(webdav_download))
+        .route("/api/folders", get(list_folders).post(make_folder))
         .route("/api/share", post(share).put(change_share).delete(unshare))
         .route("/api/share/qr", get(share_code))
         .route("/api/share/password", get(share_password))
@@ -132,6 +134,8 @@ pub(super) struct WebSettings {
     sort_folders: BTreeMap<String, String>,
     /// Unset by a page from before there was a choice.
     follow_hours: Option<i64>,
+    download_dir: Option<String>,
+    sign_in_with: Option<String>,
 }
 
 impl From<Settings> for WebSettings {
@@ -161,6 +165,8 @@ impl From<Settings> for WebSettings {
             sort: s.sort,
             sort_folders: s.sort_folders,
             follow_hours: Some(s.follow_hours),
+            download_dir: Some(s.download_dir),
+            sign_in_with: Some(s.sign_in_with),
             ..Default::default()
         }
     }
@@ -194,6 +200,8 @@ impl WebSettings {
         s.sort = self.sort;
         s.sort_folders = self.sort_folders;
         s.follow_hours = self.follow_hours.unwrap_or(s.follow_hours);
+        s.download_dir = self.download_dir.unwrap_or(s.download_dir);
+        s.sign_in_with = self.sign_in_with.unwrap_or(s.sign_in_with);
         if self.torbox_key_clear {
             s.torbox_api_key.clear();
         } else if !self.torbox_api_key.trim().is_empty() {
@@ -230,12 +238,14 @@ async fn state(State(w): This) -> HttpResponse {
     json(json!({
         "version": VERSION,
         "downloads": paths::to_string(&home),
+        "usual_downloads": paths::to_string(&w.d.usual_downloads().unwrap_or_default()),
         "presets": presets.collect::<Vec<_>>(),
         "settings": WebSettings::from(w.d.settings()),
         "connections": connections(&w.d),
         "share": w.d.share_state(),
         "network": w.network,
         "lan": fileserver::reachable_ips(),
+        "browsers": browsers::found(),
         "android": cfg!(target_os = "android"),
         "ios": paths::on_iphone(),
     }))
@@ -275,6 +285,16 @@ pub(super) struct AddForm {
     pub start_at: i64,
     pub wifi: bool,
     pub now: bool,
+}
+
+impl Daemon {
+    /// What a form asks for, saved where downloads go if it doesn't say.
+    pub(super) async fn requests(&self, mut form: AddForm) -> Result<Vec<Request>> {
+        if form.output.trim().is_empty() {
+            form.output = jobreq::into_folder(&self.downloads()?);
+        }
+        form.requests().await
+    }
 }
 
 impl AddForm {
@@ -379,7 +399,7 @@ impl AddForm {
                     options.title = format::truncate(self.title.trim(), 200);
                 }
                 let output = jobreq::output_path(output, "")?;
-                disk::wait(|| std::fs::create_dir_all(&output))?;
+                folders::prepare(std::path::Path::new(&output))?;
                 let outputs = vec![output; links.len()];
                 Ok(each(links, outputs, Request { format, ..like(Cmd::AddSocial, options) }))
             }
@@ -447,7 +467,7 @@ fn seconds(s: &str) -> Result<i64> {
 }
 
 /// Answers with what a link leads to, before it's downloaded.
-async fn preview(Input(form): Input<AddForm>) -> Reply {
+async fn preview(State(w): This, Input(form): Input<AddForm>) -> Reply {
     let link = form.links.first().map_or("", |l| l.trim());
     if !jobreq::is_web(link) {
         return Err(anyhow!("that doesn't look like a web link")).or_status(BAD_REQUEST);
@@ -460,7 +480,7 @@ async fn preview(Input(form): Input<AddForm>) -> Reply {
     }
     options.cookies_from_browser = form.cookies_from_browser.trim().into();
     options.single = form.single;
-    Ok(json(look_at_video(link, &options, true).await.or_status(BAD_GATEWAY)?))
+    Ok(json(look_at_video(link, &w.d.signed_in(&options), true).await.or_status(BAD_GATEWAY)?))
 }
 
 #[derive(Default, Serialize)]
@@ -490,7 +510,7 @@ async fn start_all(w: &Web, reqs: Vec<Request>) -> Outcome {
 }
 
 async fn add_jobs(State(w): This, Input(form): Input<AddForm>) -> Reply {
-    let reqs = form.requests().await.or_status(BAD_REQUEST)?;
+    let reqs = w.d.requests(form).await.or_status(BAD_REQUEST)?;
     Ok(json(start_all(&w, reqs).await))
 }
 
@@ -510,6 +530,10 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
         "cancel" => Cmd::Cancel,
         "remove" => Cmd::Remove,
         "seen" => Cmd::Seen,
+        "retry-refused" => {
+            let r = w.ask(Request::new(Cmd::RetryRefused)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
+            return Ok(json(json!({ "ok": r.jobs.len(), "failed": [] })));
+        }
         "pause-all" | "resume-all" => {
             let cmd = if a.action == "pause-all" { Cmd::PauseAll } else { Cmd::ResumeAll };
             w.ask(Request::new(cmd)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -785,7 +809,7 @@ struct Remote {
 
 async fn webdav_download(State(w): This, Input(r): Input<Remote>) -> Reply {
     w.d.connections.get(&r.conn).or_status(NOT_FOUND)?;
-    let output = jobreq::output_path(r.output.trim(), "").or_status(BAD_REQUEST)?;
+    let output = w.d.folder(&r.output).or_status(BAD_REQUEST)?;
     let one = |p: &String| Request { source: webdav::join_source(&r.conn, p), output: output.clone(), ..Request::new(Cmd::AddWebDav) };
     let done = start_all(&w, r.paths.iter().map(one).collect()).await;
     Ok(json(json!({ "started": done.started, "failed": done.failed, "output": output })))
@@ -795,6 +819,8 @@ async fn webdav_download(State(w): This, Input(r): Input<Remote>) -> Reply {
 #[serde(default)]
 struct ShareForm {
     dir: String,
+    /// It's fine for that to be a whole drive, or the home folder.
+    whole: bool,
     host: String,
     port: i64,
     username: String,
@@ -807,7 +833,9 @@ struct ShareForm {
 async fn share(State(w): This, Input(s): Input<ShareForm>) -> Reply {
     let start = async {
         let cfg = fileserver::Config {
-            root: jobreq::output_path(s.dir.trim(), "")?.into(),
+            root: w.d.folder(&s.dir)?.into(),
+            private: w.d.folders.private(),
+            whole: s.whole,
             username: s.username.trim().into(),
             password: s.password,
             allow_write: s.allow_write,
@@ -819,18 +847,94 @@ async fn share(State(w): This, Input(s): Input<ShareForm>) -> Reply {
         };
         w.d.start_share(cfg).await
     };
-    start.await.or_status(BAD_REQUEST)?;
+    start.await.map_err(of_folder)?;
     Ok(json(w.d.share_state()))
 }
 
-#[derive(Deserialize)]
+/// What's left out stays as it is.
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct ShareChange {
-    allow_write: bool,
+    allow_write: Option<bool>,
+    dir: Option<String>,
+    whole: bool,
 }
 
 async fn change_share(State(w): This, Input(c): Input<ShareChange>) -> Reply {
-    w.d.of_share(|s| s.allow_write(c.allow_write)).or_status(NOT_FOUND)?;
+    let dir = c.dir.map(|d| w.d.folder(&d)).transpose().or_status(BAD_REQUEST)?;
+    let change = |s: &fileserver::Share| {
+        let before = s.allows_write();
+        // At no time may others change a folder they weren't meant to.
+        if c.allow_write == Some(false) {
+            s.allow_write(false);
+        }
+        if let Some(dir) = &dir {
+            s.set_root(std::path::Path::new(dir), c.whole).inspect_err(|_| s.allow_write(before))?;
+        }
+        s.allow_write(c.allow_write.unwrap_or(before));
+        anyhow::Ok(())
+    };
+    w.d.of_share(change).or_status(NOT_FOUND)?.map_err(of_folder)?;
     Ok(json(w.d.share_state()))
+}
+
+/// What's wrong with a folder, as the page tells it apart: 409 is for one
+/// that needs to be confirmed.
+fn of_folder(e: anyhow::Error) -> Failure {
+    let status = match e.downcast_ref() {
+        Some(folders::Shut::Gone(_)) => NOT_FOUND,
+        Some(folders::Shut::Denied(_)) => StatusCode::FORBIDDEN,
+        _ if e.is::<folders::Whole>() => StatusCode::CONFLICT,
+        _ => BAD_REQUEST,
+    };
+    Failure(status, e)
+}
+
+impl Daemon {
+    /// A folder as the page gives it. Empty is where downloads go.
+    fn folder(&self, dir: &str) -> Result<String> {
+        match dir.trim() {
+            "" => Ok(paths::to_string(&self.downloads()?)),
+            dir => jobreq::output_path(dir, ""),
+        }
+    }
+}
+
+/// What's on this computer is for the page alone: a browser says when it's
+/// another website that asks, or an extension.
+fn only_the_page(h: &HeaderMap, uri: &Uri) -> Reply<()> {
+    let of = |name| h.get(name).and_then(|v| v.to_str().ok());
+    let own = |o: &str| o.split_once("://").is_some_and(|(_, o)| o == httpserve::host(uri, h));
+    if of(header::ORIGIN).is_none_or(own) && !matches!(of(SEC_FETCH_SITE), Some("cross-site" | "same-site")) {
+        return Ok(());
+    }
+    Err(anyhow!("only godl’s own page may look through folders")).or_status(StatusCode::FORBIDDEN)
+}
+
+const SEC_FETCH_SITE: header::HeaderName = header::HeaderName::from_static("sec-fetch-site");
+
+async fn list_folders(State(w): This, uri: Uri, h: HeaderMap, Query(q): Params) -> Reply {
+    only_the_page(&h, &uri)?;
+    let path = q.get("path").cloned().unwrap_or_default();
+    look(move || w.d.folders.list(&path)).await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct NewFolder {
+    parent: String,
+    name: String,
+}
+
+async fn make_folder(State(w): This, uri: Uri, h: HeaderMap, Input(n): Input<NewFolder>) -> Reply {
+    only_the_page(&h, &uri)?;
+    look(move || w.d.folders.make(&n.parent, &n.name)).await
+}
+
+/// Waits for a disk that may be asleep, but for nothing else.
+async fn look(f: impl FnOnce() -> Result<folders::Listing> + Send + 'static) -> Reply {
+    let found = tokio::task::spawn_blocking(f).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(json(found.map_err(of_folder)?))
 }
 
 /// A picture of the shared folder's address for another phone's camera:

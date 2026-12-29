@@ -366,6 +366,38 @@ async fn following_from_the_page() {
     assert_eq!(b.call("GET", "/api/follows", Value::Null).await.1, json!([]));
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_video_site_refuses() {
+    let rig = rig().await;
+    let exe = rig.dir.path().join("yt-dlp");
+    let script = b"#!/bin/sh\necho 'ERROR: [youtube] a: Private video. Use --cookies-from-browser or --cookies' >&2; exit 1\n";
+    crate::ghrelease::write_executable(&exe, &script[..]).unwrap();
+    rig.follower.exe.set(exe).unwrap();
+    let b = web(&rig).await;
+    let (_, state) = b.call("GET", "/api/state", Value::Null).await;
+    assert!(state["browsers"].is_array() && state["settings"]["sign_in_with"] == "", "{state}");
+
+    let id = rig.add(Cmd::AddSocial, "https://youtu.be/a", &rig.out(""), |_| {}).await;
+    rig.until(&id, "failed", |v| v.job.status == JobStatus::Failed).await;
+    let payload: Value = serde_json::from_slice(&rig.web_payload()).unwrap();
+    let j = &payload["jobs"][0];
+    assert!(j["refused"] == "account" && j["why"] == "This video needs an account", "{j}");
+    assert_eq!(j["refusal"][2], "Private video");
+    let (status, r) = b.call("POST", "/api/jobs/action", json!({ "ids": [], "action": "retry-refused" })).await;
+    assert!(status == 200 && r["ok"] == 1, "{r}");
+
+    // Only one of the names, and no more than that.
+    let mut s = state["settings"].clone();
+    s["sign_in_with"] = "firefox:/home/me".into();
+    assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.0, 400);
+    s["sign_in_with"] = "firefox".into();
+    assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.1["sign_in_with"], "firefox");
+    // A page from before there was a choice doesn't undo it.
+    s.as_object_mut().unwrap().remove("sign_in_with");
+    assert_eq!(b.call("PUT", "/api/settings", s).await.1["sign_in_with"], "firefox");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_on_the_tv() {
     let rig = rig().await;
@@ -594,4 +626,172 @@ async fn a_finished_download_is_saved_by_the_browser() {
     let (_, r) = list().await;
     assert_eq!((r["count"].as_u64(), r["files"].as_array().unwrap().len()), (Some(32), 20));
     assert_eq!(b.call("GET", "/api/jobs/none/saves", Value::Null).await.0, 404);
+}
+
+/// What the page is told of this computer's folders, and nobody else.
+#[tokio::test(flavor = "multi_thread")]
+async fn folders_to_choose_from() {
+    let rig = rig().await;
+    let b = web(&rig).await;
+    for d in ["out/Films/New", "out/Music", "own/deep"] {
+        std::fs::create_dir_all(rig.dir.path().join(d)).unwrap();
+    }
+    let real = crate::folders::real(rig.dir.path());
+    let at = |p: &str| paths::to_string(&if p.is_empty() { real.clone() } else { real.join(p) });
+    let url = |p: &str| {
+        let url = reqwest::Url::parse_with_params("http://x/api/folders", [("path", p)]).unwrap();
+        format!("{}?{}", url.path(), url.query().unwrap())
+    };
+    let (status, places) = b.call("GET", "/api/folders", Value::Null).await;
+    assert!(status == 200 && places["path"] == "" && places["parent"].is_null(), "{places}");
+    assert!(places["folders"].as_array().unwrap().iter().any(|f| f["kind"] == "home"), "{places}");
+    let (_, l) = b.call("GET", &url(&at("out")), Value::Null).await;
+    assert_eq!(l["folders"], json!([{ "name": "Films", "path": at("out/Films") }, { "name": "Music", "path": at("out/Music") }]));
+    assert!(l["name"] == "out" && l["parent"] == at("") && l["writable"] == true && l["whole"] == false && l["free"].is_u64(), "{l}");
+    let (status, new) = b.call("POST", "/api/folders", json!({ "parent": at("out"), "name": "Holiday" })).await;
+    assert!(status == 200 && new["path"] == at("out/Holiday") && new["folders"] == json!([]) && rig.out("Holiday").is_dir(), "{new}");
+    for name in ["Holiday", "../up", "", "."] {
+        let (status, e) = b.call("POST", "/api/folders", json!({ "parent": at("out"), "name": name })).await;
+        assert!(status == 400 && e["error"].is_string(), "{name}: {e}");
+    }
+    assert_eq!(b.call("GET", &url(&at("nope")), Value::Null).await.0, 404);
+    // Not where its passwords are.
+    let (_, l) = b.call("GET", &url(&at("")), Value::Null).await;
+    assert!(l["folders"].as_array().unwrap().iter().all(|f| f["name"] != "own"), "{l}");
+    for own in ["own", "own/deep", "out/../own"] {
+        assert_eq!(b.call("GET", &url(&at(own)), Value::Null).await.0, 400, "{own}");
+        assert_eq!(b.call("POST", "/api/folders", json!({ "parent": at(own), "name": "x" })).await.0, 400, "{own}");
+    }
+
+    let ask = async |method: &str, headers: &[(&str, &str)]| {
+        let r = reqwest::Client::new().request(method.parse().unwrap(), format!("{}{}", b.base, url(&at("out"))));
+        let r = headers.iter().fold(r.json(&json!({ "parent": at("out"), "name": "Bad" })), |r, (k, v)| r.header(*k, *v));
+        r.send().await.unwrap().status().as_u16()
+    };
+    let cookie = ("cookie", &b.cookie[..]);
+    assert_eq!((ask("GET", &[]).await, ask("GET", &[cookie]).await), (401, 200));
+    assert_eq!(ask("GET", &[cookie, ("origin", &b.base), ("sec-fetch-site", "same-origin")]).await, 200);
+    let ext = ("origin", "chrome-extension://abcdefghijklmnop");
+    for (method, from) in [
+        ("GET", ("origin", "https://evil.example")),
+        ("GET", ("sec-fetch-site", "cross-site")),
+        ("GET", ("sec-fetch-site", "same-site")),
+        ("POST", ("sec-fetch-site", "cross-site")),
+        ("POST", ("origin", "https://evil.example")),
+        ("GET", ext),
+        ("POST", ext),
+    ] {
+        assert_eq!(ask(method, &[cookie, from]).await, 403, "{method} {from:?}");
+    }
+    assert!(!rig.out("Bad").exists());
+}
+
+/// The button in the browser may add downloads, and that's all.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_button_sees_no_folders() {
+    const EXT: &str = "chrome-extension://abcdefghijklmnop";
+    let rig = rig().await;
+    rig.start_devices().await;
+    let b = web(&rig).await;
+    let ask = async |path: &str, token: &str, body: Value| {
+        let r = reqwest::Client::new().post(format!("{}{path}", b.base)).header("origin", EXT);
+        let r = r.header("authorization", format!("Bearer {token}")).json(&body).send().await.unwrap();
+        (r.status().as_u16(), r.json::<Value>().await.unwrap_or_default())
+    };
+    let asked = ask("/button/connect", "", json!({ "name": "Chrome" })).await.1;
+    assert_eq!(b.call("POST", "/api/button/same", json!({ "yes": true })).await.0, 200);
+    let yes = ask("/button/connected", "", json!({ "ask": asked["ask"] })).await.1;
+    let token = yes["token"].as_str().unwrap().to_string();
+    assert_eq!(ask("/button/state", &token, json!({})).await.0, 200);
+    let get = reqwest::Client::new().get(format!("{}/api/folders", b.base)).header("authorization", format!("Bearer {token}"));
+    assert_eq!(get.send().await.unwrap().status(), 401);
+    let new = json!({ "parent": paths::to_string(&rig.out("")), "name": "x" });
+    assert_eq!(ask("/api/folders", &token, new).await.0, 403);
+    assert!(!rig.out("x").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_folder_to_download_to() {
+    let rig = rig().await;
+    let srv = file_server(body(9)).await;
+    let b = web(&rig).await;
+    let state = async || b.call("GET", "/api/state", Value::Null).await.1;
+    let s = state().await;
+    let usual = paths::to_string(&rig.dir.path().join("usual"));
+    assert!(s["downloads"] == usual && s["usual_downloads"] == usual && s["settings"]["download_dir"] == "", "{s}");
+    assert!(rig.dir.path().join("usual").is_dir(), "it's there from the start");
+    let set = async |dir: &str| {
+        let mut s = state().await["settings"].clone();
+        s["download_dir"] = dir.into();
+        b.call("PUT", "/api/settings", s).await
+    };
+    let films = paths::to_string(&rig.out("films"));
+    for bad in ["films", &paths::to_string(&rig.dir.path().join("own")), &paths::to_string(&rig.dir.path().join("godl.db"))] {
+        assert_eq!(set(bad).await.0, 400, "{bad}");
+    }
+    assert_eq!(state().await["downloads"], usual);
+    let (status, saved) = set(&films).await;
+    assert!(status == 200 && saved["download_dir"] == films && rig.out("films").is_dir(), "{saved}");
+    let s = state().await;
+    assert!(s["downloads"] == films && s["usual_downloads"] == usual, "{s}");
+    let r = rig.handle(Request::new(Cmd::GetSettings)).await;
+    assert_eq!((r.downloads, r.usual_downloads), (films.clone(), usual.clone()));
+
+    // Links of every kind go there, and by kind in folders there.
+    rig.set(|s| s.sort = true);
+    let (_, r) = b.call("POST", "/api/jobs", json!({ "type": "url", "links": [srv.url("/a.bin"), srv.url("/b.pdf")] })).await;
+    let ids: Vec<_> = r["started"].as_array().unwrap().iter().map(|id| id.as_str().unwrap().to_string()).collect();
+    let mut went = vec![];
+    for id in &ids {
+        went.push(rig.completed(id).await.output);
+    }
+    let docs = crate::kinds::folder("doc", &Default::default(), std::path::Path::new(&films));
+    assert_eq!(went, [paths::to_string(&rig.out("films/a.bin")), paths::to_string(&docs.join("b.pdf"))]);
+
+    // What's here stays where it is, and the usual one isn't written down.
+    let (_, saved) = set(&usual).await;
+    assert_eq!((saved["download_dir"].as_str(), rig.store.job(&ids[0]).unwrap().output), (Some(""), went[0].clone()));
+    assert_eq!(state().await["downloads"], usual);
+}
+
+/// Another folder is shared at the same address, and one that may not be
+/// changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_the_folder_that_is_shared() {
+    let rig = rig().await;
+    let b = web(&rig).await;
+    let dir = |p: &str| paths::to_string(&rig.out(p));
+    for f in ["one/1.txt", "two/2.txt"] {
+        std::fs::create_dir_all(rig.out(f).parent().unwrap()).unwrap();
+        std::fs::write(rig.out(f), f).unwrap();
+    }
+    std::fs::create_dir_all(rig.dir.path().join("own")).unwrap();
+    let home = paths::to_string(&paths::home_dir().unwrap());
+    let form = |dir: &str| json!({ "dir": dir, "host": "127.0.0.1", "port": free_port(), "password": "pw", "allow_write": true });
+    let (status, e) = b.call("POST", "/api/share", form(&home)).await;
+    assert!(status == 409 && e["error"].as_str().unwrap().contains("home folder"), "{e}");
+    assert_eq!(b.call("POST", "/api/share", form(&paths::to_string(&rig.dir.path().join("own")))).await.0, 400);
+    assert!(rig.share_state().is_none());
+
+    let (_, was) = b.call("POST", "/api/share", form(&dir("one"))).await;
+    let url = was["urls"][0].as_str().unwrap().to_string();
+    let get = async |f: &str| {
+        let r = reqwest::Client::new().get(format!("{url}dav/{f}")).basic_auth("", Some("pw")).send().await.unwrap();
+        r.status().as_u16()
+    };
+    assert_eq!((get("1.txt").await, get("2.txt").await), (200, 404));
+    let (status, now) = b.call("PUT", "/api/share", json!({ "dir": dir("two") })).await;
+    assert!(status == 200 && now["root"] == dir("two") && now["urls"] == was["urls"] && now["allow_write"] == true, "{now}");
+    assert_eq!((get("1.txt").await, get("2.txt").await), (404, 200));
+    assert_eq!(b.call("GET", "/api/share/password", Value::Null).await.1["password"], "pw");
+
+    for (dir, want) in [(home.clone(), 409), (dir("nope"), 400), (paths::to_string(&rig.dir.path().join("own")), 400)] {
+        let (status, e) = b.call("PUT", "/api/share", json!({ "dir": dir, "allow_write": false })).await;
+        assert!(status == want && e["error"].is_string(), "{dir}: {e}");
+        assert!(get("2.txt").await == 200 && rig.of_share(|s| s.allows_write()).unwrap());
+    }
+    let (status, now) = b.call("PUT", "/api/share", json!({ "dir": "", "allow_write": false })).await;
+    assert!(status == 200 && now["root"] == paths::to_string(&rig.dir.path().join("usual")) && now["allow_write"] == false, "{now}");
+    let (status, now) = b.call("PUT", "/api/share", json!({ "dir": home, "whole": true })).await;
+    assert!(status == 200 && now["root"] == home, "{now}");
 }

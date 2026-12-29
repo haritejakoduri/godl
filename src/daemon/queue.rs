@@ -118,6 +118,7 @@ impl Daemon {
 
     pub(super) fn fill(self: &Arc<Self>) {
         let _one_at_a_time = self.starting.lock().unwrap();
+        self.requeue();
         // One attempt per job: if the store can't record a job as active
         // it stays queued, and would be offered again for ever.
         let mut tried = HashSet::new();
@@ -150,6 +151,7 @@ impl Daemon {
 
     fn launch(self: &Arc<Self>, j: Job) {
         let rt = Runtime::new(&j);
+        self.away.lock().unwrap().remove(&j.id);
         self.running.lock().unwrap().insert(j.id.clone(), rt.clone());
         if let Err(e) = self.store.update_status(&j.id, JobStatus::Active, "") {
             crate::log!("job {}: recording it as active failed: {e:#}", j.id);
@@ -157,10 +159,12 @@ impl Daemon {
             rt.ended.cancel();
             return;
         }
+        self.site_asked(&j);
         let d = self.clone();
         tokio::spawn(async move {
             // One job hitting a bug mustn't take the others down.
             let work = async {
+                d.has_drive(&j)?;
                 if !j.options.unpacking {
                     d.run(&j, &rt).await?;
                 }

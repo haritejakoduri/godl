@@ -20,10 +20,13 @@ use super::{
     queue::Runtime,
 };
 use crate::{
+    browsers,
     canceled::Canceled,
-    disk, downloader, ffmpeg, jsruntime,
+    disk, downloader, ffmpeg, folders, jsruntime,
     limiter::Limiter,
-    paths, process, reqhdr, social,
+    paths, process,
+    progress::Emit,
+    refusal, reqhdr, social,
     store::{Job, JobOptions, JobStatus, JobType},
     torrent::Selection,
     webdav,
@@ -78,7 +81,7 @@ impl Daemon {
         // up an updated cookies file.
         let headers = reqhdr::HeaderSet::build(&j.options.headers, &j.options.cookies_file)?;
         if let Some(dir) = Path::new(&j.output).parent() {
-            disk::wait(|| std::fs::create_dir_all(dir)).with_context(|| format!("creating {}", dir.display()))?;
+            folders::create(dir)?;
         }
         let limits = self.limits(j);
         let progress = {
@@ -213,7 +216,7 @@ impl Daemon {
 
     async fn download_social(&self, j: &Job, rt: &Runtime) -> Result<()> {
         let emit = |line: &str| self.log(&j.id, line);
-        let exe = ytdlp::ensure(&emit).await?;
+        let exe = self.ytdlp(&emit).await?;
         // Whether any of it was downloaded by this, or was there before.
         let ours = AtomicBool::new(!j.options.begun.is_empty() || !j.resolved_paths.is_empty());
         let mut cmd = Command::new(exe);
@@ -264,6 +267,24 @@ impl Daemon {
         Ok(())
     }
 
+    async fn ytdlp(&self, emit: Emit<'_>) -> Result<PathBuf> {
+        #[cfg(test)]
+        if let Some(exe) = self.follower.exe.get() {
+            return Ok(exe.clone());
+        }
+        ytdlp::ensure(emit).await
+    }
+
+    /// [`ytdlp_auth_args`], with the sign-in of the browser that's chosen in
+    /// the settings.
+    pub(super) fn auth_args(&self, o: &JobOptions) -> Vec<String> {
+        ytdlp_auth_args(&self.signed_in(o))
+    }
+
+    pub(super) fn signed_in(&self, o: &JobOptions) -> JobOptions {
+        browsers::signed_in(o, &self.settings.read().unwrap().sign_in_with)
+    }
+
     async fn ytdlp_args(&self, j: &Job) -> Vec<String> {
         let emit = |line: &str| self.log(&j.id, line);
         let mut args: Vec<String> = vec![
@@ -297,7 +318,12 @@ impl Daemon {
         if j.options.single {
             args.push("--no-playlist".into());
         }
-        args.extend(ytdlp_auth_args(&j.options));
+        args.extend(self.auth_args(&j.options));
+        #[cfg(test)]
+        if self.follower.exe.get().is_some() {
+            // A stand-in needs none of the tools below.
+            return args;
+        }
         // YouTube's streams need a JavaScript runtime.
         args.extend(jsruntime::args(&emit).await);
         // Its bytes don't pass through here, so the global cap can only
@@ -366,7 +392,8 @@ pub async fn look_at_video(link: &str, options: &JobOptions, picture: bool) -> R
     let found = tokio::time::timeout(LOOK_TIMEOUT, webui::preview(&exe, link, args, picture)).await;
     found.context("the site didn't answer")?.map_err(|e| {
         let e = e.to_string();
-        anyhow!("{}", ytdlp_error(&e).unwrap_or(&e))
+        let e = ytdlp_error(&e).unwrap_or(&e);
+        anyhow!("{}", refusal::words(e, link).unwrap_or_else(|| e.into()))
     })
 }
 

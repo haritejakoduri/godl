@@ -26,6 +26,7 @@ pub const KEYS: &[Key] = &[
     ("a", "Add a download, or just paste its link"),
     ("d  D", "Remove it, or its files too"),
     ("x  R", "Cancel it, start it over"),
+    ("A", "Try all again that a video site refused"),
     ("/", "Search"),
     ("t  T", "Sort by something else, the other way round"),
     ("v  V", "Choose several, or all"),
@@ -80,6 +81,9 @@ impl Model {
             keys.extend(self.all().map(|(_, does)| ("p", does)));
             keys.push(("enter", "open"));
             keys.extend(words::play(&v.job).filter(|_| v.job.status.finished()).map(|does| ("o", does)));
+            if self.refused() > 0 {
+                keys.push(("A", "try refused again"));
+            }
             keys.extend([("a", "add"), ("/", "search")]);
         } else {
             keys.push(("a", "add"));

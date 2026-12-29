@@ -26,14 +26,13 @@ use serde::Deserialize;
 use tokio::sync::{Mutex, Notify};
 use url::Url;
 
-use super::{
-    Cmd, Daemon, Request,
-    run::{ytdlp_auth_args, ytdlp_error},
-};
+use super::{Cmd, Daemon, Request, run::ytdlp_error};
 use crate::{
     disk,
     follow::{self, Add, Ask, Change, Listing, VideoView, View},
-    jobreq, social,
+    jobreq,
+    refusal::{self, Refused},
+    social,
     store::{
         Job, JobOptions, JobStatus, JobType,
         follow::{Follow, Seen, Video},
@@ -120,8 +119,11 @@ fn is_due(f: &Follow, now: i64, every: i64) -> bool {
 }
 
 /// The site's own reason, as a download that failed gives it.
-fn plain(e: anyhow::Error) -> anyhow::Error {
+fn plain(e: anyhow::Error, link: &str) -> anyhow::Error {
     let said = format!("{e:#}");
+    if let Some(words) = refusal::words(ytdlp_error(&said).unwrap_or(&said), link) {
+        return anyhow!("{words}");
+    }
     match ytdlp_error(&said) {
         // "[youtube:tab] @k: This channel…"
         Some(why) => anyhow!("{}", why.split_once(": ").filter(|(at, _)| at.starts_with('[')).map_or(why, |(_, why)| why)),
@@ -161,9 +163,10 @@ impl Daemon {
                 return Ok(vec![was]);
             }
             Ask::Check { id } if id.is_empty() => {
-                let mut all = vec![];
+                let (mut all, began) = (vec![], Local::now().timestamp_millis());
                 for f in self.store.follows()? {
-                    let _ = self.look(&f.id, false).await;
+                    // One refusal answers for all from that site.
+                    let _ = self.look(&f.id, self.refused_since(&f, began)).await;
                     // It may have been given up meanwhile.
                     all.extend(self.store.follow(&f.id).and_then(|f| self.follow_view(f)));
                 }
@@ -229,6 +232,7 @@ impl Daemon {
             format: f.format,
             keep: f.keep,
             tell: f.tell,
+            output: f.output,
             checked: f.checked,
             due: f.due,
             error: f.error,
@@ -241,11 +245,12 @@ impl Daemon {
             bail!("{link:?} isn't a link; those start with https:// or http://");
         }
         check(&a.format, a.keep)?;
+        let output = if a.output.is_empty() { a.output } else { self.usable_folder(&a.output)? };
         let _one = self.follower.looking.lock().await;
-        let args = ytdlp_auth_args(&a.options);
+        let args = self.auth_args(&a.options);
         let exe = self.follower.ytdlp().await?;
         let found = tokio::time::timeout(LOOK_TIMEOUT, follow::find(&exe, link, a.options.single, &args)).await;
-        let l = found.context("the site didn't answer")?.map_err(plain)?;
+        let l = found.context("the site didn't answer")?.map_err(|e| plain(e, link))?;
         let all = self.store.follows()?;
         if let Some(f) = all.iter().find(|f| f.link == l.link) {
             bail!("you follow {} already", f.name);
@@ -264,7 +269,7 @@ impl Daemon {
             format: a.format,
             keep: a.keep,
             tell: a.tell,
-            output: a.output,
+            output,
             options: JobOptions { headers, cookies_file, cookies_from_browser, ..Default::default() },
             created: now(),
             checked: now(),
@@ -280,7 +285,14 @@ impl Daemon {
 
     async fn follow_change(self: &Arc<Self>, id: String, to: Change) -> Result<String> {
         check(to.format.as_deref().unwrap_or_default(), to.keep.unwrap_or(0))?;
+        let was = self.store.follow(&id)?.output;
+        let output = match to.output.as_deref().map(str::trim) {
+            Some(dir) if !dir.is_empty() && dir != was => Some(self.usable_folder(dir)?),
+            dir => dir.map(String::from),
+        };
+        let moved = output.as_ref().is_some_and(|o| *o != was);
         self.store.modify_follow(&id, |f| {
+            f.output = output.unwrap_or(std::mem::take(&mut f.output));
             f.auto = to.auto.unwrap_or(f.auto);
             f.keep = to.keep.unwrap_or(f.keep);
             f.tell = to.tell.unwrap_or(f.tell);
@@ -288,10 +300,35 @@ impl Daemon {
                 f.format = format;
             }
         })?;
+        if moved {
+            self.redirect(&self.store.follow(&id)?)?;
+        }
         if to.keep.is_some() {
             self.make_room(&id).await?;
         }
         Ok(id)
+    }
+
+    /// Has the videos that nothing is here of yet go where the others will.
+    fn redirect(self: &Arc<Self>, f: &Follow) -> Result<()> {
+        let dir = if f.output.is_empty() { crate::paths::to_string(&self.downloads()?) } else { f.output.clone() };
+        let settings = self.settings();
+        {
+            // Or one could start meanwhile.
+            let _none_starts = self.starting.lock().unwrap();
+            for j in self.store.queued_jobs()? {
+                let begun = j.bytes_done > 0 || !j.options.begun.is_empty() || !j.resolved_paths.is_empty();
+                if j.options.follow == f.id && !begun && self.runtime(&j.id).is_none() {
+                    self.store.modify_job(&j.id, |j| {
+                        j.output.clone_from(&dir);
+                        self.sort(j, &settings);
+                    })?;
+                    self.away.lock().unwrap().remove(&j.id);
+                }
+            }
+        }
+        self.start_queued();
+        Ok(())
     }
 
     /// Looks whenever it's time to, for as long as the daemon runs.
@@ -389,11 +426,19 @@ impl Daemon {
         if due && !is_due(&f, now(), self.follow_every()) {
             return Ok(());
         }
-        let args = ytdlp_auth_args(&f.options);
+        // By hand it's asked in any case.
+        if due && let Some((then, why)) = self.look_later(&f) {
+            return self.put_off(id, then, why);
+        }
+        let args = self.auth_args(&f.options);
+        let mut bot = false;
         let list = async {
             let exe = self.follower.ytdlp().await?;
             let found = tokio::time::timeout(LOOK_TIMEOUT, follow::list(&exe, &f.link, &args)).await;
-            found.context("the site didn't answer")?.map_err(plain)
+            found.context("the site didn't answer")?.map_err(|e| {
+                bot = refusal::of(&e.to_string()) == Some(Refused::Bot);
+                plain(e, &f.link)
+            })
         };
         let done = match list.await {
             Ok(l) => {
@@ -402,17 +447,41 @@ impl Daemon {
             }
             Err(e) => Err(e),
         };
+        if bot {
+            self.site_refused(&f.link, "");
+        }
         self.store.modify_follow(id, |f| {
             f.checked = now();
             (f.fails, f.error) = match &done {
                 Ok(()) => (0, String::new()),
+                // It's no fault of the channel's.
+                Err(e) if bot => (f.fails, format!("{e:#}")),
                 Err(e) => (f.fails + 1, format!("{e:#}")),
             };
             f.due = next(f.checked, f.fails, self.follow_every());
+            if bot && let Some((then, why)) = self.look_later(f) {
+                (f.due, f.error) = (then, why);
+            }
         })?;
         let _ = self.next_follow();
         self.follower.changed();
         done
+    }
+
+    /// Doesn't look at one before then.
+    fn put_off(&self, id: &str, then: i64, why: String) -> Result<()> {
+        self.store.modify_follow(id, |f| (f.due, f.error) = (then, why))?;
+        let _ = self.next_follow();
+        self.follower.changed();
+        Ok(())
+    }
+
+    /// Those whose last look didn't work are due: it may now.
+    pub(super) fn look_again_where_refused(&self) {
+        for f in self.store.follows().unwrap_or_default().iter().filter(|f| !f.error.is_empty()) {
+            let _ = self.store.modify_follow(&f.id, |f| f.due = now());
+        }
+        self.follower.wake.notify_one();
     }
 
     /// What there is now of one: downloads what's new, or tells of it.
@@ -442,8 +511,8 @@ impl Daemon {
     }
 
     fn download_video(self: &Arc<Self>, f: &Follow, v: &Video) -> Result<()> {
-        let output = jobreq::output_path(&f.output, "")?;
-        disk::wait(|| std::fs::create_dir_all(&output)).with_context(|| format!("creating {output}"))?;
+        let output = if f.output.is_empty() { crate::paths::to_string(&self.downloads()?) } else { f.output.clone() };
+        crate::folders::prepare(std::path::Path::new(&output))?;
         let options = JobOptions { title: v.title.clone(), single: true, follow: f.id.clone(), from: f.name.clone(), ..f.options.clone() };
         let req = Request { source: v.link.clone(), output, format: f.format.clone(), options, ..Request::new(Cmd::AddSocial) };
         let job = self.create_job(JobType::Social, req)?;
@@ -570,7 +639,8 @@ struct Form {
 
 async fn add(State(d): This, Input(f): Input<Form>) -> Reply {
     let output = f.form.output.trim().to_string();
-    let reqs = super::webapi::AddForm { kind: "social".into(), ..f.form }.requests().await.or_status(StatusCode::BAD_REQUEST)?;
+    let form = super::webapi::AddForm { kind: "social".into(), ..f.form };
+    let reqs = d.requests(form).await.or_status(StatusCode::BAD_REQUEST)?;
     let Some(r) = reqs.into_iter().next() else { return Err(anyhow!("paste a link")).or_status(StatusCode::BAD_REQUEST) };
     let output = if output.is_empty() { output } else { r.output };
     let (auto, tell) = (f.auto.unwrap_or(true), f.tell.unwrap_or(true));
@@ -604,6 +674,7 @@ dir=${0%/*}
 for link; do :; done
 echo "$*" >>"$dir/asked"
 if [ -e "$dir/down" ]; then echo 'ERROR: [site] K: The site is down; please report this issue on x' >&2; exit 1; fi
+if [ -e "$dir/bot" ]; then echo 'ERROR: [youtube:tab] K: Sign in to confirm you’re not a bot. Use --cookies' >&2; exit 1; fi
 printf '{"title": "K", "channel": "Kitchen Diaries", "entries": ['
 sep=
 while read -r id rest; do
@@ -812,6 +883,44 @@ echo ']}'
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_site_that_refuses_is_left_alone() {
+        let c = Channel::new().await;
+        c.has("1");
+        let one = c.start(|_| ()).await;
+        let two = c.start(|a| a.link = "https://x.example/playlist/L".into()).await;
+        let other = c.start(|a| a.link = "https://other.example/playlist/M".into()).await;
+        let asked = || fs::read_to_string(c.dir.path().join("asked")).unwrap().lines().count();
+        let (before, bot) = (asked(), c.dir.path().join("bot"));
+        let due = || {
+            for f in c.store.follows().unwrap() {
+                c.store.modify_follow(&f.id, |f| f.due = now() - 1).unwrap();
+            }
+        };
+        fs::write(&bot, "").unwrap();
+        c.follow_now().await;
+        due();
+        c.follow_now().await;
+        assert_eq!(asked(), before + 2, "one for each site");
+        for id in [&one.id, &two.id, &other.id] {
+            let f = c.store.follow(id).unwrap();
+            assert!(f.error.contains(" took godl for a bot. Next try ") && f.fails == 0, "{f:?}");
+            assert!((880..=901).contains(&(f.due - now())), "{}", f.due - now());
+        }
+        // Nor is it asked for all of them when that's done by hand.
+        c.follow(Ask::Check { id: String::new() }).await.unwrap();
+        assert_eq!(asked(), before + 4);
+        // One that's asked for by itself always is.
+        fs::remove_file(&bot).unwrap();
+        assert_eq!(c.check(&two.id).await.error, "");
+        // A browser's sign-in is used at once, and for all that waited.
+        c.apply_settings(Settings { sign_in_with: "safari".into(), ..c.settings() }).await.unwrap();
+        c.follow_now().await;
+        assert!(c.store.follows().unwrap().iter().all(|f| f.error.is_empty()));
+        let all = fs::read_to_string(c.dir.path().join("asked")).unwrap();
+        assert!(all.lines().last().unwrap().contains("--cookies-from-browser safari"), "{all}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn another_setting_reaches_those_already_planned() {
         let c = Channel::new().await;
         c.has("1");
@@ -868,5 +977,31 @@ echo ']}'
         assert!(c.queued().is_empty());
         c.check(&f.id).await;
         assert_eq!(c.queued(), ["2"]);
+    }
+
+    /// Those that wait go to the new folder; one that's begun stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn its_videos_can_go_elsewhere() {
+        let c = Channel::new().await;
+        c.has("1");
+        let f = c.start(|a| a.output.clear()).await;
+        assert_eq!(f.output, "");
+        c.has("3 2 1");
+        c.check(&f.id).await;
+        let all = || c.store.queued_jobs().unwrap();
+        let usual = crate::paths::to_string(&c.dir.path().join("usual"));
+        assert!(all().len() == 2 && all().iter().all(|j| j.output == usual), "{:?}", all());
+        c.store.modify_job(&all()[0].id, |j| j.bytes_done = 5).unwrap();
+        let new = c.out("K").display().to_string();
+        let to = |dir: &str| Change { output: Some(dir.into()), ..Default::default() };
+        let v = c.change(&f.id, to(&new)).await;
+        assert!(v.output == new && v.auto && c.out("K").is_dir());
+        assert_eq!(all().iter().map(|j| j.output.clone()).collect::<Vec<_>>(), [usual.clone(), new.clone()]);
+        for bad in ["K".to_string(), c.dir.path().join("own/x").display().to_string()] {
+            assert!(c.follow(Ask::Change { id: f.id.clone(), to: to(&bad) }).await.is_err(), "{bad}");
+        }
+        assert_eq!(c.change(&f.id, Change { keep: Some(0), ..Default::default() }).await.output, new);
+        assert_eq!(c.change(&f.id, to("")).await.output, "");
+        assert_eq!(all()[1].output, usual);
     }
 }

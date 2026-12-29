@@ -14,6 +14,7 @@ mod browse;
 mod details;
 mod effects;
 mod files;
+mod folders;
 mod form;
 mod input;
 mod list;

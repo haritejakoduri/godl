@@ -19,8 +19,8 @@ use axum::{
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
-use super::{leads_up, resolve};
-use crate::{format, httpserve::text, webui};
+use super::{Place, leads_up};
+use crate::{folders::Private, format, httpserve::text, webui};
 
 const CSS: &str = concat!(include_str!("../water.css"), include_str!("page.css"));
 const JS: &str = include_str!("page.js");
@@ -81,13 +81,13 @@ fn has_ext(name: &str, exts: &str) -> bool {
 
 /// As people order names: "IMG_9" before "IMG_10", and "b" before "C".
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Run {
+pub enum Run {
     /// How many digits, and which: any number fits.
     Number(usize, String),
     Text(String),
 }
 
-fn order(name: &str) -> Vec<Run> {
+pub fn order(name: &str) -> Vec<Run> {
     let mut runs = vec![];
     let mut rest = name;
     while let Some(first) = rest.chars().next() {
@@ -129,12 +129,13 @@ impl Sum {
 const LOOKS: usize = 20_000;
 const LOOKS_FOR: Duration = Duration::from_millis(150);
 
-struct Counter {
+struct Counter<'a> {
+    private: &'a Private,
     left: usize,
     until: Instant,
 }
 
-impl Counter {
+impl Counter<'_> {
     /// What `dir` holds and all that's below it, as a zip of it would, or
     /// `None` if that's too much to look at or can't be.
     fn sum(&mut self, dir: &Path) -> Option<Sum> {
@@ -142,6 +143,9 @@ impl Counter {
         for e in fs::read_dir(dir).ok()? {
             self.left = self.left.checked_sub(1).filter(|_| Instant::now() < self.until)?;
             let e = e.ok()?;
+            if self.private.hides_entry(&e.path()) {
+                continue;
+            }
             let kind = e.file_type().ok()?;
             if kind.is_dir() {
                 sum.add(self.sum(&e.path())?);
@@ -163,10 +167,10 @@ struct Entry {
 }
 
 /// What's in `dir`: folders first, both as people order names.
-fn list(root: &Path, dir: &Path) -> io::Result<Vec<Entry>> {
-    let mut counter = Counter { left: LOOKS, until: Instant::now() + LOOKS_FOR };
+fn list(place: &Place, dir: &Path) -> io::Result<Vec<Entry>> {
+    let mut counter = Counter { private: &place.private, left: LOOKS, until: Instant::now() + LOOKS_FOR };
     let mut entries = vec![];
-    for e in fs::read_dir(dir)?.flatten() {
+    for e in fs::read_dir(dir)?.flatten().filter(|e| !place.private.hides_entry(&e.path())) {
         // What a link leads to, or else the link itself.
         let m = fs::metadata(e.path()).or_else(|_| e.metadata()).ok();
         let folder = m.as_ref().is_some_and(|m| m.is_dir());
@@ -177,19 +181,20 @@ fn list(root: &Path, dir: &Path) -> io::Result<Vec<Entry>> {
     for e in entries.iter_mut().filter(|e| e.folder) {
         let path = dir.join(&e.name);
         // One that leads back up is never all counted.
-        e.sum = if leads_up(&path, root) { None } else { counter.sum(&path) };
+        e.sum = if leads_up(&path, &place.root) { None } else { counter.sum(&path) };
     }
     Ok(entries)
 }
 
 /// The page for `dir`, which comes straight from the client. `write` is
 /// whether others may change what's in it.
-pub fn show(root: &Path, dir: &str, write: bool) -> Response {
-    let Some(abs) = resolve(root, dir) else {
+pub(super) fn show(place: &Place, dir: &str, write: bool) -> Response {
+    let root = place.root.as_path();
+    let Some(abs) = place.find(dir) else {
         return sorry(root, StatusCode::BAD_REQUEST, "That isn’t in this folder.");
     };
-    match list(root, &abs) {
-        Ok(entries) => Page { root, dir, write }.draw(&entries),
+    match list(place, &abs) {
+        Ok(entries) => Page { root, dir, write, id: &place.id }.draw(&entries),
         Err(e) if e.kind() == io::ErrorKind::NotFound => sorry(root, StatusCode::NOT_FOUND, "It was moved, renamed or deleted."),
         Err(e) => sorry(root, StatusCode::NOT_FOUND, &format!("It can’t be opened: {e}")),
     }
@@ -199,6 +204,7 @@ struct Page<'a> {
     root: &'a Path,
     dir: &'a str,
     write: bool,
+    id: &'a str,
 }
 
 /// What's put into page.html, already escaped.
@@ -207,6 +213,7 @@ struct Parts {
     title: String,
     class: &'static str,
     dir: String,
+    id: String,
     from: String,
     add: &'static str,
     sum: String,
@@ -217,13 +224,14 @@ struct Parts {
 
 impl Parts {
     fn answer(self, status: StatusCode) -> Response {
-        let Self { title, class, dir, from, add, sum, all, list, dock } = self;
+        let Self { title, class, dir, id, from, add, sum, all, list, dock } = self;
         let long = if title.chars().count() > 24 { " class=\"long\"" } else { "" };
         let page = format!(
             include_str!("page.html"),
             title = title,
             class = class,
             dir = dir,
+            id = id,
             from = from,
             add = add,
             long = long,
@@ -268,6 +276,7 @@ impl Page<'_> {
             }),
             class: if entries.len() > 200 { "many" } else { "" },
             dir: escape(dir),
+            id: self.id.into(),
             from: self.way(),
             add: if self.write { ADD } else { "" },
             sum,
@@ -396,7 +405,7 @@ mod tests {
     }
 
     async fn page(root: &Path, dir: &str) -> String {
-        let body = show(root, dir, false).into_body();
+        let body = show(&Place::of(root.into(), Private::default()), dir, false).into_body();
         String::from_utf8(axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec()).unwrap()
     }
 
@@ -455,7 +464,8 @@ mod tests {
     async fn it_does_without_what_would_take_long() {
         let d = tempfile::tempdir().unwrap();
         write(d.path(), &[("a/1", 1), ("a/2", 1), ("b/1", 1), ("c", 1)]);
-        let count = |left, secs| Counter { left, until: Instant::now() + Duration::from_secs(secs) }.sum(d.path());
+        let count =
+            |left, secs| Counter { private: &Private::default(), left, until: Instant::now() + Duration::from_secs(secs) }.sum(d.path());
         assert_eq!(count(LOOKS, 60), Some(Sum { files: 4, bytes: 4 }));
         assert_eq!((count(5, 60), count(LOOKS, 0)), (None, None));
         // Nor does it go round in circles.

@@ -89,6 +89,11 @@ From Android 12 on, updates then go in by themselves while godl isn't in
 use; before that, Android asks you each time. Your downloads and settings
 stay.
 
+It saves to `Download/godl`, and can use Download and Documents without
+asking. Choosing any other folder, an SD card, or sharing files other apps
+saved takes Android's *All files access*: godl explains that and opens the
+setting then, and never before.
+
 ### Linux (Debian/Ubuntu)
 
 Double-click `godl_<version>_<arch>.deb` in your file manager, or:
@@ -173,6 +178,7 @@ godl list                   # one-shot table, for scripts
 godl pause <job-id>         # or --all
 godl resume <job-id>        # or --all
 godl retry <job-id>         # re-run from scratch
+godl retry --refused        # all that a video site refused, one at a time at first
 godl cancel <job-id>
 godl remove <job-id>        # drop from the list, keep the downloaded file
 godl rm <job-id> --purge    # drop from the list AND delete the downloaded file
@@ -182,15 +188,23 @@ Job state and logs live under `~/.local/share/godl` (override with
 `GODL_DATA_DIR`).
 
 Every download — `url`, `social`, `torrent`, `webdav`, from the CLI or
-the terminal — defaults to your **actual system Downloads
-folder** when you don't pass `-o`, the same place a browser or any
-other download manager would put things: the real Windows
-known-folder path (which a user can relocate to another drive via
-Explorer) on Windows, your Linux desktop's configured XDG user-dirs
-location (which can be relocated, or in a non-English locale renamed
-entirely) on Linux, and `~/Downloads` — already correct there — on
-macOS. `GODL_DOWNLOADS_DIR` overrides all of that if you want
-downloads to land somewhere else by default.
+the terminal — goes to a `godl` folder in your **actual system Downloads
+folder** when you don't pass `-o`: in the real Windows known-folder path
+(which a user can relocate to another drive via Explorer) on Windows,
+your Linux desktop's configured XDG user-dirs location (which can be
+relocated, or in a non-English locale renamed entirely) on Linux, and
+`~/Downloads` — already correct there — on macOS. godl makes the folder
+itself.
+
+**Download folder** in Settings, on the page or in `godl status`, takes
+any other, on another drive too. New downloads then go there, those of
+channels you follow and the folders that files are sorted into included;
+what you already have stays where it is. `GODL_DOWNLOADS_DIR` stands in
+for the usual folder, exactly as it is written, while none is chosen.
+
+When the drive or SD card a download goes to isn't connected, the
+download waits and says so, and goes on by itself once it's back. godl
+doesn't make a folder of the same name in its place.
 
 `-R`/`--limit-rate` (on `url`, `social`, `torrent`, and `webdav`) caps
 that job's own transfer speed, e.g. `-R 500K` or `-R 2M` (accepts a bare
@@ -264,6 +278,31 @@ accepts) reads them straight from the browser, and `--cookies
 cookies.txt` takes an exported file. `-H`, `--user-agent` and
 `--referer` work the same as on `godl url`. `--list-formats` uses them
 too, so you can see what a logged-in account gets before downloading.
+
+To have godl do that for every video, choose the browser once: **Sign in
+to video sites with** in Settings, on the page or in `godl status`. It
+lists the browsers it finds on the computer godl runs on, Flatpak and
+Snap ones included, and is off to begin with. The one chosen is used for
+new downloads, for trying again, for the channels you follow, and for
+looking a video up or just watching it, unless a download has cookies of
+its own. The site then sees all of these as yours, and Google can
+restrict an account for downloading: use a spare one, and sign in to the
+site with it in that browser first. godl itself never reads the cookies;
+yt-dlp does, and sends them to the video's own site only. On Windows,
+Chrome and Edge often keep theirs locked; Firefox usually works. The
+phone apps don't have this.
+
+When a site refuses, godl says why: "YouTube thinks this is a bot", or
+"This video needs an account", which is so for private, members-only and
+age-restricted ones. After the first of these it leaves that site alone
+for a while, 15 minutes at first and up to 6 hours if it keeps refusing.
+Other downloads from there and the channels you follow on it wait, and
+say until when. Then godl tries one, and only if that works do the rest go
+on, a few at a time at first. With **Try again when one fails** on, those
+it refused are tried again then too, however often that takes. Trying one
+again by hand doesn't wait, nor does choosing a browser, and **Try all
+again** on the page, `A` in `godl status` or `godl retry --refused` does
+it for everything that was refused.
 
 `-p`/`--preset` picks a video/audio quality by name — the easiest way
 to pick a resolution without knowing yt-dlp's format-selector syntax:
@@ -354,6 +393,7 @@ godl follow add <playlist> --keep 10                     # older ones are delete
 godl follow list                                         # who you follow, and what's new
 godl follow check                                        # look now
 godl follow set <name> --download no                     # only list what's new
+godl follow set <name> -o ~/Videos/Diaries               # save its videos there from now on
 godl follow remove <name>                                # its videos stay
 ```
 
@@ -451,9 +491,9 @@ from it: if `<remote-path>` is a file, just that file is fetched; if
 it's a folder, the whole folder is downloaded recursively into
 `-o/<folder name>`, preserving its own name and its full directory
 structure underneath (so `godl webdav mynas /Photos` lands at
-`<Downloads>/Photos/...`, not with `Photos` itself dropped and its
+`<Downloads>/godl/Photos/...`, not with `Photos` itself dropped and its
 contents dumped straight into `-o`). Without `-o`, it uses the same
-Downloads default as every other command above. In the terminal
+download folder as every other command above. In the terminal
 (`2` in `godl status`) you can look through a server's folders instead.
 It says where files will land before you start and again once you have;
 `D` downloads the whole folder you're in, whatever is chosen in it.
@@ -533,6 +573,9 @@ override with `--insecure-no-auth`: otherwise anyone who can reach the
 address could download everything under `<dir>`. Bound to `127.0.0.1`
 without a password, it only answers to an IP address or `localhost`, so
 that no website can point its own name at it and read along.
+A whole drive or your home folder is only shared with `--whole`, and the
+folder godl keeps its own things in, your passwords among them, never
+is: it's left out of what others see, whichever way they come.
 `--tls-cert`/`--tls-key` serve a real certificate; `--self-signed`
 generates a throwaway one for https:// without needing files (clients
 will warn until you trust it — fine for your own devices on your own
@@ -571,6 +614,7 @@ paused. `GODL_NO_ANIMATION=1` keeps everything still, and so does
 | `d` `D` | Remove it, or its files too (both ask first) |
 | `x` `R` | Cancel it, start it over |
 | `v` `V` | Choose several, or all; the keys above are then for all of them |
+| `A` | Try all again that a video site refused |
 | `/` | Search by name, link or folder |
 | `t` `T` | Sort by something else, the other way round |
 
@@ -614,13 +658,18 @@ folder keeps its name and what's in it.
 open it (with a password, anyone nearby, or only this computer), whether
 others can add and delete, the port, and https. Once it's open it shows
 the address, the password and a code for a phone's camera, which opens
-the folder without typing either. It stays open while you're in the
+the folder without typing either. `f` on the folder looks through the
+ones there are, and while it's open takes another one, with the address
+and the password staying the same. It stays open while you're in the
 other parts, marked by a dot beside "Share"; `x` stops it, and so does
 leaving godl, which asks first.
 
 **Settings** (`4`, or `s`) are the web interface's, and are saved as you
 change them:
 
+- **Download folder**: where new downloads go. `enter` looks through the
+  folders and drives there are: `n` makes a new one, `u` goes back to the
+  usual one. `f` does the same on "Save to" when you add a download.
 - **At the same time**: how many downloads run at once, of all kinds.
   The others wait, and start by themselves, oldest first.
 - **Speed limit**: for everything from links and servers together.
@@ -635,6 +684,8 @@ change them:
   its size and folder, or why it failed for good (`notify-send` on Linux,
   `osascript` on macOS, the notification area on Windows).
 - **Show godl beside the clock**: the [tray icon](#the-system-tray-icon).
+- **Sign in to video sites with**: the browser whose sign-in videos are
+  downloaded with, see [`godl social`](#godl-social--yt-dlp-supported-sites).
 - **The page in a browser**, and **Open it from my other devices** with a
   username, a password and a port: see `godl web` below.
 - **TorBox**: its API key, and whether torrents go through it.
@@ -939,6 +990,8 @@ src/
   follow           channels and playlists that are followed
   unpack kinds     ZIP, RAR and 7z, and which folder a file belongs in
   webdav/          WebDAV client: PROPFIND, recursive walk, download
+  folders          which folders there are, for choosing one; drives that
+                   come and go; what is never shared
   fileserver       `godl serve` — the other direction: serve a local
                    directory over HTTP(S) and WebDAV, with a page for it
   connections      saved WebDAV connection profiles

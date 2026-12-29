@@ -181,7 +181,7 @@ async function api(method, path, body, raw) {
     throw new Error('Not signed in.');
   }
   const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(data.error || resp.statusText);
+  if (!resp.ok) throw Object.assign(new Error(data.error || resp.statusText), { status: resp.status });
   return data;
 }
 
@@ -202,6 +202,8 @@ function toast(text, bad) {
   setTimeout(() => t.remove(), bad ? 9000 : 4000);
 }
 const sorry = (err) => toast(err.message, true);
+// An error of godl's as a sentence of its own.
+const sentence = ({ message: m }) => m.charAt(0).toUpperCase() + m.slice(1).replace(/\.?$/, '.');
 
 function say(node, text, how) {
   node.textContent = text || '';
@@ -235,12 +237,13 @@ function openLayer(close) {
 }
 // Answers once it's closed and the history is where it was, so that what
 // comes next may take a step of its own.
-function closeLayer() {
-  if (!layers.length) return Promise.resolve();
+const closeLayer = () => closeLayers(1);
+function closeLayers(n) {
+  if (!layers.length || n < 1) return Promise.resolve();
   if (!leaving) {
     leaving = {};
     leaving.over = new Promise((done) => (leaving.done = done));
-    history.back();
+    history.go(-n);
   }
   return leaving.over;
 }
@@ -261,8 +264,9 @@ function ask(title, text, choices, more) {
   $('ask-more').replaceChildren(...(more || []));
   return new Promise((done) => {
     let answer;
-    const by = document.activeElement;
-    const close = (v) => { answer = v; closeLayer(); };
+    const by = document.activeElement, under = layers.length;
+    // With what it has opened since.
+    const close = (v) => { answer = v; closeLayers(layers.length - under); };
     $('ask-acts').replaceChildren(
       ...choices.map(([label, value, cls]) => button(label, '', () => close(value), cls || 'chip')),
       button('Cancel', '', () => close(), 'quiet'));
@@ -502,7 +506,8 @@ let feed = null;
 // What the other scripts want to hear: all of what the feed says each time,
 // and what the page was told when it opened.
 // `onNew` comes after the form for a new download was drawn.
-const onFeed = [], onStart = [], onNew = [];
+// `onDetail` is told of the download that's open, `onSettings` when they changed.
+const onFeed = [], onStart = [], onNew = [], onDetail = [], onSettings = [];
 function leaveFeed() {
   if (feed) feed.close();
   feed = null;
@@ -846,17 +851,14 @@ const partOf = (j) => (j.total > 0 ? Math.min(1, j.done / j.total).toFixed(4) : 
 const sofar = (j) => (j.total > 0 ? percent(j.done, j.total) + ' of ' + bytes(j.total) : j.done > 0 ? bytes(j.done) + ' so far' : '');
 const sizeIs = (j) => joined([j.files > 1 && count(j.files, 'file'), (j.total > 0 || j.done > 0) && bytes(Math.max(j.total, j.status === 'completed' ? j.done : 0) || j.done)]);
 
-// yt-dlp's advice on signing in is meant for a command line. In the list
-// there's no room for more than what's wrong.
+// In the list there's no room for more than what's wrong.
 function whyFailed(j, brief) {
-  const [said, advice] = (j.error || 'It failed').replace(/ \(auto-retry [^)]*\)$/, '').split(/\.? +Use --(?=cookies|username|netrc)/);
-  const what = said.replace(/^[a-z]+(['’][a-z]+)? /, (w) => w[0].toUpperCase() + w.slice(1));   // but no name like yt-dlp:
-  const again = j.retry > 0 ? '. Trying again in ' + (j.retry < 100 ? j.retry + ' s' : Math.round(j.retry / 60) + ' min') : '';
+  const what = (j.error || 'It failed').replace(/ \(auto-retry [^)]*\)$/, '').replace(/^[a-z]+(['’][a-z]+)? /, (w) => w[0].toUpperCase() + w.slice(1));   // but no name like yt-dlp:
+  const s = j.retry, again = s > 0 ? '. Trying again in ' + (s <= 100 ? s + ' s' : s < 7200 ? Math.round(s / 60) + ' min' : Math.round(s / 3600) + ' h') : '';
+  // What a video site refuses, godl has words for.
+  if (j.why) return (j.refusal && !brief ? j.refusal[0].replace(/\.$/, '') : j.why) + again;
   if (brief && /^sha256 mismatch/.test(what)) return 'It isn’t what the checksum is for';
-  if (advice === undefined) return what.replace(/\.$/, '') + again;
-  if (brief) return 'The site wants you signed in for this';
-  return what + '. The site wants you signed in for this' + (inApp() ? ', which the app can’t do yet.'
-    : ': add it again, and under “More options” name the browser you’re signed in with.');
+  return what.replace(/\.$/, '') + again;
 }
 
 // What's said of one below its name: in one line on a phone, and beside the
@@ -1467,6 +1469,7 @@ function renderDetail() {
       fact('Saved to', onIphone() && j.output ? shownDir(j.output) + ', in the Files app' : j.output || '—', j.output && !onIphone() ? copyButton(() => j.output, 'Copy where it is') : null),
       fact('Added', new Date(j.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })));
   });
+  onDetail.forEach((hear) => hear(j));
   if (D.data) renderFiles();
 }
 function copyButton(what, label) {
@@ -2155,11 +2158,16 @@ document.addEventListener('drop', (e) => {
 
 // ---------- where to ----------
 
-const folderName = (path) => (onIphone() && (!path || path === state.info.downloads) ? 'godl' : base(path || state.info.downloads) || path);
 // The Files app of an iPhone has godl's folder under its name, and nobody
-// ever sees where that really is.
-const shownDir = (path) => (onIphone() && (path + '/').startsWith(state.info.downloads + '/') ? 'godl' + path.slice(state.info.downloads.length) : path);
-const typedDir = (path) => (onIphone() && path && path[0] !== '/' ? usualFolder(path.replace(/^godl\//, '')) : path);
+// ever sees where that really is. Nor does a phone's own app for files say
+// what its storage is called inside.
+const shownDir = (path) => {
+  const own = state.info.usual_downloads || state.info.downloads;
+  if (onIphone() && (path + '/').startsWith(own + '/')) return 'godl' + path.slice(own.length);
+  if (state.info.android) return path.replace(/^\/storage\/emulated\/\d+(?=\/|$)/, 'Phone').replace(/^\/storage\/[^/]+/, 'SD card');
+  return path;
+};
+const folderName = (path) => base(shownDir(path || state.info.downloads)) || path || state.info.downloads;
 // Where downloads went before, the latest first.
 function usedFolders() {
   const used = [];
@@ -2175,23 +2183,6 @@ function usedFolders() {
 function newSorted(of, mixed) {
   const type = mixed ? '' : kind === 'social' ? (chosen.preset === 'audio' ? 'note' : 'film') : typeOf((of && of.name) || (newLinks().length === 1 ? newLinks()[0].replace(/[?#].*/, '') : ''));
   return type && !(type === 'zip' && state.info.settings.unpack) && kind !== 'torrent' ? folderName(kindFolder(type === 'disc' ? '' : type)) : 'By its kind';
-}
-// Answers with a folder, "" for the usual one, or nothing if it's to stay.
-async function pickFolder(title, now, usual = state.info.downloads) {
-  const own = el('input', { type: 'text', placeholder: onIphone() ? 'Its name' : usual, spellcheck: 'false', autocapitalize: 'off' });
-  const all = [usual, ...(now && now !== usual ? [now] : []), ...usedFolders()].filter((d, i, a) => a.indexOf(d) === i);
-  if (now && !usedFolders().includes(now) && now !== usual) own.value = '';
-  const use = (dir) => ask.close({ dir: dir === usual ? '' : dir });
-  own.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); use(typedDir(own.value.trim())); } });
-  const list = el('div', { class: 'well lines where-to' }, ...all.map((dir) => el('button', { type: 'button', class: 'line', onclick: () => use(dir) },
-    el('b', {}, onIphone() ? folderName(dir) : base(dir) || dir, el('small', { text: shownDir(dir) === 'godl' ? 'In the Files app' : shownDir(dir) })), dir === (now || usual) ? icon('check') : null)));
-  const how = el('label', { class: 'well field' }, el('span', { class: 'lab', text: 'Another folder' }), own);
-  const answer = ask(title, '', [['Use the one I typed', 'own', 'cta']], [list, how]);
-  const go = $('ask-acts').firstElementChild;
-  go.hidden = true;
-  own.addEventListener('input', () => (go.hidden = !own.value.trim()));
-  const how2 = await answer;
-  return how2 === 'own' ? typedDir(own.value.trim()) : how2 && how2.dir;
 }
 $('new-folder').addEventListener('click', async () => {
   const dir = await pickFolder('Save to', chosen.folder);
@@ -2543,9 +2534,16 @@ function openShare() {
   if (!$('share-pass').value) $('share-pass').value = newPassword();
   renderShareForm();
 }
+// The line that says which folder it is.
+function showShared(id, dir) {
+  const own = dir === state.info.downloads;
+  $(id).querySelector('b').firstChild.data = folderName(dir);
+  $(id).querySelector('small').textContent = shownDir(dir);
+  $(id).querySelector('.f-own-one').hidden = !own;
+}
 function renderShareForm() {
   const locked = sharing.who === 'password';
-  $('share-folder-name').textContent = folderName(sharing.dir);
+  showShared('share-folder', sharing.dir || state.info.downloads);
   choices($('share-who'), [['password', 'With a password'], ['open', 'Anyone nearby'], ['local', inApp() ? 'Only this ' + thisThing() : 'Only this computer']], sharing.who, (v) => { sharing.who = v; renderShareForm(); });
   $('share-who-says').textContent = { password: '', open: 'Anyone on your network can open it, without a password.', local: 'Only what runs on this ' + thisThing() + ' can open it.' }[sharing.who];
   $('share-pass-field').hidden = $('share-user-field').hidden = !locked;
@@ -2573,9 +2571,8 @@ function renderShare() {
   const s = state.share, local = s.urls.every(own);
   const short = (u) => u.replace(/^http:\/\//, '').replace(/\/$/, '');
   const url = s.urls[sharing.at] || '';
-  $('share-root').textContent = folderName(s.root);
-  $('share-root').title = s.root;
-  $('share-says').textContent = local ? 'is open on this ' + thisThing() + ' only.' : 'is open to your network' + (onIphone() ? ' while godl is on the screen' : '') + '. Point another phone’s camera here.';
+  showShared('share-now', s.root);
+  $('share-says').textContent = local ? 'Open on this ' + thisThing() + ' only.' : 'Open to your network now' + (onIphone() ? ' while godl is on the screen' : '') + '. Point another phone’s camera here.';
   $('share-qr').closest('.code').hidden = local || !url;
   if (!local && url) $('share-qr').src = 'api/share/qr?i=' + sharing.at + '&of=' + encodeURIComponent(url);
   $('share-url').textContent = short(url);
@@ -2618,10 +2615,30 @@ $('share-write-now').addEventListener('change', async (e) => {
   try { applyShare(await api('PUT', 'api/share', { allow_write: e.target.checked })); } catch (err) { sorry(err); e.target.checked = !e.target.checked; }
 });
 
+// Has godl share it. When that's a whole drive, say, it wants to hear so.
+async function shareIt(method, what) {
+  try { return await api(method, 'api/share', what); } catch (err) {
+    if (err.status !== 409) throw err;
+    if (!await ask('Share all of that?', sentence(err), [['Share all of it', true, 'cta']])) return null;
+  }
+  return api(method, 'api/share', Object.assign({ whole: true }, what));
+}
 $('share-folder').addEventListener('click', async () => {
-  const dir = await pickFolder('Share a folder', sharing.dir);
+  const dir = await pickFolder('Share a folder', sharing.dir, state.info.downloads, { share: true });
   if (dir !== undefined) sharing.dir = dir;
   renderShareForm();
+});
+// The address and the password stay as they are.
+$('share-now').addEventListener('click', async () => {
+  const dir = await pickFolder('Share another folder', state.share.root, state.info.downloads, { share: true, note: 'The address and the password stay the same.' });
+  if (dir === undefined || !state.share) return;
+  try {
+    const s = await shareIt('PUT', { dir: dir || state.info.downloads });
+    if (!s) return;
+    sharing.dir = dir;
+    applyShare(s);
+    toast('Sharing “' + folderName(s.root) + '” now');
+  } catch (err) { sorry(err); }
 });
 $('share-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -2629,11 +2646,13 @@ $('share-form').addEventListener('submit', async (e) => {
   if (locked && !field('share-pass')) { say(msg, 'Choose a password first.', 'err'); $('share-pass').focus(); return; }
   say(msg, '');
   try {
-    applyShare(await api('POST', 'api/share', {
+    const s = await shareIt('POST', {
       dir: sharing.dir, port: +$('share-port').value || 8080, host: sharing.who === 'local' ? '127.0.0.1' : '0.0.0.0',
       username: locked ? field('share-user') : '', password: locked ? field('share-pass') : '',
       allow_write: $('share-write').checked, self_signed: $('share-tls').checked, insecure_no_auth: sharing.who === 'open',
-    }));
+    });
+    if (!s) return;
+    applyShare(s);
     $('share-pass').value = '';
     window.scrollTo(0, 0);
   } catch (err) { say(msg, err.message, 'err'); }
@@ -2657,6 +2676,10 @@ const perSecond = (s) => {
 function fillSettings() {
   const s = state.info && state.info.settings;
   if (!s) return;
+  const { downloads, usual_downloads: usual } = state.info;
+  $('s-dir').querySelector('small').textContent = shownDir(downloads);
+  $('s-dir-usual').hidden = !s.download_dir;
+  $('s-dir-usual').querySelector('small').textContent = shownDir(usual || '');
   $('s-max').textContent = s.max_concurrent || 'No limit';
   $('s-max').classList.toggle('word', !s.max_concurrent);
   $('s-less').disabled = s.max_concurrent === 1;
@@ -2696,6 +2719,7 @@ function fillSettings() {
   $('tb-on').hidden = !s.torbox_key_set;
   $('s-tb-default').checked = s.torbox_default;
   $('s-tb-keep').checked = s.torbox_keep;
+  onSettings.forEach((hear) => hear(s));
 }
 function showLimit(limit = perSecond(LIMITS[$('s-rate').value] || '')) {
   $('s-rate-says').textContent = limit ? rate(limit) : 'None';
@@ -2715,14 +2739,32 @@ let saving = Promise.resolve();
 function save(change) {
   saving = saving.then(async () => {
     const s = state.info.settings, body = { webui_password: '', torbox_api_key: '', torbox_key_clear: false };
-    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
+    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'download_dir', 'sign_in_with', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
     state.info.settings = await api('PUT', 'api/settings', Object.assign(body, change));
+    if (change.download_dir !== undefined) await downloadsMoved();
   });
   const done = saving.then(() => { fillSettings(); return true; });
   saving = saving.catch(() => {});
   return done;
 }
 const keep = (change, said) => save(change).then(() => said && toast(said), (err) => { sorry(err); fillSettings(); });
+
+// Where that is now is godl's to say, and more than one place shows it.
+async function downloadsMoved() {
+  const { downloads, usual_downloads } = await api('GET', 'api/state');
+  Object.assign(state.info, { downloads, usual_downloads });
+  renderShareForm();
+  if (state.share) renderShare();
+  renderNew();
+  renderChosen();
+}
+const keepDownloads = (dir) => keep({ download_dir: dir }).then(() => { if (state.info.settings.download_dir === dir) toast('New downloads go to “' + folderName('') + '” now'); });
+$('s-dir').addEventListener('click', async () => {
+  const s = state.info.settings;
+  const dir = await pickFolder('Download folder', s.download_dir, state.info.usual_downloads || state.info.downloads, { note: 'New downloads go here. What you already have stays where it is.' });
+  if (dir !== undefined && dir !== s.download_dir) keepDownloads(dir);
+});
+$('s-dir-usual').addEventListener('click', () => { keepDownloads('').then(() => $('s-dir').focus()); });
 
 const step = (by) => () => {
   const n = state.info.settings.max_concurrent;
@@ -2951,8 +2993,8 @@ async function startSession() {
     r = await api('POST', 'api/play/open', req);
   } catch (err) {
     if (P.req !== req) return;
-    const signIn = req.kind === 'link' && !req.cookies && /sign in|not a bot|cookies/i.test(err.message);
-    showFallback('It didn’t open', err.message + (signIn ? ' Go back, and under “More options” name the browser you’re signed in with (for example firefox). Then try again.' : ''));
+    const refused = req.kind === 'link' && !req.cookies && !state.info.settings.sign_in_with && /thinks this is a bot$|needs an account$/.test(err.message);
+    showFallback('It didn’t open', err.message + (refused ? '. In Settings, godl can be told to use the sign-in of one of your browsers.' : ''));
     return;
   }
   if (P.req !== req) return;

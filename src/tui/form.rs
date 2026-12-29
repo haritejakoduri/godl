@@ -42,7 +42,7 @@ pub struct Field {
     /// Said while it's the current one.
     pub help: &'static str,
     /// Said where nothing's filled in.
-    empty: &'static str,
+    empty: String,
     /// Starts a group.
     heading: &'static str,
     check: Option<Check>,
@@ -50,7 +50,7 @@ pub struct Field {
 
 impl Field {
     pub fn new(label: &str, value: Value) -> Self {
-        Self { label: label.into(), value, shown: true, help: "", empty: "", heading: "", check: None }
+        Self { label: label.into(), value, shown: true, help: "", empty: String::new(), heading: "", check: None }
     }
 
     pub fn text(label: &str, value: &str) -> Self {
@@ -65,8 +65,8 @@ impl Field {
         Self { help, ..self }
     }
 
-    pub fn empty(self, empty: &'static str) -> Self {
-        Self { empty, ..self }
+    pub fn empty(self, empty: impl Into<String>) -> Self {
+        Self { empty: empty.into(), ..self }
     }
 
     pub fn under(self, heading: &'static str) -> Self {
@@ -245,7 +245,7 @@ impl Form {
             let mut line = vec![format!("{label}{}", " ".repeat(wide - label.width())).into()];
             match (&f.value, &self.editing) {
                 (_, Some(input)) if here => line.extend(input.spans(room)),
-                (Value::Text(s) | Value::More(s), _) if s.is_empty() => line.push(soft(f.empty)),
+                (Value::Text(s) | Value::More(s), _) if s.is_empty() => line.push(soft(cut(&f.empty, room))),
                 (Value::Text(s) | Value::More(s), _) => line.push(cut(s, room).into()),
                 (Value::Secret(s), _) => line.push("•".repeat(s.chars().count().min(room)).into()),
                 (Value::Kept { saved, .. }, _) => line.push(if *saved { "Saved".into() } else { soft("None") }),

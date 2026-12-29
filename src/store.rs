@@ -149,6 +149,10 @@ pub struct JobOptions {
     /// hold it back.
     #[serde(skip_serializing_if = "is_false")]
     pub now: bool,
+    /// It failed as its site took godl for a bot, and is tried again once
+    /// that may be asked (social).
+    #[serde(skip_serializing_if = "is_false")]
+    pub again: bool,
     /// Goes in the folder of its kind once it's known what it is (torrent,
     /// webdav).
     #[serde(skip_serializing_if = "is_false")]
@@ -359,6 +363,12 @@ pub struct Settings {
     pub sort_folders: BTreeMap<String, String>,
     /// How many hours apart followed channels are looked at, 1 to 24.
     pub follow_hours: i64,
+    /// Where downloads go unless told otherwise. Empty means the usual
+    /// folder, see `paths::usual_downloads_dir`.
+    pub download_dir: String,
+    /// The browser whose sign-in video sites get, as yt-dlp's
+    /// --cookies-from-browser takes it. Empty means none.
+    pub sign_in_with: String,
 }
 
 impl Default for Settings {
@@ -391,6 +401,8 @@ impl Default for Settings {
             sort: false,
             sort_folders: BTreeMap::new(),
             follow_hours: 1,
+            download_dir: String::new(),
+            sign_in_with: String::new(),
         }
     }
 }
@@ -445,7 +457,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 25] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 27] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -473,6 +485,8 @@ impl Settings {
             ("sort", &mut self.sort),
             ("sort_folders", &mut self.sort_folders),
             ("follow_hours", &mut self.follow_hours),
+            ("download_dir", &mut self.download_dir),
+            ("sign_in_with", &mut self.sign_in_with),
         ]
     }
 }
@@ -674,6 +688,31 @@ impl Store {
         Ok(())
     }
 
+    /// Something the daemon keeps for itself beside the settings.
+    pub fn note(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.db().query_row("SELECT value FROM settings WHERE key=?", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_note(&self, key: &str, value: &str) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Where drives were found to be: see [`crate::folders::recall`].
+    pub fn drives(&self) -> Result<Vec<String>> {
+        let v: Option<String> = self.db().query_row("SELECT value FROM settings WHERE key='drives'", [], |r| r.get(0)).optional()?;
+        Ok(v.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+    }
+
+    pub fn save_drives(&self, drives: &[String]) -> Result<()> {
+        let sql = "INSERT INTO settings (key, value) VALUES ('drives', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+        self.db().execute(sql, [serde_json::to_string(drives)?])?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub fn exec(&self, sql: &str) {
         self.db().execute_batch(sql).unwrap();
@@ -842,7 +881,7 @@ mod tests {
         j.options.begun = vec![format!("{old}/Documents/d")];
         s.create_job(&mut j).unwrap();
         let folders = BTreeMap::from([("film".to_string(), format!("{old}/Documents/Films"))]);
-        s.save_settings(&Settings { sort_folders: folders, ..Default::default() }).unwrap();
+        s.save_settings(&Settings { sort_folders: folders, download_dir: format!("{old}/Documents/New"), ..Default::default() }).unwrap();
         move_to(old);
         assert_eq!(s.job(&j.id).unwrap().output, j.output);
         for _ in 0..2 {
@@ -852,6 +891,7 @@ mod tests {
             assert_eq!(now.resolved_paths, [format!("{new}/Documents/a \"b\".mp4"), format!("{old}5/c.mp4")]);
             assert_eq!(now.options.begun, [format!("{new}/Documents/d")]);
             assert_eq!(s.settings().unwrap().sort_folders["film"], format!("{new}/Documents/Films"));
+            assert_eq!(s.settings().unwrap().download_dir, format!("{new}/Documents/New"));
         }
     }
 

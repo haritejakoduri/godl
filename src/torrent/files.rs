@@ -20,7 +20,14 @@ use librqbit::{
     storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage},
 };
 
-use crate::{disk, paths};
+use crate::{disk, folders, paths};
+
+/// Makes the folder a file goes in, unless its drive has gone.
+fn make_folder(file: &Path) -> io::Result<()> {
+    let dir = file.parent().unwrap_or(Path::new(""));
+    folders::check(dir).map_err(io::Error::other)?;
+    fs::create_dir_all(dir)
+}
 
 pub struct Slot {
     pub path: PathBuf,
@@ -56,7 +63,7 @@ impl Slot {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied && !create => fs::File::open(existing)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
-                fs::create_dir_all(self.path.parent().unwrap_or(Path::new("")))?;
+                make_folder(&self.path)?;
                 let f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&part)?;
                 #[cfg(windows)]
                 crate::windows::mark_sparse(&f);
@@ -83,7 +90,7 @@ impl Slot {
             return Ok(());
         }
         if self.len == 0 {
-            fs::create_dir_all(self.path.parent().unwrap_or(Path::new("")))?;
+            make_folder(&self.path)?;
             fs::File::create(&self.path)?;
             return Ok(());
         }

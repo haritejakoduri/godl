@@ -1,21 +1,29 @@
 //! Resolves what a new download is and where it lands, the same way for
 //! every front end.
 
-use std::{collections::HashSet, fs, path::Path};
+use std::{collections::HashSet, path::Path};
 
 use anyhow::{Result, bail};
 
-use crate::{disk, paths};
+use crate::{disk, folders, paths};
 
-/// Resolves an output setting to an absolute path. Empty means the
-/// Downloads folder. `name`, if any, is for the file inside a folder.
+/// Resolves an output setting to an absolute path. `name`, if any, is for the
+/// file inside a folder. Which one downloads go to otherwise is for the daemon
+/// to say, so that must be put in place of an empty one: see [`into_folder`].
 pub fn output_path(output: &str, name: &str) -> Result<String> {
-    if !output.is_empty() && (name.is_empty() || names_file(output)) {
+    if output.is_empty() {
+        bail!("no folder to save it in");
+    }
+    if name.is_empty() || names_file(output) {
         return paths::resolve_output(output);
     }
-    let dir = if output.is_empty() { paths::downloads_dir()? } else { output.into() };
-    let p = if name.is_empty() { dir } else { dir.join(name) };
-    paths::resolve_output(&paths::to_string(&p))
+    paths::resolve_output(&paths::to_string(&Path::new(output).join(name)))
+}
+
+/// An output setting that means this folder, there or not.
+pub fn into_folder(dir: &Path) -> String {
+    let dir = paths::to_string(dir);
+    if dir.ends_with(std::path::is_separator) { dir } else { dir + std::path::MAIN_SEPARATOR_STR }
 }
 
 /// Whether an output setting says what a file is to be called, and not only
@@ -55,7 +63,7 @@ pub fn url_outputs(names: &[String], output: &str) -> Result<Vec<String>> {
         return Ok(vec![output_path(output, name)?]);
     }
     let dir = std::path::PathBuf::from(output_path(output, "")?);
-    disk::wait(|| fs::create_dir_all(&dir))?;
+    folders::prepare(&dir)?;
     let mut taken = HashSet::new();
     Ok(names.iter().map(|n| paths::to_string(&dir.join(unique_name(n, &mut taken)))).collect())
 }
@@ -117,5 +125,16 @@ mod tests {
         assert_eq!([names_file(""), names_file(&dir), names_file(&new), names_file(&there("b.iso"))], [false, false, false, true]);
         assert_eq!(video_dir(&new).unwrap(), new);
         assert!(video_dir(&there("b.mp4")).is_err());
+    }
+
+    /// Another process may have no idea which folder is set.
+    #[test]
+    fn where_downloads_go_is_asked_of_the_daemon() {
+        assert!(output_path("", "a.iso").is_err() && url_outputs(&["a".into(), "b".into()], "").is_err());
+        let d = Path::new(if cfg!(windows) { r"C:\d" } else { "/d" });
+        assert_eq!(output_path(&into_folder(d), "a.iso").unwrap(), paths::to_string(&d.join("a.iso")));
+        assert_eq!(into_folder(Path::new("/")), "/");
+        // What's typed goes by the folder it's typed in.
+        assert_eq!(output_path("x/", "a.iso").unwrap(), paths::to_string(&paths::absolute("x/a.iso").unwrap()));
     }
 }

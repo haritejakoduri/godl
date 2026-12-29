@@ -105,7 +105,7 @@ impl Daemon {
     /// attempt asks for a new one; it resumes from the sidecar.
     async fn fetch_from_torbox(&self, client: &Client, torrent: i64, f: &Part, mut opt: downloader::Options, rt: &Runtime) -> Result<()> {
         if let Some(dir) = f.local.parent() {
-            disk::wait(|| std::fs::create_dir_all(dir))?;
+            crate::folders::create(dir)?;
         }
         let id = f.remote.parse()?;
         for attempt in 1.. {

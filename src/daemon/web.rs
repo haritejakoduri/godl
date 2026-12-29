@@ -15,7 +15,8 @@ use super::{Daemon, SNAPSHOT_INTERVAL, queue::UNPACKING, webapi};
 use crate::{
     fileserver::{self, Share},
     guide, httpserve, paths,
-    store::{DEFAULT_WEBUI_PORT, Job, JobStatus, JobType, Settings, Watched},
+    refusal::{self, Refused},
+    store::{DEFAULT_WEBUI_PORT, Job, JobOptions, JobStatus, JobType, Settings, Watched},
     webcert,
     webui::{self, Auth, Broadcaster, Player},
 };
@@ -106,6 +107,15 @@ struct WebJob {
     ratio: f64,
     #[serde(skip_serializing_if = "String::is_empty")]
     error: String,
+    /// Why, if it's one of those that godl has words for.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    why: String,
+    /// Its site refused: "bot" or "account".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refused: Option<Refused>,
+    /// The same in full, that site's name and its own words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refusal: Option<[String; 3]>,
     created: i64,
     /// "torbox" for a torrent fetched through it.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -209,14 +219,17 @@ impl Daemon {
         let this = Arc::downgrade(self);
         let events = Broadcaster::new(SNAPSHOT_INTERVAL, move || this.upgrade().map(|d| d.web_payload()).unwrap_or_default().into());
         let (this, keep) = (self.clone(), self.clone());
-        let player = Arc::new(Player::new(
+        let mut player = Player::new(
             move |req| {
                 let d = this.clone();
                 async move { d.resolve_media(req).await }
             },
             // The job may have been removed meanwhile, which is no matter.
             move |p, at, length| drop(keep.store.modify_job(&p.job, |j| j.options.leave(&p.file, at, length))),
-        ));
+        );
+        let this = self.clone();
+        player.sign_in(move || this.signed_in(&JobOptions::default()).cookies_from_browser);
+        let player = Arc::new(player);
         let mut app: Router = webapi::routes(self.clone(), events, key.network)
             .merge(super::tv::routes(self.clone()))
             .merge(super::casting::routes(self.clone(), player.clone()))
@@ -295,8 +308,19 @@ impl Daemon {
             (_, Some(p)) => paths::base_name(p),
             _ => j.options.title.clone(),
         };
+        let refusal = |j: &Job, r| {
+            let site = refusal::site(&j.error_msg, &j.source).unwrap_or("The site".into());
+            [refusal::at_length(r, &site), site, refusal::said(&j.error_msg)]
+        };
+        let why = |j: &Job| match (j.kind, j.status) {
+            (JobType::Social, JobStatus::Failed) => refusal::words(&j.error_msg, &j.source).unwrap_or_default(),
+            _ => String::new(),
+        };
         let job = |mut v: super::JobView| WebJob {
             name: name(&v.job),
+            why: why(&v.job),
+            refused: refusal::of_job(&v.job),
+            refusal: refusal::of_job(&v.job).map(|r| refusal(&v.job, r)),
             id: v.job.id,
             kind: v.job.kind,
             status: v.job.status,
@@ -332,7 +356,7 @@ impl Daemon {
 
     pub(super) fn share_state(&self) -> Option<ShareState> {
         self.web.share.lock().unwrap().as_ref().map(|s| ShareState {
-            root: s.root.display().to_string(),
+            root: s.root().display().to_string(),
             urls: s.urls(),
             allow_write: s.allows_write(),
             username: s.username.clone(),
@@ -350,7 +374,7 @@ impl Daemon {
     /// that it carries on once the page is closed.
     pub(super) async fn start_share(&self, cfg: fileserver::Config) -> Result<()> {
         let free = |s: &Option<Share>| match s {
-            Some(s) => bail!("already sharing {} — stop that first", s.root.display()),
+            Some(s) => bail!("already sharing {} — stop that first", s.root().display()),
             None => Ok(()),
         };
         free(&self.web.share.lock().unwrap())?;
@@ -367,7 +391,7 @@ impl Daemon {
             let urls = s.urls();
             let url = urls.iter().find(|u| !u.contains("//127.0.0.1:")).or(urls.first()).cloned().unwrap_or_default();
             crate::messages::Shared {
-                folder: paths::base_name(&paths::to_string(&s.root)),
+                folder: paths::base_name(&paths::to_string(&s.root())),
                 address: url.trim_start_matches("http://").trim_end_matches('/').into(),
             }
         })

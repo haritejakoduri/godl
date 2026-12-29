@@ -27,6 +27,8 @@ pub enum Cmd {
     /// The user has opened what it downloaded.
     Seen,
     Retry,
+    /// Everything that failed because its site refused.
+    RetryRefused,
     Cancel,
     Remove,
     List,
@@ -136,7 +138,7 @@ pub struct JobView {
     #[serde(default, skip_serializing_if = "unset")]
     pub retry_in: u64,
     /// When one that waits is due, in Unix time, or -1 if that's once there's
-    /// Wi-Fi. The phase says it in words.
+    /// Wi-Fi and -2 once its drive is back. The phase says it in words.
     #[serde(default)]
     pub due: i64,
 }
@@ -171,6 +173,12 @@ pub struct Response {
     /// What's in effect now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
+    /// get_settings, set_settings: where downloads go, and where they would
+    /// if no folder was set.
+    #[serde(skip_serializing_if = "unset")]
+    pub downloads: String,
+    #[serde(skip_serializing_if = "unset")]
+    pub usual_downloads: String,
     /// job_files: why the listing is partial.
     #[serde(skip_serializing_if = "unset")]
     pub note: String,

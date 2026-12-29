@@ -123,6 +123,14 @@ async fn stop_daemon(sock: &Path, ver: &str) -> Result<()> {
     bail!("the old daemon didn't stop")
 }
 
+/// Where downloads go unless told otherwise. Only the daemon knows which
+/// folder is set, so it's started if it isn't running.
+pub async fn downloads() -> Result<std::path::PathBuf> {
+    ensure_running().await?;
+    let dir = call(Request::new(Cmd::GetSettings)).await?.downloads;
+    if dir.is_empty() { paths::usual_downloads_dir() } else { Ok(dir.into()) }
+}
+
 /// Whether a daemon is running, without starting one.
 pub async fn running() -> bool {
     ping(&paths::socket_path()).await.is_some()

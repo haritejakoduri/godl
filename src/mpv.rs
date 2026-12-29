@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 
-use crate::{jsruntime, paths, process, progress::Emit, social, ytdlp};
+use crate::{browsers, jsruntime, paths, process, progress::Emit, social, store::JobOptions, ytdlp};
 
 /// For the yt-dlp call VLC needs, which only fetches a page's metadata.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -104,9 +104,12 @@ pub async fn play_link(link: &str, format: &str, emit: Emit<'_>) -> Result<()> {
     let (exe, player) = find()?;
     let yt_dlp = ytdlp::ensure(emit).await.context("getting yt-dlp to resolve the link")?;
     let js = jsruntime::args(emit).await;
+    let sign_in = browsers::signed_in(&JobOptions::default(), &browsers::chosen()).cookies_from_browser;
     let args = match player {
-        Player::Mpv => mpv_link_args(&yt_dlp, link, format, &js),
-        Player::Vlc => vlc_link_args(resolve(&yt_dlp, link, format, &js).await.context("resolving a stream URL for VLC")?),
+        Player::Mpv => mpv_signed_in(mpv_link_args(&yt_dlp, link, format, &js), &sign_in),
+        Player::Vlc => {
+            vlc_link_args(resolve(&yt_dlp, link, format, &vlc_signed_in(js, &sign_in)).await.context("resolving a stream URL for VLC")?)
+        }
     };
     launch(&exe, &args)
 }
@@ -128,6 +131,21 @@ fn mpv_link_args(yt_dlp: &Path, link: &str, format: &str, js: &[String]) -> Vec<
         args.push(format!("--ytdl-format={format}"));
     }
     args.push(link.into());
+    args
+}
+
+/// With the sign-in of the browser that's chosen in the settings.
+fn mpv_signed_in(mut args: Vec<String>, browser: &str) -> Vec<String> {
+    if !browser.is_empty() {
+        args.insert(0, format!("--ytdl-raw-options-append=cookies-from-browser={browser}"));
+    }
+    args
+}
+
+fn vlc_signed_in(mut args: Vec<String>, browser: &str) -> Vec<String> {
+    if !browser.is_empty() {
+        args.extend(["--cookies-from-browser".into(), browser.into()]);
+    }
     args
 }
 
@@ -205,6 +223,10 @@ mod tests {
             ["--ytdl-raw-options-append=js-runtimes=node:/usr/bin/node", "--ytdl-format=b[height<=720]", "L"]
         );
         assert_eq!(mpv_link_args(Path::new("/y"), "L", "-S res:720", &[])[2..], ["--ytdl-raw-options-append=format-sort=res:720", "L"]);
+        let signed_in = |b| mpv_signed_in(mpv_link_args(Path::new("/y"), "L", "", &[]), b);
+        assert_eq!(signed_in("edge")[0], "--ytdl-raw-options-append=cookies-from-browser=edge");
+        assert_eq!((signed_in("edge").len(), signed_in("").len()), (4, 3));
+        assert_eq!(vlc_signed_in(vec!["a".into()], "edge"), ["a", "--cookies-from-browser", "edge"]);
         assert_eq!(vlc_link_args(vec!["v".into()]), ["v"]);
         assert_eq!(vlc_link_args(vec!["v".into(), "a".into()]), ["v", "--input-slave=a"]);
     }

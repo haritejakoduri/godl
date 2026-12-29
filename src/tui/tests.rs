@@ -512,6 +512,20 @@ fn removing_asks_first() {
 }
 
 #[test]
+fn all_that_a_site_refused_again() {
+    let mut refused = job("a", JobStatus::Failed);
+    refused.job.kind = crate::store::JobType::Social;
+    refused.job.error_msg = "yt-dlp: [youtube] a: Sign in to confirm you’re not a bot. Use --cookies".into();
+    let mut ui = Ui::new(vec![refused, job("b", JobStatus::Failed)]);
+    ui.shows("A try refused again");
+    ui.shows("YouTube thinks this is a bot");
+    assert!(matches!(ui.press("A"), Some(Effect::Jobs { cmd: Cmd::RetryRefused, .. })));
+    let mut ui = Ui::new(vec![job("b", JobStatus::Failed)]);
+    ui.lacks("try refused again");
+    assert!(ui.press("A").is_none());
+}
+
+#[test]
 fn a_finished_one_is_only_replaced_after_a_yes() {
     let mut ui = Ui::new(vec![job("b", JobStatus::Completed), job("a", JobStatus::Paused)]);
     assert!(matches!(ui.press("R"), Some(Effect::Jobs { cmd: Cmd::Retry, .. })));
@@ -932,8 +946,9 @@ async fn requests_are_completed_like_the_command_lines() {
     let named = Request { source: "https://example.com/a.iso".into(), output: custom.clone(), ..Request::new(Cmd::AddUrl) };
     let r = effects::prepare(named).await.unwrap();
     assert_eq!((r.output, r.concurrency), (custom, 4));
-    let dir = crate::jobreq::output_path("", "").unwrap();
-    let r = effects::prepare(Request { source: "x.torrent".into(), ..Request::new(Cmd::AddTorrent) }).await.unwrap();
+    let dir = std::env::temp_dir().join("isos").to_str().unwrap().to_string();
+    let torrent = Request { source: "x.torrent".into(), output: dir.clone() + "/", ..Request::new(Cmd::AddTorrent) };
+    let r = effects::prepare(torrent).await.unwrap();
     assert!(Path::new(&r.source).is_absolute());
     assert_eq!(r.output, dir);
 }
@@ -1186,7 +1201,7 @@ fn set_to(ui: &Ui, label: &str, value: &str) {
 #[test]
 fn settings_save_as_they_change() {
     let mut ui = settings(Settings { max_concurrent: 4, ..Default::default() });
-    ui.press("\n\x08x\n");
+    ui.press("j\n\x08x\n");
     ui.shows("It must be a whole number, or nothing for no limit.");
     let s = saved(ui.press("\x087\n"));
     assert_eq!(s.max_concurrent, 7);
@@ -1207,10 +1222,24 @@ fn settings_save_as_they_change() {
     ui.press("k");
     ui.lacks("nope");
     // Leaving a field as it was saves nothing.
-    assert!(ui.press("g\n\n").is_none());
+    assert!(ui.press("gj\n\n").is_none());
     assert!(ui.press("\n9\x1b").is_none());
     set_to(&ui, "At the same time", "7");
     assert_eq!(saved(ui.press("\n\x08\n")).max_concurrent, 0);
+}
+
+/// Which browsers there are is up to the computer, but what's saved is shown.
+#[test]
+fn a_browser_to_sign_in_with() {
+    let at = ALL.iter().position(|f| f.label == "Sign in to video sites with").unwrap();
+    let set = Settings { sign_in_with: "safari".into(), ..Default::default() };
+    let above = ALL[..at].iter().filter(|f| (f.shown)(&set)).count();
+    let mut ui = settings(set);
+    ui.press(&"j".repeat(above));
+    ui.shows("Google can restrict an account");
+    let was = saved(ui.press(" "));
+    assert_ne!(was.sign_in_with, "safari");
+    assert!(was.sign_in_with.is_empty() || crate::browsers::name(&was.sign_in_with).is_some());
 }
 
 #[test]
@@ -1237,7 +1266,7 @@ fn a_saved_secret_is_never_shown() {
     assert_eq!(saved(ui.press("\n")).webui_password, "koala");
     // Other settings don't touch it.
     let mut ui = start();
-    assert_eq!(saved(ui.press("g\n3\n")).webui_password, "hunter2");
+    assert_eq!(saved(ui.press("gj\n3\n")).webui_password, "hunter2");
 }
 
 #[test]
@@ -1246,7 +1275,7 @@ fn settings_stay_in_bounds_and_on_screen() {
     for (w, h) in [(140, 30), (80, 24), (60, 16), (40, 14)] {
         ui.resize(w, h);
         ui.press("kg");
-        assert_eq!(ui.find("At the same time").1, ui.find("▶").1);
+        assert_eq!(ui.find("Download folder").1, ui.find("▶").1);
         for _ in 0..ALL.len() + 2 {
             ui.press("j");
             ui.shows("▶");
@@ -1368,7 +1397,7 @@ async fn sharing_starts_and_stops() {
 
 fn open_share(host: &str, password: &str) -> Share {
     Share {
-        root: "/srv/Holiday".into(),
+        place: crate::fileserver::Place::new("/srv/Holiday".into(), Default::default()),
         host: host.into(),
         port: 8080,
         tls: false,
@@ -1618,4 +1647,156 @@ fn nothing_depends_on_the_dashboard() {
     }
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     scan(&src, &src);
+}
+
+// Going through folders.
+
+fn looked(ui: &mut Ui, e: Option<Effect>, folders: &[&str]) -> String {
+    let asked = match ask(e) {
+        Ask::Folder(p) => p,
+        Ask::DownloadsFolder => String::new(),
+        _ => panic!("no folder was asked for"),
+    };
+    let path = if asked.is_empty() { "/d/godl".to_string() } else { asked.clone() };
+    let folder = |n: &&str| crate::folders::Folder { name: n.to_string(), path: format!("{path}/{n}"), kind: None };
+    let found = crate::folders::Listing {
+        parent: Some(path[..path.rfind('/').unwrap()].into()),
+        folders: folders.iter().map(folder).collect(),
+        writable: !path.contains("locked"),
+        path,
+        ..Default::default()
+    };
+    ui.answer(Answer::Folder { asked: asked.clone(), found: Ok(found) });
+    asked
+}
+
+#[test]
+fn the_download_folder_is_gone_through_to() {
+    let mut ui = settings(Settings::default());
+    let e = ui.press("\n");
+    ui.shows("Where downloads go");
+    assert_eq!(looked(&mut ui, e, &["films", "locked"]), "");
+    ui.shows("/d/godl");
+    // Neither of these leads away while a folder is looked for.
+    assert!(ui.press("q2").is_none() && !ui.m.quit);
+    let e = ui.press("j\n");
+    assert_eq!(looked(&mut ui, e, &[]), "/d/godl/films");
+    let e = ui.press("h");
+    assert_eq!(looked(&mut ui, e, &["films", "locked"]), "/d/godl");
+    assert_eq!(ui.find("films/").1, ui.find("▶").1, "back on the one it was in");
+    let e = ui.press("j\n");
+    looked(&mut ui, e, &[]);
+    assert!(ui.press("\n").is_none());
+    ui.shows("can’t save anything in this folder");
+    match ask(ui.press("nNew q\n")) {
+        Ask::NewFolder { parent, name } => assert_eq!((parent.as_str(), name.as_str()), ("/d/godl/locked", "New q")),
+        _ => panic!("no folder is made"),
+    }
+    ui.answer(Answer::Folder { asked: "/d/godl/locked".into(), found: Err(anyhow!("not allowed")) });
+    ui.shows("not allowed");
+    let e = ui.press("h");
+    looked(&mut ui, e, &["films"]);
+    let s = saved(ui.press("\n"));
+    assert_eq!(s.download_dir, "/d/godl");
+    ui.answer(Answer::Saved(Ok(s)));
+    set_to(&ui, "Download folder", "/d/godl");
+    // And back to the usual one.
+    let e = ui.press("\n");
+    assert_eq!(looked(&mut ui, e, &[]), "/d/godl");
+    assert_eq!(saved(ui.press("u")).download_dir, "");
+    // Leaving it changes nothing.
+    let mut ui = settings(Settings::default());
+    ui.press("\n");
+    assert!(ui.press("\x1b").is_none());
+    ui.shows("At the same time");
+}
+
+#[test]
+fn a_folder_that_is_gone_leaves_the_places_to_begin_at() {
+    let mut ui = settings(Settings { download_dir: "/gone".into(), ..Default::default() });
+    assert!(matches!(ask(ui.press("\n")), Ask::Folder(p) if p == "/gone"));
+    let e = ui.answer(Answer::Folder { asked: "/gone".into(), found: Err(anyhow!("there’s no folder “gone”")) });
+    assert!(matches!(ask(e), Ask::Folder(p) if p.is_empty()));
+    ui.shows("no folder “gone”");
+    assert!(ui.answer(Answer::Folder { asked: String::new(), found: Err(anyhow!("nothing at all")) }).is_none(), "it ends there");
+}
+
+#[test]
+fn a_folder_for_one_download_or_to_share() {
+    let mut ui = adding(Settings::default());
+    look_at(&mut ui, "https://example.com/a.iso");
+    // To "Save to", which can be typed in as well.
+    ui.press("\n");
+    while ui.find("Save to").1 != ui.find("▶").1 {
+        ui.press("k");
+    }
+    let e = ui.press("f");
+    looked(&mut ui, e, &[]);
+    ui.press("\n");
+    ui.shows("/d/godl/");
+    ui.press("G");
+    while ui.find("Save to").1 != ui.find("▶").1 {
+        ui.press("k");
+    }
+    ui.press("jj");
+    assert_eq!(added(ui.press("\n")).output, "/d/godl/");
+
+    let mut ui = Ui::many(1);
+    assert!(matches!(ask(ui.press("3")), Ask::Downloads));
+    ui.answer(Answer::Downloads(Ok("/d/godl".into())));
+    ui.shows("/d/godl");
+    let e = ui.press("f");
+    assert_eq!(looked(&mut ui, e, &["films"]), "/d/godl");
+    let e = ui.press("j\n");
+    looked(&mut ui, e, &[]);
+    ui.press("\n");
+    ui.shows("/d/godl/films");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_everything_is_asked_about() {
+    let home = crate::paths::home_dir().unwrap().to_str().unwrap().to_string();
+    let to_home = |ui: &mut Ui| {
+        ui.press("gg\n");
+        wipe(ui);
+        ui.press(&format!("{home}\n"));
+    };
+    let mut ui = sharing("ggjh");
+    to_home(&mut ui);
+    let serve = async |ui: &mut Ui, e: Option<Effect>| {
+        let Some(e @ Effect::Ask(_, Ask::Serve(_))) = e else { panic!("not shared") };
+        let msg = e.run().await;
+        ui.m.update(msg);
+    };
+    let e = ui.press("G\n");
+    serve(&mut ui, e).await;
+    ui.shows("Share all of it?");
+    ui.shows("everything in your home folder");
+    assert!(ui.press("n").is_none());
+    ui.shows("Start sharing");
+    let e = ui.press("G\n");
+    serve(&mut ui, e).await;
+    let e = ui.press("y");
+    serve(&mut ui, e).await;
+    ui.shows("is open on this computer only.");
+
+    // While it's open, another folder can take its place.
+    let line = |ui: &Ui| ui.screen().lines().find(|l| l.contains("Address")).unwrap().to_string();
+    let (at, dir) = (line(&ui), ui.dir.path().to_str().unwrap().to_string());
+    let choose = |ui: &mut Ui, path: &str| {
+        assert!(matches!(ask(ui.press("gg\n")), Ask::Folder(_)));
+        let asked = ui.m.sharing_at();
+        let l = crate::folders::Listing { path: path.into(), ..Default::default() };
+        ui.answer(Answer::Folder { asked, found: Ok(l) });
+        ui.press("\n")
+    };
+    choose(&mut ui, &dir);
+    assert_eq!((ui.m.sharing_at(), line(&ui)), (dir.clone(), at.clone()));
+    choose(&mut ui, &home);
+    ui.shows("Share all of it?");
+    ui.press("n");
+    assert_eq!(ui.m.sharing_at(), dir);
+    choose(&mut ui, &home);
+    ui.press("y");
+    assert_eq!((ui.m.sharing_at(), line(&ui)), (home, at));
 }

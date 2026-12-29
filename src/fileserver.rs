@@ -1,7 +1,10 @@
 //! Shares a folder over HTTP(S): WebDAV at /dav/, a page to browse it
 //! at /, and several files at once as a zip.
 
+mod fence;
 mod page;
+
+pub use page::order;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -10,7 +13,7 @@ use std::{
     net::{IpAddr, UdpSocket},
     path::{Component, Path, PathBuf},
     sync::{
-        Arc,
+        Arc, RwLock,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     time::Duration,
@@ -35,6 +38,8 @@ use url::Url;
 use zip::write::SimpleFileOptions;
 
 use crate::{
+    disk,
+    folders::{Private, Whole},
     httpserve::{self, random_token, same, text},
     paths, webcert,
 };
@@ -49,6 +54,10 @@ const WRONG_AT_ONCE: usize = 4;
 
 pub struct Config {
     pub root: PathBuf,
+    /// Never shown, wherever the shared folder leads.
+    pub private: Private,
+    /// Allows sharing a whole drive or home folder.
+    pub whole: bool,
     /// Empty for any, along with a password.
     pub username: String,
     /// Empty for none.
@@ -66,7 +75,7 @@ pub struct Config {
 
 /// A share that's up. Dropping it stops it.
 pub struct Share {
-    pub root: PathBuf,
+    pub(crate) place: Swap,
     pub host: String,
     /// The one actually bound.
     pub port: u16,
@@ -80,7 +89,72 @@ pub struct Share {
     pub(crate) _server: Option<httpserve::Server>,
 }
 
+/// The folder that's shared now.
+pub(crate) type Swap = Arc<RwLock<Arc<Place>>>;
+
+/// One folder that's shared. A request ends in the one it began in, whatever
+/// is shared by then.
+pub(crate) struct Place {
+    root: PathBuf,
+    private: Private,
+    /// Tells a page that was opened before another folder was shared.
+    id: String,
+    dav: DavHandler,
+}
+
+impl Place {
+    pub(crate) fn new(root: PathBuf, private: Private) -> Swap {
+        Arc::new(RwLock::new(Arc::new(Self::of(root, private))))
+    }
+
+    fn of(root: PathBuf, private: Private) -> Self {
+        let fs = fence::Fence { fs: LocalFs::new(&root, true, false, false), root: root.clone(), private: private.clone() };
+        let dav = DavHandler::builder().filesystem(Box::new(fs)).locksystem(MemLs::new()).strip_prefix("/dav").build_handler();
+        Self { root, private, id: random_token(), dav }
+    }
+
+    /// Something in it, by a path straight from the client.
+    fn find(&self, rel: &str) -> Option<PathBuf> {
+        resolve(&self.root, rel).filter(|p| !disk::wait(|| self.private.hides(p)))
+    }
+}
+
+/// Refuses to share what isn't a folder, godl's own, and more than was meant.
+fn root(dir: &Path, private: &Private, whole: bool) -> Result<PathBuf> {
+    disk::wait(|| {
+        let root = paths::absolute(dir)?;
+        crate::folders::check(&root)?;
+        if !root.is_dir() {
+            bail!("{} is not a directory", dir.display());
+        }
+        if private.hides(&root) {
+            bail!("godl keeps its own things in {}, passwords among them, so it can’t be shared", root.display());
+        }
+        match Whole::of(&root).filter(|_| !whole) {
+            Some(whole) => Err(whole.into()),
+            None => Ok(root),
+        }
+    })
+}
+
 impl Share {
+    fn at(&self) -> Arc<Place> {
+        self.place.read().unwrap().clone()
+    }
+
+    pub fn root(&self) -> PathBuf {
+        self.at().root.clone()
+    }
+
+    /// Shares another folder from now on, at the same address. What's on its
+    /// way to or from the one before goes on there.
+    pub fn set_root(&self, dir: &Path, whole: bool) -> Result<()> {
+        let private = self.at().private.clone();
+        let root = root(dir, &private, whole)?;
+        *self.place.write().unwrap() = Arc::new(Place::of(root, private));
+        Ok(())
+    }
+
     pub fn allows_write(&self) -> bool {
         self.write.load(Relaxed)
     }
@@ -127,10 +201,7 @@ impl Share {
 }
 
 pub async fn start(cfg: Config) -> Result<Share> {
-    let root = paths::absolute(&cfg.root)?;
-    if !root.is_dir() {
-        bail!("{} is not a directory", cfg.root.display());
-    }
+    let root = root(&cfg.root, &cfg.private, cfg.whole)?;
     if cfg.host.is_empty() {
         bail!("host is required");
     }
@@ -149,13 +220,9 @@ pub async fn start(cfg: Config) -> Result<Share> {
     let listener = listen(&cfg.host, cfg.port).await?;
     let port = listener.local_addr()?.port();
     let (key, write) = (random_token(), Arc::new(AtomicBool::new(cfg.allow_write)));
+    let place = Place::new(root, cfg.private);
     let site = Site {
-        dav: DavHandler::builder()
-            .filesystem(LocalFs::new(&root, true, false, false))
-            .locksystem(MemLs::new())
-            .strip_prefix("/dav")
-            .build_handler(),
-        root: root.clone(),
+        place: place.clone(),
         local: is_loopback(&cfg.host),
         username: cfg.username.clone(),
         password: cfg.password.clone(),
@@ -165,7 +232,7 @@ pub async fn start(cfg: Config) -> Result<Share> {
     };
     let app = Router::new().fallback(route).with_state(Arc::new(site));
     Ok(Share {
-        root,
+        place,
         host: cfg.host,
         port,
         tls: tls.is_some(),
@@ -233,8 +300,7 @@ fn likeliest_first(mut found: Vec<(String, String)>, main: Option<String>) -> Ve
 }
 
 struct Site {
-    dav: DavHandler,
-    root: PathBuf,
+    place: Swap,
     /// Whether only this machine is to reach it.
     local: bool,
     username: String,
@@ -243,6 +309,10 @@ struct Site {
     write: Arc<AtomicBool>,
     wrong: Semaphore,
 }
+
+/// What a page says it's of.
+const FOLDER: &str = "x-godl-folder";
+const OTHER_FOLDER: &str = "Another folder is shared here now: reload the page.";
 
 /// Holds the key for who opened [`Share::link`].
 const COOKIE: &str = "godl_share";
@@ -284,23 +354,29 @@ async fn route(State(site): State<Arc<Site>>, method: Method, uri: Uri, headers:
     if let Some(refused) = site.refuse(&method, &uri, &headers).await {
         return refused;
     }
+    let place = site.place.read().unwrap().clone();
+    // Else a page left open would add to this folder, or delete in it, what
+    // was meant for the one before.
+    if headers.get(FOLDER).is_some_and(|f| f.as_bytes() != place.id.as_bytes()) {
+        return text(StatusCode::GONE, OTHER_FOLDER);
+    }
     let reading = matches!(*req.method(), Method::GET | Method::HEAD);
     match req.uri().path() {
         "/" if reading => {
             let dir = Query::<HashMap<String, String>>::try_from_uri(req.uri()).ok().and_then(|mut q| q.remove("dir")).unwrap_or_default();
-            let page = move || page::show(&site.root, dir.trim_matches('/'), site.write.load(Relaxed));
+            let page = move || page::show(&place, dir.trim_matches('/'), site.write.load(Relaxed));
             tokio::task::spawn_blocking(page).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
-        "/zip" if req.method() == Method::POST => zip(&site.root, req.into_body()).await,
+        "/zip" if req.method() == Method::POST => zip(place, req.into_body()).await,
         "/" | "/zip" => text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
         "/dav" => Redirect::permanent("/dav/").into_response(),
-        p if p.starts_with("/dav/") => dav(&site, req).await,
+        p if p.starts_with("/dav/") => dav(&site, &place, req).await,
         p if reading && p.starts_with(page::FILES) => page::file(&p[page::FILES.len()..]),
         _ => text(StatusCode::NOT_FOUND, "not found"),
     }
 }
 
-async fn dav(site: &Site, req: Request) -> Response {
+async fn dav(site: &Site, place: &Place, req: Request) -> Response {
     let method = req.method().as_str();
     // Lists what's allowed, so a method nobody thought of isn't.
     if !site.write.load(Relaxed) && !matches!(method, "GET" | "HEAD" | "OPTIONS" | "PROPFIND") {
@@ -314,11 +390,16 @@ async fn dav(site: &Site, req: Request) -> Response {
             Err(_) => dav_path(d),
         });
         // A folder copied into itself would never end.
-        if from.is_empty() || to.is_some_and(|to| to.starts_with(&from)) {
+        if from.is_empty() || to.as_ref().is_some_and(|to| to.starts_with(&from)) {
             return text(StatusCode::FORBIDDEN, "not on the shared folder itself, nor from a folder into itself");
         }
+        // It would lose all but that, or have it where it's shown.
+        let holds = |p: &Vec<String>| resolve(&place.root, &p.join("/")).is_some_and(|p| disk::wait(|| place.private.within(&p)));
+        if holds(&from) || to.is_some_and(|to| holds(&to)) {
+            return text(StatusCode::FORBIDDEN, "godl keeps its own things in that folder");
+        }
     }
-    site.dav.handle(req).await.map(Body::new)
+    place.dav.handle(req).await.map(Body::new)
 }
 
 /// The parts of a path under /dav/, however it was written.
@@ -350,7 +431,7 @@ fn resolve(root: &Path, rel: &str) -> Option<PathBuf> {
 }
 
 /// Names Windows opens as a device or another stream of a file.
-fn special(name: &str) -> bool {
+pub fn special(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end().to_uppercase();
     let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && !n.starts_with('0'));
     name.contains(':')
@@ -362,17 +443,19 @@ fn special(name: &str) -> bool {
 /// Streams the chosen files and folders as a zip, staging nothing on disk:
 /// each `f` of the form, or everything in its `dir`. One file by itself is
 /// sent as it is.
-async fn zip(root: &Path, body: Body) -> Response {
+async fn zip(place: Arc<Place>, body: Body) -> Response {
     let Ok(form) = axum::body::to_bytes(body, MAX_FORM).await else {
         return text(StatusCode::BAD_REQUEST, "bad form");
     };
     let (mut chosen, mut dir) = (vec![], None);
+    let root = &place.root;
     for (k, v) in url::form_urlencoded::parse(&form) {
         // Forms end lines like this, even one within a name.
         let v = v.trim_matches('/').replace("\r\n", "\n");
         match &*k {
             "f" => chosen.push(v),
             "dir" => dir = Some(v),
+            "at" if v != place.id => return text(StatusCode::GONE, OTHER_FOLDER),
             _ => {}
         }
     }
@@ -381,7 +464,7 @@ async fn zip(root: &Path, body: Body) -> Response {
     }
     let last = |path: &str| path.rsplit('/').next().filter(|n| !n.is_empty()).map_or_else(|| page::name(root), String::from);
     if let [one] = &chosen[..]
-        && let Some(path) = resolve(root, one)
+        && let Some(path) = place.find(one)
         && tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file())
     {
         let mut r = httpserve::file(&Method::GET, &HeaderMap::new(), &path).await;
@@ -394,9 +477,8 @@ async fn zip(root: &Path, body: Body) -> Response {
         _ => "godl-download".into(),
     };
     let (tx, mut rx) = mpsc::channel(4);
-    let root = root.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        if let Err(e) = write_zip(&root, &chosen, dir.as_deref(), Pipe(tx.clone())) {
+        if let Err(e) = write_zip(&place, &chosen, dir.as_deref(), Pipe(tx.clone())) {
             // Cuts the response short, so it doesn't pass for a whole one.
             let _ = tx.blocking_send(Err(io::Error::other(e)));
         }
@@ -428,15 +510,15 @@ impl Write for Pipe {
     }
 }
 
-fn write_zip(root: &Path, chosen: &[String], dir: Option<&str>, out: Pipe) -> Result<()> {
+fn write_zip(place: &Place, chosen: &[String], dir: Option<&str>, out: Pipe) -> Result<()> {
     let mut zip = zip::ZipWriter::new_stream(io::BufWriter::with_capacity(128 * 1024, out));
     let mut added = HashSet::new();
     let paths = match dir.filter(|_| chosen.is_empty()) {
-        Some(dir) => resolve(root, dir).map_or(Ok(vec![]), |d| inside(&d))?,
-        None => chosen.iter().filter_map(|rel| resolve(root, rel)).collect(),
+        Some(dir) => place.find(dir).map_or(Ok(vec![]), |d| inside(&d))?,
+        None => chosen.iter().filter_map(|rel| place.find(rel)).collect(),
     };
     for path in paths {
-        add_to_zip(&mut zip, root, &path, true, &mut added)?;
+        add_to_zip(&mut zip, place, &path, true, &mut added)?;
     }
     zip.finish()?;
     Ok(())
@@ -456,11 +538,15 @@ fn leads_up(path: &Path, root: &Path) -> bool {
 
 fn add_to_zip<W: Write>(
     zip: &mut zip::ZipWriter<zip::write::StreamWriter<W>>,
-    root: &Path,
+    place: &Place,
     path: &Path,
     chosen: bool,
     added: &mut HashSet<String>,
 ) -> Result<()> {
+    let root = &place.root;
+    if place.private.hides_entry(path) {
+        return Ok(());
+    }
     let link = fs::symlink_metadata(path)?.is_symlink();
     let Ok(m) = fs::metadata(path) else { return Ok(()) };
     if m.is_dir() {
@@ -469,7 +555,7 @@ fn add_to_zip<W: Write>(
         if link && (!chosen || leads_up(path, root)) {
             return Ok(());
         }
-        return inside(path)?.iter().try_for_each(|p| add_to_zip(zip, root, p, false, added));
+        return inside(path)?.iter().try_for_each(|p| add_to_zip(zip, place, p, false, added));
     }
     if !m.is_file() {
         return Ok(());
@@ -504,6 +590,8 @@ mod tests {
     fn cfg(root: &Path) -> Config {
         Config {
             root: root.into(),
+            private: Private::default(),
+            whole: false,
             username: String::new(),
             password: String::new(),
             allow_write: false,
@@ -873,5 +961,132 @@ mod tests {
         for (cert, key) in [(key.clone(), key), (cert.clone(), cert.clone()), (cert, "/nope".into())] {
             assert!(start(Config { tls_files: Some((cert, key)), ..cfg(d.path()) }).await.is_err());
         }
+    }
+
+    fn files_in(zip: Bytes) -> Vec<String> {
+        let z = zip::ZipArchive::new(io::Cursor::new(zip)).unwrap();
+        z.file_names().map(|n| n.unwrap().to_string()).collect()
+    }
+
+    /// Whatever is shared, godl's own folder isn't, by no way there is.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn godls_own_folder_is_never_shared() {
+        let d = tree();
+        let own = d.path().join("docs/godl");
+        fs::create_dir_all(own.join("bin")).unwrap();
+        fs::write(own.join("godl.db"), "s3cret").unwrap();
+        for (to, link) in [("docs/godl", "sneaky"), ("docs/godl/godl.db", "sneaky.db"), ("docs", "all")] {
+            std::os::unix::fs::symlink(d.path().join(to), d.path().join(link)).unwrap();
+        }
+        let private = Private::new(&[d.path().join("sneaky")]);
+        for inside in ["docs/godl", "docs/godl/bin", "sneaky"] {
+            let c = Config { private: private.clone(), whole: true, ..cfg(&d.path().join(inside)) };
+            assert!(failed(c).await.contains("its own things"), "{inside}");
+        }
+        let share = start(Config { private, allow_write: true, ..cfg(d.path()) }).await.unwrap();
+        let base = share.urls().remove(0);
+        let send = async |method: &str, path: &str, to: &str| {
+            let to = format!("{}{to}", base.trim_end_matches('/'));
+            let r = http().request(method.parse().unwrap(), format!("{base}{path}"));
+            let r = if method == "PROPFIND" { r.header("depth", "1") } else { r.header("destination", to) };
+            let r = r.body(if method == "PUT" { "x" } else { "" }).send().await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        };
+        for path in [
+            "docs/godl",
+            "docs/godl/godl.db",
+            "sneaky/godl.db",
+            "sneaky.db",
+            "all/godl/godl.db",
+            "docs/%67odl/godl.db",
+            "docs/./godl//godl.db",
+        ] {
+            for method in ["GET", "PROPFIND"] {
+                let (status, text) = send(method, &format!("dav/{path}"), "").await;
+                assert!(status == 404 && !text.contains("s3cret"), "{method} {path}: {status}");
+            }
+            for (method, to) in [("DELETE", ""), ("COPY", "/dav/stolen"), ("MOVE", "/dav/stolen")] {
+                assert!(send(method, &format!("dav/{path}"), to).await.0 >= 400, "{method} {path}");
+            }
+            assert!(send("PUT", &format!("dav/{path}"), "").await.0 >= 400, "{path}");
+        }
+        for dir in ["", "docs/", "all/"] {
+            let (status, list) = send("PROPFIND", &format!("dav/{dir}"), "").await;
+            assert!(status == 207 && !list.contains("godl") && !list.contains("sneaky"), "{list}");
+            let (_, page) = send("GET", &format!("?dir={}", dir.trim_end_matches('/')), "").await;
+            assert!(!page.contains("<b>godl") && !page.contains("<b>sneaky"), "{dir}");
+        }
+        assert!(send("GET", "?dir=docs/godl", "").await.0 >= 400 && send("GET", "?dir=sneaky", "").await.0 >= 400);
+        // Nor can it be carried off or buried with what it's in.
+        for (method, from, to) in [
+            ("MOVE", "docs", "/dav/new"),
+            ("DELETE", "docs", ""),
+            ("COPY", "docs", "/dav/new"),
+            ("MOVE", "photos", "/dav/docs"),
+            ("PUT", "docs/godl/new", ""),
+        ] {
+            assert!(send(method, &format!("dav/{from}"), to).await.0 >= 400, "{method} {from}");
+        }
+        assert!(own.join("godl.db").exists() && !own.join("new").exists() && !d.path().join("new").exists());
+        assert_eq!((send("COPY", "dav/photos", "/dav/docs/photos").await.0, d.path().join("docs/photos").is_dir()), (201, true));
+        for form in ["dir=", "f=docs&f=sneaky&f=sneaky.db&f=all", "f=docs/godl/godl.db", "f=sneaky.db", "dir=sneaky"] {
+            let r = http().post(format!("{base}zip")).body(form).send().await.unwrap().bytes().await.unwrap();
+            let all = files_in(r);
+            assert!(all.iter().all(|f| !f.contains("godl") && !f.contains("sneaky")), "{form}: {all:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sharing_it_all_has_to_be_meant() {
+        let home = paths::home_dir().unwrap();
+        let e = start(cfg(&home)).await.err().unwrap();
+        assert!(e.is::<Whole>(), "{e:#}");
+        assert!(start(Config { whole: true, ..cfg(&home) }).await.is_ok());
+    }
+
+    /// Another folder at the same address: what's on its way ends where it
+    /// began, and a page from before can't change what's shared now.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sharing_another_folder_meanwhile() {
+        let (a, b) = (tree(), tree());
+        fs::write(b.path().join("docs/a.txt"), "the other a").unwrap();
+        let share = start(Config { allow_write: true, ..cfg(a.path()) }).await.unwrap();
+        let base = share.urls().remove(0);
+        let id = async || {
+            let page = http().get(&base).send().await.unwrap().text().await.unwrap();
+            regex::Regex::new("id=\"at\" value=\"([^\"]+)\"").unwrap().captures(&page).unwrap()[1].to_string()
+        };
+        let before = id().await;
+        let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(1);
+        let up = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|b| (b, rx)) });
+        let upload = tokio::spawn(http().put(format!("{base}dav/docs/up.txt")).body(reqwest::Body::wrap_stream(up)).send());
+        tx.send(Ok("half ".into())).await.unwrap();
+        for _ in 0..500 {
+            if a.path().join("docs/up.txt").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(share.set_root(&b.path().join("nope"), false).is_err() && share.root() == a.path());
+        share.set_root(b.path(), false).unwrap();
+        tx.send(Ok("whole".into())).await.unwrap();
+        drop(tx);
+        assert_eq!(upload.await.unwrap().unwrap().status(), 201);
+        assert_eq!(fs::read_to_string(a.path().join("docs/up.txt")).unwrap(), "half whole");
+        assert!(!b.path().join("docs/up.txt").exists());
+
+        let now = id().await;
+        assert_ne!(before, now);
+        let send = async |method: &str, id: &str| {
+            let r = http().request(method.parse().unwrap(), format!("{base}dav/docs/a.txt")).header("x-godl-folder", id);
+            r.body(if method == "PUT" { "new" } else { "" }).send().await.unwrap().status().as_u16()
+        };
+        assert_eq!((send("DELETE", &before).await, send("PUT", &before).await), (410, 410));
+        assert_eq!(fs::read_to_string(b.path().join("docs/a.txt")).unwrap(), "the other a");
+        let zip = async |id: &str| http().post(format!("{base}zip")).body(format!("at={id}&f=docs/a.txt")).send().await.unwrap();
+        assert_eq!(zip(&before).await.status(), 410);
+        assert_eq!(zip(&now).await.text().await.unwrap(), "the other a");
+        assert_eq!(send("DELETE", &now).await, 204);
     }
 }

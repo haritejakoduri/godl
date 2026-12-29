@@ -82,8 +82,8 @@ enum Command {
     Pause(jobs::IdOrAll),
     /// Resume a paused (or failed) job from where it left off, or all that are paused
     Resume(jobs::IdOrAll),
-    /// Reinitiate a job from scratch
-    Retry(jobs::Id),
+    /// Reinitiate a job from scratch, or all that a video site refused
+    Retry(jobs::Retry),
     /// Cancel a job
     Cancel(jobs::Id),
     /// Remove a job from the list
@@ -274,7 +274,7 @@ async fn dispatch(c: Command) -> Result<()> {
         Command::Status => tui::run().await,
         Command::Pause(j) => j.run((Cmd::Pause, Cmd::PauseAll), "paused").await,
         Command::Resume(j) => j.run((Cmd::Resume, Cmd::ResumeAll), "resumed").await,
-        Command::Retry(j) => j.run(Cmd::Retry, "retried").await,
+        Command::Retry(j) => j.run().await,
         Command::Cancel(j) => j.run(Cmd::Cancel, "canceled").await,
         Command::Remove(a) => a.run().await,
         Command::List => jobs::list().await,

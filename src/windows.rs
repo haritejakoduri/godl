@@ -4,30 +4,43 @@ use std::{
     ffi::OsString,
     fs::File,
     io,
-    os::windows::{ffi::OsStringExt, io::AsRawHandle},
-    path::PathBuf,
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        io::AsRawHandle,
+    },
+    path::{Path, PathBuf},
     ptr, thread,
     time::Duration,
 };
 
 use windows_sys::Win32::{
+    Storage::FileSystem::{GetDiskFreeSpaceExW, GetLogicalDrives, GetVolumeInformationW},
     System::{Com::CoTaskMemFree, IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE, LibraryLoader::GetModuleHandleW},
     UI::{
         Shell::{
-            FOLDERID_Downloads, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_LARGE_ICON, NIIF_USER, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
-            SHGetKnownFolderPath, Shell_NotifyIconW,
+            FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, NIF_ICON, NIF_INFO, NIF_TIP,
+            NIIF_LARGE_ICON, NIIF_USER, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, SHGetKnownFolderPath, Shell_NotifyIconW,
         },
         WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE, LoadIconW},
     },
 };
 
-/// Where Downloads really is: Explorer lets people move it to another drive.
-pub fn known_downloads_dir() -> Option<PathBuf> {
+/// Where Downloads and the like really are: Explorer lets people move them to
+/// another drive.
+pub fn known_folder(name: &str) -> Option<PathBuf> {
+    let id = match name {
+        "Downloads" => FOLDERID_Downloads,
+        "Documents" => FOLDERID_Documents,
+        "Music" => FOLDERID_Music,
+        "Pictures" => FOLDERID_Pictures,
+        "Videos" => FOLDERID_Videos,
+        _ => return None,
+    };
     let mut p = ptr::null_mut();
     // SAFETY: on success `p` is a NUL-terminated string that's ours to free,
     // which is right on failure too.
     unsafe {
-        let ok = SHGetKnownFolderPath(&FOLDERID_Downloads, 0, ptr::null_mut(), &mut p) == 0;
+        let ok = SHGetKnownFolderPath(&id, 0, ptr::null_mut(), &mut p) == 0;
         let dir = (ok && !p.is_null()).then(|| {
             let len = (0..).take_while(|&i| *p.add(i) != 0).count();
             OsString::from_wide(std::slice::from_raw_parts(p, len)).into()
@@ -35,6 +48,39 @@ pub fn known_downloads_dir() -> Option<PathBuf> {
         CoTaskMemFree(p.cast());
         dir
     }
+}
+
+fn wide(p: &Path) -> Vec<u16> {
+    p.as_os_str().encode_wide().chain([0]).collect()
+}
+
+/// How much more can be saved there.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    let (dir, mut free) = (wide(dir), 0);
+    // SAFETY: a NUL-terminated string, a number to fill in, and two that
+    // needn't be.
+    unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut free, ptr::null_mut(), ptr::null_mut()) != 0 }.then_some(free)
+}
+
+/// The drives with something in them, named as in Explorer: "Films (D:)".
+pub fn drives() -> Vec<(String, PathBuf)> {
+    // SAFETY: it takes nothing.
+    let there = unsafe { GetLogicalDrives() };
+    let letters = (0..26).filter(|i| there & (1 << i) != 0).map(|i| char::from(b'A' + i));
+    let drive = |letter: char| {
+        let root = PathBuf::from(format!("{letter}:\\"));
+        let mut label = [0u16; 261];
+        let at = wide(&root);
+        // SAFETY: a NUL-terminated string and a buffer with its length; the
+        // rest may be left out. It fails for a card reader without a card.
+        let ok = unsafe {
+            let (none, no) = (ptr::null_mut(), ptr::null_mut());
+            GetVolumeInformationW(at.as_ptr(), label.as_mut_ptr(), label.len() as u32, none, none, none, no, 0) != 0
+        };
+        let label = String::from_utf16_lossy(&label[..label.iter().position(|c| *c == 0).unwrap_or(0)]);
+        ok.then(|| (if label.is_empty() { format!("{letter}:") } else { format!("{label} ({letter}:)") }, root))
+    };
+    letters.filter_map(drive).collect()
 }
 
 /// Lets a file written out of order take only the space of what's in it;

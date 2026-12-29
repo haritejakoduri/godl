@@ -2498,7 +2498,7 @@ function openShare() {
 function renderShareForm() {
   const locked = sharing.who === 'password';
   $('share-folder-name').textContent = folderName(sharing.dir);
-  choices($('share-who'), [['password', 'With a password'], ['open', 'Anyone nearby'], ['local', 'Only this ' + thisThing()]], sharing.who, (v) => { sharing.who = v; renderShareForm(); });
+  choices($('share-who'), [['password', 'With a password'], ['open', 'Anyone nearby'], ['local', inApp() ? 'Only this ' + thisThing() : 'Only this computer']], sharing.who, (v) => { sharing.who = v; renderShareForm(); });
   $('share-who-says').textContent = { password: '', open: 'Anyone on your network can open it, without a password.', local: 'Only what runs on this ' + thisThing() + ' can open it.' }[sharing.who];
   $('share-pass-field').hidden = $('share-user-field').hidden = !locked;
 }

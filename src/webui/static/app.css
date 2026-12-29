@@ -161,7 +161,7 @@ body {
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
-[hidden], .app .not-app, html:not(.app) body:not(.ios) .only-app, .ios .not-ios, body:not(.ios) .only-ios { display: none !important; }
+[hidden], .app .not-app, body:not(.app) .only-app, .ios .not-ios, body:not(.ios) .only-ios { display: none !important; }
 h1, h2, p, ul, dl, dd, fieldset, legend { margin: 0; padding: 0; border: 0; }
 ul { list-style: none; }
 h1, h2:focus, h1:focus { outline: 0; }
@@ -659,6 +659,7 @@ button.x { text-align: left; }
 #kinds { padding: 6px 0; }
 .foot-note { max-width: 640px; margin: 20px auto 0; padding: 0 6px; font-size: 14px; color: #fff; }
 .foot-note a { color: inherit; }
+#leaving, #watch-following .foot-note { margin-left: 0; }
 
 /* ---------- what comes over the page ---------- */
 

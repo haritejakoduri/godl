@@ -92,6 +92,12 @@ async fn the_settings_page() {
     let now = rig.settings();
     assert!(now.webui_https && now.webui_password == "hunter2" && now.torbox_api_key == "key-1");
 
+    // A page from before there was a choice doesn't undo it.
+    s["follow_hours"] = 6.into();
+    assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.1["follow_hours"], 6);
+    s.as_object_mut().unwrap().remove("follow_hours");
+    assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.1["follow_hours"], 6);
+
     s["torbox_key_clear"] = true.into();
     s["global_rate_limit"] = "fast".into();
     assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.0, 400);
@@ -512,4 +518,80 @@ async fn the_browser_button_can_add_downloads_and_no_more() {
         reqwest::Client::new().request(reqwest::Method::OPTIONS, format!("http://127.0.0.1:{}/button/add", port + 2)).header("origin", EXT);
     let r = r.send().await.unwrap();
     assert_eq!((r.status().as_u16(), &r.headers()["access-control-allow-origin"]), (204, &EXT.parse().unwrap()));
+}
+
+const HLS: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\na.ts\n";
+const CHANNELS: &str = "#EXTM3U\n#EXTINF:-1,One\nhttp://s.test/1.m3u8\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playlist_is_told_from_a_file() {
+    let rig = rig().await;
+    let b = web(&rig).await;
+    let srv = serve(|r| match r.path.as_str() {
+        "/film.m3u8" => Reply::ok(HLS),
+        "/get.php" | "/tv.m3u8" => Reply::ok(CHANNELS),
+        "/opaque" => Reply::ok(HLS).with("Content-Type", "application/vnd.apple.mpegurl"),
+        _ => Reply::ok("data"),
+    })
+    .await;
+    let form = |auto, kind: &str, paths: &[&str]| AddForm {
+        kind: kind.into(),
+        auto,
+        links: paths.iter().map(|p| srv.url(p)).collect(),
+        output: paths::to_string(&rig.out("")),
+        ..Default::default()
+    };
+    let cmds = async |f: AddForm| f.requests().await.map(|all| all.iter().map(|r| r.cmd).collect::<Vec<_>>()).map_err(|e| e.to_string());
+    use Cmd::{AddSocial, AddUrl};
+    assert_eq!(cmds(form(true, "url", &["/a.bin", "/film.m3u8", "/opaque"])).await.unwrap(), [AddUrl, AddSocial, AddSocial]);
+    assert_eq!(cmds(form(true, "social", &["/film.m3u8", "/watch?v=1"])).await.unwrap(), [AddSocial, AddSocial]);
+    assert_eq!(cmds(form(false, "url", &["/film.m3u8"])).await.unwrap(), [AddUrl], "chosen by hand");
+    for (kind, path) in [("url", "/get.php?username=me&password=secret&type=m3u"), ("social", "/tv.m3u8")] {
+        let e = cmds(form(true, kind, &[path])).await.unwrap_err();
+        assert!(e.contains("a list of TV channels") && !e.contains("secret"), "{e}");
+        let look = json!({ "type": kind, "auto": true, "links": [srv.url(path)] });
+        assert_eq!(b.call("POST", "/api/preview", look).await.1["playlist"], "channels");
+    }
+}
+
+/// What the browser that started a download saves of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_download_is_saved_by_the_browser() {
+    let rig = rig().await;
+    let b = web(&rig).await;
+    let put = |name: &str| {
+        let p = rig.out(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, name).unwrap();
+        paths::to_string(&p)
+    };
+    let mut j = Job::new("z".into(), JobType::Url, "https://a.test/a b.zip".into(), put("a b.zip"));
+    j.options.unpacked = vec![paths::to_string(&rig.out("a b"))];
+    put("a b/1.txt");
+    put("a b/2.txt");
+    rig.store.create_job(&mut j).unwrap();
+    let list = async || b.call("GET", "/api/jobs/z/saves", Value::Null).await;
+    assert_eq!(list().await, (200, json!({ "ready": false, "count": 0, "files": [] })));
+    rig.store.modify_job("z", |j| j.status = JobStatus::Completed).unwrap();
+    assert_eq!(list().await.1["files"], json!([{ "name": "a b.zip", "size": 7 }]));
+    let get = async |name: &str| {
+        let url = reqwest::Url::parse_with_params(&format!("{}/api/jobs/z/save", b.base), [("file", name)]).unwrap();
+        reqwest::Client::new().get(url).header("cookie", &b.cookie).send().await.unwrap()
+    };
+    let r = get("a b.zip").await;
+    assert_eq!(r.headers()["content-disposition"], "attachment; filename*=UTF-8''a%20b%2Ezip");
+    assert_eq!(r.text().await.unwrap(), "a b.zip");
+    for bad in ["../../data.db", "/etc/passwd", "", "a b/1.txt"] {
+        assert_eq!(get(bad).await.status(), 404, "{bad}");
+    }
+    // Deleted once it was unpacked, there's what came out of it.
+    std::fs::remove_file(rig.out("a b.zip")).unwrap();
+    assert_eq!(list().await.1["count"], 2);
+    assert_eq!(get("a b/2.txt").await.text().await.unwrap(), "a b/2.txt");
+    for i in 0..30 {
+        put(&format!("a b/more {i}.txt"));
+    }
+    let (_, r) = list().await;
+    assert_eq!((r["count"].as_u64(), r["files"].as_array().unwrap().len()), (Some(32), 20));
+    assert_eq!(b.call("GET", "/api/jobs/none/saves", Value::Null).await.0, 404);
 }

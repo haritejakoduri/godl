@@ -357,6 +357,8 @@ pub struct Settings {
     pub sort: bool,
     #[serde(deserialize_with = "nullable")]
     pub sort_folders: BTreeMap<String, String>,
+    /// How many hours apart followed channels are looked at, 1 to 24.
+    pub follow_hours: i64,
 }
 
 impl Default for Settings {
@@ -388,6 +390,7 @@ impl Default for Settings {
             unpack_clean: false,
             sort: false,
             sort_folders: BTreeMap::new(),
+            follow_hours: 1,
         }
     }
 }
@@ -442,7 +445,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 24] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 25] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -469,6 +472,7 @@ impl Settings {
             ("unpack_clean", &mut self.unpack_clean),
             ("sort", &mut self.sort),
             ("sort_folders", &mut self.sort_folders),
+            ("follow_hours", &mut self.follow_hours),
         ]
     }
 }
@@ -944,6 +948,7 @@ mod tests {
             webui_password: "p".into(),
             show_tray: false,
             sort_folders: [("film".into(), "/films".into())].into(),
+            follow_hours: 6,
             ..Default::default()
         };
         s.save_settings(&want).unwrap();

@@ -9,6 +9,7 @@
 #follow-all .x b, #follow-videos .x b { word-break: normal; }
 #follow-videos .x b { -webkit-line-clamp: 2; }
 #follow-videos .rb.kept { color: var(--go); }
+.follow-again[aria-busy="true"] .i { animation: turn 1.1s linear infinite; }
 #watch-follow > .card { margin: 0 0 12px; }
 #follow-none { padding: 26px 20px; text-align: center; }
 #follow-none p { margin: 0 0 16px; }

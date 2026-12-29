@@ -430,10 +430,16 @@
 
   <section class="gl card set" aria-labelledby="h-here">
     <h2 id="h-here">Once it’s here</h2>
+    <label class="line" id="l-save" hidden><b>Save it on this device too<small>What you start here, while this page is open.</small></b><input type="checkbox" id="s-save"><i class="sw"></i></label>
     <label class="line"><b>Unpack ZIP, RAR and 7z<small>Into a folder of its own, beside it.</small></b><input type="checkbox" id="s-unpack"><i class="sw"></i></label>
     <label class="line"><b>Delete the archive afterwards<small>If it could be unpacked.</small></b><input type="checkbox" id="s-clean"><i class="sw"></i></label>
     <label class="line"><b>Sort into folders<small>Videos, music, documents and so on.</small></b><input type="checkbox" id="s-sort"><i class="sw"></i></label>
     <a class="line" id="to-folders" href="#settings/folders"><b>Choose the folders</b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
+  </section>
+
+  <section class="gl card set not-ios" aria-labelledby="h-follow">
+    <h2 id="h-follow">Channels you follow</h2>
+    <div class="line slide"><label for="s-follow"><b>Look for new videos</b><em id="s-follow-says"></em></label><div class="tube"><i id="s-follow-fill"></i><input type="range" id="s-follow" min="1" max="24" step="1"></div></div>
   </section>
 
   <section class="gl card set" aria-labelledby="h-net">
@@ -594,5 +600,6 @@
 <script src="tv.js"></script>
 <script src="cast.js"></script>
 <script src="devices.js"></script>
+<script src="save.js"></script>
 </body>
 </html>

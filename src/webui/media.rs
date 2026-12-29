@@ -1,6 +1,6 @@
 //! What's inside a file, and the ffmpeg command lines that repackage it
-//! for a browser. The picture is only ever copied: a remux takes a few
-//! percent of one core, an encode takes all of several.
+//! for a browser. The picture is copied wherever it can be: a remux takes a
+//! few percent of one core, an encode takes all of several.
 
 use std::{
     collections::HashMap,
@@ -309,12 +309,61 @@ impl Args {
     /// Opens an input of `src`'s at `seek` seconds. Before -i that's a
     /// jump to a keyframe; after, it would decode all the way there.
     fn open(&mut self, src: &Source, input: &str, seek: f64) -> &mut Self {
+        self.open_at(src, input, seek, To::Time)
+    }
+
+    fn open_at(&mut self, src: &Source, input: &str, mut seek: f64, to: To) -> &mut Self {
         self.options(src);
+        if seek > 0.0 && to != To::Time {
+            // With frames out of order it goes back a little further than
+            // it's told, and so past the very keyframe that's meant.
+            seek += 0.2;
+        }
+        if seek > 0.0 && to == To::KeyframeWithSound {
+            self.add(["-noaccurate_seek"]);
+        }
         if seek > 0.0 {
             self.add(["-ss", &format!("{seek:.3}")]);
         }
         self.add(["-i", input])
     }
+
+    /// The picture as it is.
+    fn copy_picture(&mut self, v: &Video) -> &mut Self {
+        self.add(["-c:v", "copy"]);
+        if v.codec == "hevc" {
+            // ffmpeg's default tag, hev1, plays nowhere.
+            self.add(["-tag:v", "hvc1"]);
+        }
+        self
+    }
+
+    /// The picture as what everything plays, after `filter`.
+    fn convert(&mut self, filter: &str) -> &mut Self {
+        let size = "scale=w=min(1920\\,iw):h=min(1080\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2";
+        self.add(["-vf", &format!("{size}{filter},format=yuv420p"), "-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]).add([
+            "-maxrate",
+            "10M",
+            "-bufsize",
+            "20M",
+            "-profile:v",
+            "high",
+            "-level:v",
+            "4.1",
+        ])
+    }
+}
+
+/// What a jump is to.
+#[derive(Clone, Copy, PartialEq)]
+enum To {
+    /// That very time, for what's converted.
+    Time,
+    /// The keyframe there, for a picture that's copied. The sound begins
+    /// right after.
+    Keyframe,
+    /// The same, with the sound from there or a little before.
+    KeyframeWithSound,
 }
 
 fn main_input(src: &Source) -> String {
@@ -324,9 +373,9 @@ fn main_input(src: &Source) -> String {
     }
 }
 
-fn ffmpeg(src: &Source, seek: f64) -> Args {
+fn ffmpeg(src: &Source, seek: f64, to: To) -> Args {
     let mut a = Args::default();
-    a.add(["-hide_banner", "-loglevel", "error", "-nostdin"]).open(src, &main_input(src), seek);
+    a.add(["-hide_banner", "-loglevel", "error", "-nostdin"]).open_at(src, &main_input(src), seek, to);
     a
 }
 
@@ -361,19 +410,23 @@ pub fn keyframe_args(src: &Source, t: f64) -> Vec<String> {
 /// The stream the page plays: MP4 in fragments, which needs no seeking
 /// back to finish, from `seek` seconds in and with one audio track. Sound
 /// that isn't AAC is converted, which is cheap; the AC-3 and DTS that
-/// films come with play in no browser.
-pub fn stream_args(src: &Source, info: &Info, audio: usize, seek: f64) -> Vec<String> {
-    let (mut a, sound) = inputs(src, info, audio, seek);
+/// films come with play in no browser. The picture is converted only for
+/// a browser that can't show it, which begins at `seek` exactly.
+pub fn stream_args(src: &Source, info: &Info, audio: usize, seek: f64, convert: bool) -> Vec<String> {
+    let copied = info.video.is_some() && !convert;
+    let (mut a, sound) = inputs(src, info, audio, seek, if copied { To::Keyframe } else { To::Time });
     if let Some(v) = &info.video {
-        a.add(["-map", "0:v:0", "-c:v", "copy"]);
-        if v.codec == "hevc" {
-            // ffmpeg's default tag, hev1, plays nowhere.
-            a.add(["-tag:v", "hvc1"]);
+        a.add(["-map", "0:v:0"]);
+        if convert {
+            // Each fragment is sent only once it's whole.
+            a.convert("").add(["-g", "48"]);
+        } else {
+            a.copy_picture(v);
         }
     }
     if let Some((map, codec)) = sound {
         a.add(["-map", &map, "-c:a"]);
-        if is_aac(codec) {
+        if is_aac(codec) && !convert {
             a.add(["copy"]);
             if in_transport(src) {
                 a.add(["-bsf:a", "aac_adtstoasc"]);
@@ -385,6 +438,49 @@ pub fn stream_args(src: &Source, info: &Info, audio: usize, seek: f64) -> Vec<St
     a.add(["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]);
     fragments(&mut a, src);
     a.add(["pipe:1"]);
+    a.0
+}
+
+/// A film for HLS from `at` on, where a piece of it begins: the same MP4, cut
+/// into pieces by [`super::player`]. Converted, there's a keyframe `every` so
+/// many seconds. Copied, there has to be one at `at`.
+pub fn film_args(src: &Source, info: &Info, audio: usize, at: f64, every: Option<f64>) -> Vec<String> {
+    let to = if every.is_none() { To::KeyframeWithSound } else { To::Time };
+    let (mut a, sound) = inputs(src, info, audio, at, to);
+    match (&info.video, every) {
+        (Some(v), None) => {
+            a.add(["-map", "0:v:0"]).copy_picture(v);
+        }
+        (Some(_), Some(every)) => {
+            a.add(["-map", "0:v:0"]).convert("");
+            a.add(["-g", "1000", "-sc_threshold", "0", "-force_key_frames", &format!("expr:gte(t,n_forced*{every})")]);
+        }
+        // Without a picture there are no keyframes to go by.
+        (None, _) => {
+            a.add(["-frag_duration", "1000000"]);
+        }
+    }
+    if let Some((map, codec)) = sound {
+        a.add(["-map", &map, "-c:a"]);
+        if is_aac(codec) && every.is_none() && !in_transport(src) {
+            a.add(["copy"]);
+        } else {
+            a.add(["aac", "-b:a", "160k", "-ac", "2"]);
+        }
+    }
+    a.add(["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]);
+    a.add(["-movflags", "frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets", "-f", "mp4", "pipe:1"]);
+    a.0
+}
+
+/// Asks ffprobe for the keyframes nearest before each of these.
+pub fn keyframes_args(src: &Source, times: impl Iterator<Item = f64>) -> Vec<String> {
+    let each: Vec<String> = times.map(|t| format!("{t:.0}%+#1")).collect();
+    let mut a = Args::default();
+    a.add(["-v", "error", "-select_streams", "v:0", "-read_intervals", &each.join(",")])
+        .add(["-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"])
+        .options(src)
+        .add([&main_input(src)]);
     a.0
 }
 
@@ -406,10 +502,10 @@ fn fragments(a: &mut Args, src: &Source) {
 
 /// Opens a source, and says where in it the sound asked for is, and what
 /// that's in.
-fn inputs<'a>(src: &'a Source, info: &'a Info, audio: usize, seek: f64) -> (Args, Option<(String, &'a String)>) {
+fn inputs<'a>(src: &'a Source, info: &'a Info, audio: usize, seek: f64, to: To) -> (Args, Option<(String, &'a String)>) {
     // There's only now in a channel.
     let seek = if src.channel.is_some() { 0.0 } else { seek };
-    let mut a = ffmpeg(src, seek);
+    let mut a = ffmpeg(src, seek, to);
     // Out of range falls back to the first.
     let sound = if let Some(t) = src.audio().get(audio).or(src.audio().first()) {
         a.open(src, &t.url, seek);
@@ -442,7 +538,7 @@ impl Pack {
 
     /// Whether its sound can go in without being converted.
     pub fn takes_sound(self, src: &Source, info: &Info, audio: usize) -> bool {
-        inputs(src, info, audio, 0.0).1.is_none_or(|(_, codec)| self.holds(codec))
+        inputs(src, info, audio, 0.0, To::Time).1.is_none_or(|(_, codec)| self.holds(codec))
     }
 }
 
@@ -451,28 +547,14 @@ impl Pack {
 /// play. Only then can subtitles be drawn on it, from the WebVTT file `burn`
 /// where ffmpeg is run.
 pub fn tv_args(src: &Source, info: &Info, audio: usize, seek: f64, pack: Pack, convert: bool, burn: Option<&str>) -> Vec<String> {
-    let (mut a, sound) = inputs(src, info, audio, seek);
+    let copied = info.video.is_some() && !convert;
+    let (mut a, sound) = inputs(src, info, audio, seek, if copied { To::Keyframe } else { To::Time });
     if let Some(v) = &info.video {
         a.add(["-map", "0:v:0"]);
         if convert {
-            let mut filter =
-                "scale=w=min(1920\\,iw):h=min(1080\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2".to_string();
-            if let Some(file) = burn {
-                // Its times are those of the whole film.
-                filter += &format!(",setpts=PTS+{seek:.3}/TB,subtitles={file},setpts=PTS-{seek:.3}/TB");
-            }
-            a.add(["-vf", &format!("{filter},format=yuv420p"), "-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]).add([
-                "-maxrate",
-                "10M",
-                "-bufsize",
-                "20M",
-                "-profile:v",
-                "high",
-                "-level:v",
-                "4.1",
-                "-g",
-                "120",
-            ]);
+            // Its times are those of the whole film.
+            let burn = burn.map(|file| format!(",setpts=PTS+{seek:.3}/TB,subtitles={file},setpts=PTS-{seek:.3}/TB"));
+            a.convert(&burn.unwrap_or_default()).add(["-g", "120"]);
         } else {
             a.add(["-c:v", "copy"]);
             if v.codec == "hevc" && pack == Pack::Mp4 {
@@ -516,7 +598,7 @@ pub fn tv_args(src: &Source, info: &Info, audio: usize, seek: f64, pack: Pack, c
 /// A web link for another player: Matroska with every language in it, so
 /// the choice moves there.
 pub fn remux_args(src: &Source) -> Vec<String> {
-    let mut a = ffmpeg(src, 0.0);
+    let mut a = ffmpeg(src, 0.0, To::Time);
     for t in src.audio() {
         a.open(src, &t.url, 0.0);
     }
@@ -537,7 +619,7 @@ pub fn remux_args(src: &Source) -> Vec<String> {
 /// A channel as one stream that begins anywhere, for another player or to
 /// keep. `at` is how many seconds after others of the same it begins.
 pub fn channel_args(src: &Source, at: f64) -> Vec<String> {
-    let mut a = ffmpeg(src, 0.0);
+    let mut a = ffmpeg(src, 0.0, To::Time);
     a.add(["-map", "0:v:0?", "-map", "0:a?", "-c", "copy", "-max_muxing_queue_size", "4096"]);
     if at > 0.0 {
         a.add(["-output_ts_offset", &format!("{at:.3}")]);
@@ -561,7 +643,7 @@ pub fn keep_args(from: &Path, to: &Path, hevc: bool) -> Vec<String> {
 /// A text subtitle track as WebVTT, timed from the start of the file; the
 /// page shifts it after a seek.
 pub fn subs_args(src: &Source, track: usize) -> Vec<String> {
-    let mut a = ffmpeg(src, 0.0);
+    let mut a = ffmpeg(src, 0.0, To::Time);
     a.add(["-map", &format!("0:s:{track}"), "-f", "webvtt", "pipe:1"]);
     a.0
 }
@@ -605,15 +687,18 @@ mod tests {
         let video = Some(Video { codec: "h264".into(), ..Default::default() });
         let mut info = Info { video, audio: vec![track("aac"), Track { index: 1, ..track("ac3") }], ..Default::default() };
         let src = Source::file("film.mkv".into(), "/films/film.mkv".into());
-        let args = |info: &Info, audio, seek| stream_args(&src, info, audio, seek).join(" ");
+        let args = |info: &Info, audio, seek| stream_args(&src, info, audio, seek, false).join(" ");
         let a = args(&info, 1, 0.0);
         assert!(a.contains("-i /films/film.mkv -map 0:v:0 -c:v copy -map 0:a:1 -c:a aac"), "{a}");
         assert!(!a.contains("-ss") && !a.contains("-reconnect") && a.contains("frag_keyframe+empty_moov"), "{a}");
         let a = args(&info, 0, 61.5);
-        assert!(a.contains("-ss 61.500 -i /films/film.mkv") && a.contains("-map 0:a:0 -c:a copy"), "{a}");
+        assert!(a.contains("-ss 61.700 -i /films/film.mkv") && a.contains("-map 0:a:0 -c:a copy"), "{a}");
         assert!(args(&info, 9, 0.0).contains("-map 0:a:0"));
         info.video.as_mut().unwrap().codec = "hevc".into();
         assert!(args(&info, 0, 0.0).contains("-tag:v hvc1"));
+        let a = stream_args(&src, &info, 0, 61.5, true).join(" ");
+        assert!(a.contains("-ss 61.500") && a.contains("-c:v libx264") && a.contains("-c:a aac"), "{a}");
+        assert!(!a.contains("hvc1"), "{a}");
     }
 
     #[test]
@@ -651,7 +736,7 @@ mod tests {
         let link = Link { user_agent: "UA".into(), audio: tracks, ..Default::default() };
         let src = Source { link: Some(link), ..Source::url("talk".into(), "https://cdn/video".into()) };
         let info = Info { video: Some(Video::default()), ..Default::default() };
-        let a = stream_args(&src, &info, 1, 0.0).join(" ");
+        let a = stream_args(&src, &info, 1, 0.0, false).join(" ");
         assert!(a.contains("-i https://cdn/hi") && !a.contains("https://cdn/en"), "{a}");
         assert!(a.contains("-map 1:a:0 -c:a aac") && a.contains("-user_agent UA"), "{a}");
         let a = remux_args(&src).join(" ");

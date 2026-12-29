@@ -4,7 +4,8 @@
 // the form for a new download, a line in Watch, and pages of their own
 // below that. See src/daemon/follow.rs for what's behind it.
 
-const F = { all: [], mark: null, shown: '', looking: false };
+// `looking` is which of how many it's at, while it looks at them.
+const F = { all: [], mark: null, shown: '', looking: null };
 const followOf = (id) => F.all.find((f) => f.id === id);
 const news = (n) => el('span', { class: 'news-n n', text: n + ' new' });
 
@@ -89,13 +90,16 @@ function openVideo(f, v) {
 
 function renderFollowPage() {
   const f = followOf(here.at[1]), one = !!here.at[1];
+  const again = document.querySelector('.follow-again');
+  if (again) { again.disabled = !F.all.length; again.setAttribute('aria-busy', String(!!F.looking)); }
   if (one && !f) {
     if (F.mark !== null && F.shown) { go('#watch/follow', true); }
     return;
   }
   for (const [id, on] of [['follow-videos', one && f.videos.length], ['follow-set', one], ['follow-all', !one && F.all.length], ['follow-none', !one && !F.all.length]]) $(id).hidden = !on;
   if (one) return renderFollowed(f);
-  $('follow-note').textContent = F.all.length ? 'godl looks for new videos every few hours. Videos from before you followed are left alone.' : '';
+  $('follow-note').textContent = !F.all.length ? '' : F.looking ? 'Looking for new videos' + (F.looking.of > 1 ? ', ' + F.looking.at + ' of ' + F.looking.of : '') + '…'
+    : 'godl looks for new videos ' + everyHours(state.info.settings.follow_hours) + '. Videos from before you followed are left alone.';
   const list = $('follow-all').firstElementChild, key = JSON.stringify(F.all.map((g) => [g.id, g.name, g.picture, g.new, g.auto, g.quality, g.error]));
   if (list.key === key) return;
   list.key = key;
@@ -146,7 +150,8 @@ function leaveFollowed() {
 
 addPage('watch', 'follow', {
   title: ([id]) => (id ? (followOf(id) || { name: 'Following' }).name : 'Following'),
-  tools: ([id]) => [id ? round('More', 'more', (e) => followMenu(e.currentTarget, id), 'gl') : round('Follow another', 'plus', followAnother, 'gl')],
+  tools: ([id]) => (id ? [round('More', 'more', (e) => followMenu(e.currentTarget, id), 'gl')]
+    : [round('Refresh', 'retry', () => lookNow(F.all), 'gl follow-again'), round('Follow another', 'plus', followAnother, 'gl')]),
   open: ([id]) => {
     if (onIphone()) { go('#watch', true); return; }
     if (F.shown && F.shown !== id) leaveFollowed();
@@ -159,20 +164,39 @@ function followMenu(by, id) {
   const f = followOf(id);
   if (!f) return;
   openMenu(by, [
-    { text: 'Look for new videos now', icon: 'retry', do: () => lookNow(f) },
+    { text: 'Look for new videos now', icon: 'retry', do: () => lookNow([f]) },
     { text: 'Open its page', icon: 'open', now: true, do: () => window.open(f.link, '_blank', 'noopener') },
     null,
     { text: 'Stop following', icon: 'close', bad: true, do: () => unfollow(f) },
   ]);
 }
 
-async function lookNow(f) {
-  F.looking = true;
-  renderFollows();
-  const some = await api('POST', 'api/follows/do', { do: 'check', id: f.id }).catch((e) => { toast(e.message, true); });
-  F.looking = false;
+// One after another, as godl does it too: all in one go could take longer
+// than a browser waits for an answer.
+async function lookNow(some) {
+  if (F.looking || !some.length) return;
+  const known = (f) => new Set(f.videos.map((v) => v.id));
+  let fresh = 0, wrong = [];
+  for (const [i, was] of some.entries()) {
+    F.looking = { at: i + 1, of: some.length };
+    // Given up meanwhile.
+    const f = followOf(was.id);
+    if (!f) continue;
+    renderFollows();
+    const had = known(f);
+    try {
+      const [now] = await api('POST', 'api/follows/do', { do: 'check', id: f.id });
+      fresh += now.videos.filter((v) => v.new && !had.has(v.id)).length;
+      F.all = F.all.map((g) => (g.id === now.id ? now : g));
+    } catch (e) { wrong.push([f.name, e.message]); }
+  }
+  F.looking = null;
   await loadFollows();
-  if (some && !some[0].new) toast('Nothing new');
+  renderFollows();
+  const news = fresh ? count(fresh, 'new video') : 'Nothing new';
+  if (!wrong.length) toast(news);
+  else if (some.length === 1) toast(wrong[0][1], true);
+  else toast(news + '. Couldn’t look at ' + (wrong.length === 1 ? wrong[0][0] + ': ' + wrong[0][1] : wrong.length + ' of ' + some.length), true);
 }
 
 async function unfollow(f) {

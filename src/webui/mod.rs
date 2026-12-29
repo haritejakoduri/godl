@@ -132,7 +132,11 @@ impl Gate {
                     return None;
                 }
                 let mut r = text(StatusCode::UNAUTHORIZED, "unauthorized");
-                r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"godl\""));
+                // The browser button looks here first, and has a token of its
+                // own. Asked like the page, its browser would want this password.
+                if !button {
+                    r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"godl\""));
+                }
                 Some(r)
             }
             Auth::Closed => Some(text(StatusCode::NOT_FOUND, "not found")),
@@ -183,6 +187,7 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "cast.css": "text/css; charset=utf-8",
     "devices.js": "text/javascript; charset=utf-8",
     "devices.css": "text/css; charset=utf-8",
+    "save.js": "text/javascript; charset=utf-8",
     // With "nosniff", a browser ignores one served as anything else.
     "manifest.webmanifest": "application/manifest+json",
     "font.woff2": "font/woff2",

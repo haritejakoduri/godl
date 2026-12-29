@@ -1395,7 +1395,7 @@ function openDetail(id) {
   loadDetail();
   $('d-name').focus({ preventScroll: true });
 }
-$('d-back').addEventListener('click', goUp);
+$('d-back').addEventListener('click', () => goUp());
 $('d-close').addEventListener('click', goUp);
 
 const act = (label, name, onclick) => el('button', { type: 'button', class: 'act gl', onclick }, icon(name), label);
@@ -1766,7 +1766,15 @@ function isVideo(link) {
   return !!host && VIDEO_SITES.some((s) => ('.' + host.toLowerCase()).endsWith('.' + s)) && !/\.(jpe?g|png|gif|webp)$/i.test(path);
 }
 const isTorrent = (s) => /^magnet:|\.torrent([?#]|$)/i.test(s);
-const kindOf = (link) => (isTorrent(link) ? 'torrent' : isVideo(link) ? 'social' : 'url');
+// An M3U is either a video in pieces or a list of TV channels. Its address
+// says which it most likely is, until its server has.
+const playlists = new Map();   // link -> 'video', 'channels', or '' for neither
+function guessList(link) {
+  const [, path, query] = /^https?:\/\/[^/?#]+([^?#]*)(\?[^#]*)?/i.exec(link) || [];
+  return /\.m3u8$/i.test(path) ? 'video' : /\.m3u$/i.test(path) || (/\/get\.php$/i.test(path) && /[?&]type=m3u/i.test(query)) ? 'channels' : '';
+}
+const listOf = (link) => (playlists.has(link) ? playlists.get(link) : guessList(link));
+const kindOf = (link) => (isTorrent(link) ? 'torrent' : isVideo(link) || listOf(link) === 'video' ? 'social' : 'url');
 const hostOf = (link) => { const m = /^https?:\/\/(?:[^@/]*@)?(?:www\.)?([^/:?#]+)/i.exec(link); return m ? m[1] : ''; };
 // A link to one video that names the list it's in as well.
 const inList = (link) => /[?&]list=/.test(link) && (/[?&]v=/.test(link) || /^https?:\/\/(www\.)?youtu\.be\/\w/i.test(link));
@@ -1775,6 +1783,8 @@ let kind = 'url';
 let kindChosen = false;   // by hand; until then the links decide
 // One that can't be had on an iPhone, unless the page itself is wanted.
 const isUnfit = (link) => onIphone() && !kindChosen && kindOf(link) === 'social';
+// One list of channels, which belongs in Watch, unless it's wanted as a file.
+const isChannels = (links) => links.length === 1 && !kindChosen && listOf(links[0]) === 'channels';
 const chosen = { preset: 'best', pieces: 4, whole: false, folder: '', via: '', start: '' };
 
 // .torrent files handed over here. godl has them by now, under names of
@@ -1849,9 +1859,10 @@ function forgetOthers(links) {
 
 async function lookUp() {
   const all = newLinks(), link = all.length === 1 ? all[0] : '';
-  const body = { type: kind, links: [link], ...(kind === 'torrent' ? {} : headerFields()) };
+  // Not yet known to be what its address says.
+  const unsure = !kindChosen && !playlists.has(link) && !!guessList(link), body = { type: kind, links: [link], auto: unsure, ...(kind === 'torrent' ? {} : headerFields()) };
   if (kind === 'social') Object.assign(body, { cookies_from_browser: field('new-browser'), single: inList(link) && !chosen.whole });
-  const can = isUnfit(link) ? false : kind === 'torrent' ? isTorrent(link) : /^https?:\/\/[^/]+\.?[^/]*/i.test(link);
+  const can = isUnfit(link) && !unsure ? false : kind === 'torrent' ? isTorrent(link) : /^https?:\/\/[^/]+\.?[^/]*/i.test(link);
   const key = can ? JSON.stringify(body) : '';
   if (key === look.key) return;
   const seq = ++look.seq;
@@ -1868,6 +1879,14 @@ async function lookUp() {
     } else {
       const r = await api('POST', 'api/preview', body);
       if (seq !== look.seq) return;
+      if (unsure || r.playlist) playlists.set(link, r.playlist || '');
+      if (r.playlist === 'channels') say($('new-msg'), '');
+      if (!kindChosen && kindOf(link) !== kind) {
+        kind = kindOf(link);
+        look.what = lookingAt(all);
+      }
+      // Of a video there's more to be known.
+      if (kind === 'social' && r.sizes === undefined) { lookUp(); return; }
       look.of = r;
     }
   } catch (err) {
@@ -1892,7 +1911,11 @@ function renderLook() {
   if (!key) { $('look-pic').replaceChildren(); return; }
   box.classList.toggle('busy', waiting && kind === 'social');
   let what = kind === 'social' ? 'film' : kind === 'torrent' ? 'torrent' : 'file', name = '', about = '';
-  if (waiting) {
+  if (isChannels(newLinks())) {
+    what = 'film';
+    name = 'A list of TV channels';
+    about = hostOf(link);
+  } else if (waiting) {
     name = hostOf(link) || 'This torrent';
     about = kind === 'torrent' && link.startsWith('magnet:') ? 'Asking other people what’s in it. That can take a minute, and you can start without it.' : 'Having a look…';
   } else if (error) {
@@ -1938,11 +1961,11 @@ function renderPick() {
 function renderNew() {
   const links = newLinks(), one = links.length === 1, kinds = links.map(kindOf), of = look.of;
   const unfit = links.filter(isUnfit).length;
-  const mixed = !kindChosen && new Set(kinds).size > 1, some = links.length > 0 || kindChosen;
-  document.querySelectorAll('#new-kind button').forEach((b) => b.setAttribute('aria-checked', String(!mixed && b.dataset.kind === kind)));
+  const mixed = !kindChosen && new Set(kinds).size > 1, some = links.length > 0 || kindChosen, channels = isChannels(links);
+  document.querySelectorAll('#new-kind button').forEach((b) => b.setAttribute('aria-checked', String(!mixed && !channels && b.dataset.kind === kind)));
   const drop = $('new-kind').firstElementChild;
   drop.style.transform = 'translateX(' + Object.keys(KINDS).filter((k) => k !== 'social' || !onIphone()).indexOf(kind) * 100 + '%)';
-  drop.style.opacity = mixed ? 0 : 1;
+  drop.style.opacity = mixed || channels ? 0 : 1;
   const area = $('new-links');
   area.rows = Math.min(6, Math.max(1, area.value.split('\n').length));
   area.style.height = area.rows * 28 + 'px';
@@ -1951,6 +1974,7 @@ function renderNew() {
   const n = (k) => kinds.filter((x) => x === k).length;
   $('new-hint').textContent = mixed ? joined([n('url') && count(n('url'), 'file'), n('social') && count(n('social'), 'video'), n('torrent') && count(n('torrent'), 'torrent')]) + '. ' + (unfit ? NO_VIDEOS : 'Each is fetched its own way.')
     : unfit ? NO_VIDEOS
+    : channels ? 'To keep the list itself, choose File.'
     : links.length > 1 && kind === 'torrent' ? 'Each of these downloads all its files. Add them one at a time to choose.'
       : links.length ? '' : KINDS[kind];
   renderLook();
@@ -1964,7 +1988,8 @@ function renderNew() {
   choices($('qualities'), have.map((p) => [p, p === 'best' && lines ? 'Best · ' + (LINES[lines] || lines + 'p') : QUALITY[p] || p]), chosen.preset, (v) => { chosen.preset = v; renderNew(); });
   choices($('lists'), [[false, 'Only this video'], [true, 'The whole list']], chosen.whole, (v) => { chosen.whole = v; renderNew(); lookUp(); });
   choices($('pieces'), [1, 4, 8, 16].map((v) => [v, String(v)]), chosen.pieces, (v) => { chosen.pieces = v; renderNew(); });
-  $('f-pieces').hidden = !(some && kind === 'url' && !mixed) || !!(of && of.page) || unfit > 0;
+  $('f-pieces').hidden = !(some && kind === 'url' && !mixed) || !!(of && of.page) || unfit > 0 || channels;
+  $('new-folder').parentNode.hidden = $('f-start').hidden = channels;
   $('f-via').hidden = !(kind === 'torrent' || (mixed && n('torrent'))) || !viaChoice();
   choices($('vias'), [['torbox', 'TorBox'], ['p2p', 'Directly']], viaChoice(), (v) => { chosen.via = v; renderNew(); checkCached(); });
   // TorBox torrents aren't seeded from here.
@@ -1996,6 +2021,7 @@ function renderNew() {
   if (onIphone() && start === 'wifi') $('start-says').textContent = 'It starts once you’re on Wi-Fi, while godl is open.';
   if (onIphone() && at) $('start-says').textContent = 'It starts ' + says + ' if godl is open then, or else the next time you open it.';
   $('new-does').textContent = 'Download' + ({ wifi: ' on Wi-Fi', tonight: evening ? ' tonight' : ' at ' + clockTime(startTime('tonight')), time: at ? ' ' + says : ' later' }[start] || '') + what + (size > 0 && start !== 'time' ? ' · ' + bytes(size) : '');
+  if (channels) $('new-does').textContent = 'Add its channels to Watch';
   $('new-submit').disabled = (!!on && !on.length) || (unfit > 0 && unfit === links.length);
   $('new-watch').hidden = !(kind === 'social' && one && !(of && of.count > 1));
   onNew.forEach((hear) => hear());
@@ -2178,7 +2204,7 @@ $('new-folder').addEventListener('click', async () => {
 function newJobs(type, links) {
   // A folder is written with a slash at its end, where a name could be meant.
   const dir = chosen.folder, bare = type === 'url' && dir && !/[\\/]$/.test(dir) && !/\.\w{1,8}$/.test(dir);
-  const body = { type, links, output: bare ? dir + '/' : dir, rate: field('new-rate') };
+  const body = { type, links, auto: !kindChosen, output: bare ? dir + '/' : dir, rate: field('new-rate') };
   const at = startTime(chosen.start);
   Object.assign(body, { now: chosen.start === 'now', wifi: chosen.start === 'wifi', start_at: at ? Math.floor(at / 1000) : 0 });
   if (type === 'social') Object.assign(body, { preset: chosen.preset, single: links.every(inList) && !chosen.whole });
@@ -2197,9 +2223,28 @@ function newJobs(type, links) {
   }
   return body;
 }
+// What hears of downloads this browser has started.
+const onStarted = [];
 function keepBrowser() {
   prefs.watchCookies = field('new-browser');
   savePrefs();
+}
+
+// As the form in Watch does it, with a name of the list's own.
+async function addChannels(link) {
+  const msg = $('new-msg');
+  $('new-submit').disabled = true;
+  say(msg, 'Reading the channels…');
+  try {
+    await api('POST', 'api/tv/lists', { address: link });
+    if (newLinks()[0] === link) { $('new-links').value = ''; linksChanged(); }
+    tv.lists = '';
+    tv.all = null;
+    toast('Your channels are here');
+    if (here.view === 'new') go('#watch', true);
+    else if (here.hash === '#watch') loadTv();
+  } catch (err) { say(msg, err.message, 'err'); }
+  $('new-submit').disabled = false;
 }
 
 $('new-form').addEventListener('submit', async (e) => {
@@ -2207,6 +2252,7 @@ $('new-form').addEventListener('submit', async (e) => {
   const links = newLinks(), msg = $('new-msg');
   if (!links.length) { say(msg, 'Paste a link first.', 'err'); $('new-links').focus(); return; }
   if (chosen.start === 'time' && !startTime('time')) { say(msg, 'Choose the day and the time first.', 'err'); $('start-at').focus(); return; }
+  if (isChannels(links)) { addChannels(links[0]); return; }
   const sorted = new Map();
   for (const l of links) { const k = kindChosen ? kind : kindOf(l); sorted.set(k, [...(sorted.get(k) || []), l]); }
   $('new-submit').disabled = true;
@@ -2219,6 +2265,7 @@ $('new-form').addEventListener('submit', async (e) => {
     try {
       const r = await api('POST', 'api/jobs', newJobs(type, some));
       started += r.started.length;
+      onStarted.forEach((hear) => hear(r.started, true));
       for (const f of r.failed) { failed.push(f.error); stay.push(...(some.length === 1 ? some : [f.source])); }
     } catch (err) { failed.push(err.message); stay.push(...some); }
   }
@@ -2471,6 +2518,7 @@ async function fetchChosen(paths) {
   try {
     const r = await api('POST', 'api/webdav/download', { conn: browse.conn, paths, output: browse.output });
     if (r.failed.length) toast(r.failed.length + ' didn’t start: ' + r.failed[0].error, true);
+    onStarted.forEach((hear) => hear(r.started));
     if (r.started.length) toast(count(r.started.length, 'download') + ' started, into ' + folderName(r.output));
     browse.selected.clear();
     renderChosen();
@@ -2637,6 +2685,8 @@ function fillSettings() {
   $('s-sort').checked = s.sort;
   $('to-folders').hidden = !s.sort;
   renderKinds();
+  $('s-follow').value = s.follow_hours;
+  showHours();
   $('s-net').checked = s.webui_network;
   const lan = state.info.lan && state.info.lan[0];
   $('s-net-says').textContent = s.webui_network && lan ? 'At ' + lan + ':' + s.webui_port + ', as “' + s.webui_username + '”.' : 'On your own network, with a password.';
@@ -2652,12 +2702,20 @@ function showLimit(limit = perSecond(LIMITS[$('s-rate').value] || '')) {
   $('s-rate-fill').style.width = 'calc(34px + (100% - 34px) * ' + $('s-rate').value / LIMITS.length + ')';
 }
 
+const everyHours = (n) => (n === 1 ? 'every hour' : n === 24 ? 'once a day' : 'every ' + n + ' hours');
+function showHours() {
+  const n = +$('s-follow').value, says = everyHours(n)[0].toUpperCase() + everyHours(n).slice(1);
+  $('s-follow-says').textContent = says;
+  $('s-follow').setAttribute('aria-valuetext', says);
+  $('s-follow-fill').style.width = 'calc(34px + (100% - 34px) * ' + (n - 1) / 23 + ')';
+}
+
 // Says whether it was kept. One after the other, as each sends them all.
 let saving = Promise.resolve();
 function save(change) {
   saving = saving.then(async () => {
     const s = state.info.settings, body = { webui_password: '', torbox_api_key: '', torbox_key_clear: false };
-    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
+    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
     state.info.settings = await api('PUT', 'api/settings', Object.assign(body, change));
   });
   const done = saving.then(() => { fillSettings(); return true; });
@@ -2675,6 +2733,8 @@ $('s-more').addEventListener('click', step(1));
 $('s-rate').max = LIMITS.length;
 $('s-rate').addEventListener('input', () => showLimit());
 $('s-rate').addEventListener('change', () => keep({ global_rate_limit: LIMITS[$('s-rate').value] || '' }));
+$('s-follow').addEventListener('input', showHours);
+$('s-follow').addEventListener('change', () => keep({ follow_hours: +$('s-follow').value }));
 $('s-each').addEventListener('change', () => keep({ default_rate_limit: field('s-each') }, 'Saved'));
 $('s-times').addEventListener('change', () => keep({ auto_retry_max_attempts: +$('s-times').value || 1 }, 'Saved'));
 for (const [id, key] of [['s-retry', 'auto_retry'], ['s-notify', 'notify_on_complete'], ['s-tray', 'show_tray'], ['s-wifi', 'wifi_only'], ['s-hours', 'hours_on'], ['s-unpack', 'unpack'], ['s-clean', 'unpack_clean'], ['s-sort', 'sort'], ['s-tb-default', 'torbox_default'], ['s-tb-keep', 'torbox_keep']]) {
@@ -2782,8 +2842,10 @@ $('tb-off').addEventListener('click', async () => {
 //
 // Plays in the page. Files the browser reads as they are go straight
 // to it (seeking is the browser's own). Everything else arrives as a
-// stream godl repackages on the fly, picture copied and never re-encoded,
-// which can't be seeked inside, so a seek or a change of audio
+// stream godl repackages on the fly, its picture copied, or converted if
+// the browser can't show it. That comes in one of two forms. Apple's
+// browsers read it as HLS, with the whole film in it. For others it's one
+// that can't be seeked inside, so a seek or a change of audio
 // language restarts it at the new position. `offset` is where the
 // current stream starts in the film; the video element's own clock
 // counts from there.
@@ -2791,7 +2853,10 @@ $('tb-off').addEventListener('click', async () => {
 const P = {
   req: null,         // what was asked for
   files: [], main: 0,   // what else there is to play: {n, name}; and which of it plays unasked
-  id: null, info: null, plays: false, direct: false, offset: 0,
+  id: null, info: null, plays: false, offset: 0,
+  direct: false,     // the file as it is
+  convert: false,    // with its picture converted
+  whole: false,      // the browser can go anywhere in it by itself
   audio: 0, subs: -1, cues: null, seeking: false,
   told: 0,           // where it was when that was last kept
 };
@@ -2838,7 +2903,7 @@ function endPlayer() {
 function reset() {
   // The app's web view keeps the connection, so godl is told.
   if (P.id) api('DELETE', 'api/play/' + P.id).catch(() => {});
-  Object.assign(P, { id: null, info: null, plays: false, direct: false, offset: 0, audio: 0, subs: -1, cues: null, seeking: false, told: 0 });
+  Object.assign(P, { id: null, info: null, plays: false, direct: false, convert: false, whole: false, offset: 0, audio: 0, subs: -1, cues: null, seeking: false, told: 0 });
   halt();
   video.removeAttribute('src');
   video.load();
@@ -2915,8 +2980,9 @@ async function startSession() {
     showFallback('iOS can’t play ' + ext + ' files', 'godl can’t convert them on an ' + thisThing() + ', but another app, such as VLC, can play it as it is.', true);
     return;
   }
+  if (!P.plays && r.converts) convertIt();
   if (!P.plays) {
-    showFallback(browserName() + ' can’t show ' + v.codec.toUpperCase() + ' video', 'godl doesn’t convert video, but another app can play it as it is.', true);
+    showFallback(browserName() + ' can’t show ' + v.codec.toUpperCase() + ' video', 'godl can’t convert it here, but another app can play it as it is.', true);
     return;
   }
   // Back from the TV, it goes on from there.
@@ -2925,6 +2991,12 @@ async function startSession() {
   P.told = at;
   if (at) toast('Going on from ' + clock(at));
   load(at);
+}
+
+// Has godl convert the picture, which takes a computer that can keep up.
+function convertIt() {
+  Object.assign(P, { plays: true, direct: false, convert: true });
+  toast(browserName() + ' can’t show this video as it is, so godl converts it. If it keeps stopping, play it in another app.');
 }
 
 // Going by its name. What's in it only shows when it's played.
@@ -2946,19 +3018,40 @@ let loads = 0;
 async function load(t) {
   const id = P.id;
   if (P.info.live) { tuneIn(); return; }
-  if (P.direct) {
+  P.whole = P.direct || readsHls();
+  if (P.whole) {
+    let src = 'api/play/' + id + '/file';
+    if (!P.direct) {
+      playerWait(P.convert ? 'Converting…' : 'Loading…');
+      try {
+        src = (await api('GET', 'api/play/' + id + '/film?audio=' + P.audio + (P.convert ? '&convert=1' : ''))).url.slice(1);
+      } catch (err) {
+        if (P.id !== id) return;
+        P.plays = false;
+        showFallback('It couldn’t be read', err.message, true);
+        return;
+      }
+      if (P.id !== id) return;
+    }
     P.offset = 0;
-    video.src = 'api/play/' + id + '/file';
-    if (t) video.currentTime = t;
+    video.src = src;
+    if (t) {
+      video.currentTime = t;
+      // Not every browser takes that before it knows how long it is.
+      video.addEventListener('loadedmetadata', () => {
+        if (video.getAttribute('src') === src && Math.abs(video.currentTime - t) > 1) video.currentTime = t;
+      }, { once: true });
+    }
   } else {
-    playerWait('Loading…');
-    let start = 0;
-    if (t > 0) {
+    playerWait(P.convert ? 'Converting…' : 'Loading…');
+    let start = P.convert ? t : 0;
+    // A picture that's copied begins at a keyframe.
+    if (t > 0 && !P.convert) {
       try { start = (await api('GET', 'api/play/' + id + '/seek?t=' + t.toFixed(2))).start; } catch { start = t; }
     }
     if (P.id !== id) return;
     P.offset = start;
-    video.src = 'api/play/' + id + '/stream?audio=' + P.audio + '&t=' + start.toFixed(3) + '&n=' + ++loads;
+    video.src = 'api/play/' + id + '/stream?audio=' + P.audio + '&t=' + start.toFixed(3) + (P.convert ? '&convert=1' : '') + '&n=' + ++loads;
   }
   applyCues();
   video.play().catch(() => {});
@@ -2995,7 +3088,11 @@ function keepPlace() {
   savePrefs();
 }
 setInterval(() => { if (!video.paused) keepPlace(); if (P.id) showArriving(); }, 10000);
-window.addEventListener('pagehide', keepPlace);
+window.addEventListener('pagehide', () => {
+  keepPlace();
+  // Should it be shown again, it goes on by itself.
+  if (P.id) fetch('api/play/' + P.id, { method: 'DELETE', keepalive: true }).catch(() => {});
+});
 document.addEventListener('visibilitychange', () => { if (document.hidden) keepPlace(); });
 
 // ---------- its controls ----------
@@ -3036,6 +3133,7 @@ video.addEventListener('error', async () => {
   const src = video.getAttribute('src');
   if (!src || $('player').hidden) return;
   if (P.info && P.info.live) { fellOff(); return; }
+  const at = now(), was = P.plays;
   P.plays = false;
   // The browser doesn't say why, but asking for it again may.
   let why = '';
@@ -3045,8 +3143,12 @@ video.addEventListener('error', async () => {
     stop.abort();
   } catch (err) { why = err.message; }
   if (video.getAttribute('src') !== src) return;
+  // Some films are said to be longer than what's in them.
+  if (P.whole && !P.direct && at > 60 && at > duration() - 10) { P.plays = was; keepPlace(); return; }
   if (onIphone() && video.webkitCurrentPlaybackTargetIsWireless) showFallback('The TV couldn’t play it', 'Screen Mirroring, in Control Centre, shows it there too.', true);
   else if (why) showFallback('It couldn’t be read', why, true);
+  // It may have thought it could.
+  else if (was && P.info.converts && !P.convert) { convertIt(); load(at); }
   else showFallback(browserName() + ' couldn’t play it', 'Another app may know the format.', true);
 });
 const browserName = () => (inApp() ? 'This app' : 'This browser');
@@ -3066,7 +3168,7 @@ function seekTo(t) {
   if (!P.plays || P.info.live) return;
   const d = duration();
   t = Math.max(0, d ? Math.min(t, d - 0.5) : t);
-  if (P.direct) { video.currentTime = t; return; }
+  if (P.whole) { video.currentTime = t; return; }
   // Inside what's already arrived, the element can seek by itself.
   const rel = t - P.offset;
   const b = video.buffered;

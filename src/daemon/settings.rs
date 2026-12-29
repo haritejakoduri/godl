@@ -43,6 +43,9 @@ impl Daemon {
         if ![s.hours_from, s.hours_to].iter().all(|m| (0..24 * 60).contains(m)) || (s.hours_on && s.hours_from == s.hours_to) {
             bail!("the times to download at need a beginning and another end");
         }
+        if !(1..=24).contains(&s.follow_hours) {
+            bail!("godl can look for new videos every 1 to 24 hours");
+        }
         for (kind, dir) in &s.sort_folders {
             if !kinds::is_kind(kind) || !(dir.is_empty() || Path::new(dir).is_absolute()) {
                 bail!("{dir:?} can't be the folder for {kind:?}");
@@ -61,6 +64,7 @@ impl Daemon {
             client::show_tray(s.show_tray);
         }
         self.adopt_settings(s.clone());
+        self.follow_replan();
         self.start_queued();
         Ok(s)
     }

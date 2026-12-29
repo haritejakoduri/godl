@@ -5,10 +5,11 @@ const PORT = 8787;                       // where its page is, unless moved
 const ASIDE = 2;                         // as BUTTON_FROM_PAGE in godl
 const kept = () => chrome.storage.local.get({ port: PORT, token: '' });
 
+// Without credentials, or the browser would ask for the page's password.
 async function ask(port, token, what, body = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = 'Bearer ' + token;
-  const answer = await fetch(`http://127.0.0.1:${port}/button/${what}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const answer = await fetch(`http://127.0.0.1:${port}/button/${what}`, { method: 'POST', headers, body: JSON.stringify(body), credentials: 'omit' });
   const said = await answer.json().catch(() => null);
   if (answer.ok && said) return said;
   const wrong = new Error((said && said.error) || 'That isn’t godl.');

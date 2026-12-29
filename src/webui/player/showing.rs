@@ -26,7 +26,15 @@ impl Player {
                 .context("timed out finding out what the channel sends")
                 .and_then(|r| r)
                 .or_status(StatusCode::BAD_GATEWAY)?;
-            session = Arc::new(Session { src, info, relayed: OnceCell::new(), client: session.client.clone(), sent: Default::default() });
+            session = Arc::new(Session {
+                src,
+                info,
+                relayed: OnceCell::new(),
+                client: session.client.clone(),
+                sent: Default::default(),
+                films: Default::default(),
+                converting: Default::default(),
+            });
         }
         let info = session.info.clone();
         Ok(Showing { player: self.clone(), session, info })
@@ -86,6 +94,8 @@ impl Showing {
             relayed: OnceCell::new(),
             client: self.session.client.clone(),
             sent: Default::default(),
+            films: Default::default(),
+            converting: Default::default(),
         };
         let answer = self.player.subtitles(s, track).await.map_err(|f| f.1)?;
         let all = axum::body::to_bytes(answer.into_body(), MAX_SUBS as usize).await.context("reading the subtitles")?;

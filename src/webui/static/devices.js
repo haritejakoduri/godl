@@ -342,14 +342,16 @@ const fillWater = (w, part) => { w.style.transform = part ? 'translateX(' + ((pa
 
 addPage('devices', 'button', { title: 'Browser button', open: () => drawButton() });
 
+const getButton = (href, name, text) => (first) => el('a', { class: first ? 'cta' : 'chip', href, download: name }, icon('download'), text);
+const forChrome = getButton('api/button', 'godl-button.zip', 'For Chrome or Edge'), forFirefox = getButton('api/button/firefox', 'godl-button-firefox.zip', 'For Firefox');
 function drawButton() {
   set(mineLast, 'how', location.hostname, () => {
     const steps = (title, ...all) => el('section', { class: 'gl card steps' }, el('h2', { text: title }), el('ol', {}, ...all.map((text) => el('li', { text }))));
     $('devices-button').replaceChildren(
       el('section', { class: 'gl card none' }, el('h2', { text: 'Download from any page' }), el('p', { text: 'A godl button beside the address bar, and “Download with godl” when you right-click a link. It works in a browser on the computer godl runs on.' }),
-        el('a', { class: 'cta', href: 'api/button', download: 'godl-button.zip' }, icon('download'), 'Get the button')),
+        ...(/Firefox\//.test(navigator.userAgent) ? [forFirefox(true), forChrome()] : [forChrome(true), forFirefox()])),
       steps('In Chrome or Edge', 'Unpack godl-button.zip, and leave the folder where it can stay.', 'Open chrome://extensions, or edge://extensions in Edge, and turn on “Developer mode”.', 'Choose “Load unpacked” and pick the godl-button folder.', 'Click the godl button, then “Connect”, and say yes here if both show the same number.'),
-      steps('In Firefox', 'Open about:debugging, then “This Firefox”.', 'Choose “Load Temporary Add-on” and pick godl-button.zip.', 'Click the godl button, then “Connect”, and say yes here if both show the same number.'),
+      steps('In Firefox', 'Open about:debugging, then “This Firefox”.', 'Choose “Load Temporary Add-on” and pick godl-button-firefox.zip, as it is.', 'Click the godl button, then “Connect”, and say yes here if both show the same number.'),
       el('p', { class: 'by-the-way', text: 'Firefox forgets the button when it’s closed: it keeps only add-ons from its own store.' }));
   });
 }

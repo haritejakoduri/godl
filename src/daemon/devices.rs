@@ -119,6 +119,7 @@ impl Daemon {
         };
         let form = AddForm {
             kind: kind.into(),
+            auto: true,
             // A file's name is for the server to say.
             title: if video { l.title } else { String::new() },
             single: video && web.as_ref().is_some_and(social::in_list),
@@ -151,7 +152,8 @@ pub(super) fn routes(d: Arc<Daemon>) -> Router {
         .route("/api/devices/{id}/upload", post(upload))
         .route("/api/moves/{id}/again", post(again))
         .route("/api/moves/{id}", delete(stop))
-        .route("/api/button", get(package))
+        .route("/api/button", get(async || package("godl-button/", "godl-button.zip").await))
+        .route("/api/button/firefox", get(async || package("", "godl-button-firefox.zip").await))
         .route("/api/button/same", post(button_same))
         .route("/api/button/{id}", delete(remove_button))
         .with_state(d)
@@ -304,9 +306,10 @@ async fn stop(State(d): This, At(id): At<String>) -> Reply {
 
 // ---------- the browser button ----------
 
-async fn package() -> Reply {
-    let zip = button::package().or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
-    let headers = [(header::CONTENT_TYPE, "application/zip"), (header::CONTENT_DISPOSITION, "attachment; filename=\"godl-button.zip\"")];
+async fn package(folder: &str, name: &str) -> Reply {
+    let zip = button::package(folder).or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let headers =
+        [(header::CONTENT_TYPE, "application/zip".into()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""))];
     Ok((headers, zip).into_response())
 }
 

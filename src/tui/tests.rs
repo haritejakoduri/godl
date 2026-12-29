@@ -723,7 +723,10 @@ fn what_a_link_leads_to_shows_before_it_is_downloaded() {
     assert!(ui.answer(Answer::Settled(first)).is_none(), "there's more of it by now");
     assert!(matches!(ask(ui.answer(Answer::Settled(n))), Ask::LookAtFile(l) if l == link));
     ui.shows("Having a look…");
-    let file = |of: &str, name: &str, size, page| Answer::File { link: of.into(), found: Ok(Look { name: name.into(), size, page }) };
+    let file = |of: &str, name: &str, size, page| Answer::File {
+        link: of.into(),
+        found: Ok(Look { name: name.into(), size, page, playlist: None }),
+    };
     ui.answer(file("https://other", "other.zip", 5, false));
     ui.lacks("other.zip");
     ui.answer(file(link, "Big Film.mkv", 3 << 20, false));

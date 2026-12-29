@@ -22,7 +22,8 @@ use crate::{
     social,
     store::{JobOptions, JobStatus, VIA_P2P, VIA_TORBOX},
     torrent::Selection,
-    urlname, webdav, ytdlp,
+    urlname::{self, Playlist},
+    webdav, ytdlp,
 };
 
 #[derive(Args)]
@@ -153,25 +154,82 @@ impl Url {
         let limit_rate = limit_rate(&self.limit_rate)?;
         let options = self.request.options()?;
         let headers = HeaderSet::build(&options.headers, &options.cookies_file)?;
-        let names = if all.len() == 1 && jobreq::names_file(&self.output) {
-            // The output names the file already; no need to ask the server.
-            vec![String::new()]
+        // Named as a playlist, that's what is wanted of it.
+        let verbatim = !self.sha256.is_empty() || (all.len() == 1 && urlname::names_playlist(&self.output));
+        let (one, mut lists) = (all.len() == 1, 0);
+        let (mut files, mut videos) = (vec![], vec![]);
+        if verbatim {
+            files = all;
         } else {
-            let names = all.iter().map(|l| urlname::from_url(l, Some(&headers)));
-            futures_util::stream::iter(names).buffered(8).collect().await
-        };
-        let outputs = jobreq::url_outputs(&names, &self.output)?;
-        let reqs = all.into_iter().zip(outputs).map(|(source, output)| Request {
-            source,
-            output,
-            concurrency: self.concurrency,
-            limit_rate,
-            sha256: self.sha256.to_lowercase(),
-            options: options.clone(),
-            ..Request::new(Cmd::AddUrl)
-        });
-        start(reqs.collect()).await
+            let asked: Vec<_> = all.iter().map(|l| Playlist::of(l, Some(&headers))).collect();
+            let found: Vec<_> = futures_util::stream::iter(asked).buffered(8).collect().await;
+            for (link, is) in all.into_iter().zip(found) {
+                match is {
+                    Some(Playlist::Channels) => {
+                        let e = urlname::is_channels(&link);
+                        if one {
+                            bail!("{e:#}, or save the list itself with -o channels.m3u");
+                        }
+                        eprintln!("failed: {e:#}");
+                        lists += 1;
+                    }
+                    Some(Playlist::Video) => videos.push(link),
+                    None => files.push(link),
+                }
+            }
+        }
+        let mut reqs = vec![];
+        if !videos.is_empty() {
+            let output = jobreq::output_path(&jobreq::video_dir(&self.output)?, "")?;
+            fs::create_dir_all(&output).with_context(|| format!("creating {output}"))?;
+            reqs.extend(videos.into_iter().map(|source| Request {
+                source,
+                output: output.clone(),
+                limit_rate,
+                options: options.clone(),
+                ..Request::new(Cmd::AddSocial)
+            }));
+        }
+        if !files.is_empty() {
+            reqs.extend(as_files(files, &self.output, self.concurrency, &self.sha256, limit_rate, &options, &headers).await?);
+        }
+        if !reqs.is_empty() {
+            start(reqs).await?;
+        }
+        if lists > 0 {
+            bail!("{lists} link(s) lead to TV channels and weren't downloaded");
+        }
+        Ok(())
     }
+}
+
+async fn as_files(
+    all: Vec<String>,
+    output: &str,
+    concurrency: i64,
+    sha256: &str,
+    limit_rate: i64,
+    options: &JobOptions,
+    headers: &HeaderSet,
+) -> Result<Vec<Request>> {
+    let names = if all.len() == 1 && jobreq::names_file(output) {
+        // The output names the file already; no need to ask the server.
+        vec![String::new()]
+    } else {
+        let names = all.iter().map(|l| urlname::from_url(l, Some(headers)));
+        futures_util::stream::iter(names).buffered(8).collect().await
+    };
+    let outputs = jobreq::url_outputs(&names, output)?;
+    let reqs = all.into_iter().zip(outputs).map(|(source, output)| Request {
+        source,
+        output,
+        concurrency,
+        limit_rate,
+        sha256: sha256.to_lowercase(),
+        options: options.clone(),
+        ..Request::new(Cmd::AddUrl)
+    });
+    Ok(reqs.collect())
 }
 
 #[derive(Args)]

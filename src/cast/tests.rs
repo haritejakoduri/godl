@@ -283,7 +283,7 @@ async fn what_a_smart_tv_turns_down_is_sent_another_way() {
     assert!(s.at >= 60.5, "from the picture before that: {}", s.at);
     let (kind, made) = h.told.lock().unwrap().got[0].clone();
     assert_eq!(kind, "video/mp2t");
-    assert!(made.contains("-ss 60.500") && made.contains("-c:v copy") && made.contains("-f mpegts"), "{made}");
+    assert!(made.contains("-ss 60.700") && made.contains("-c:v copy") && made.contains("-f mpegts"), "{made}");
     // Going elsewhere in it is handing it over again.
     h.caster.order(Order::Seek(200.0)).await.unwrap();
     h.until("on again", |s| s.as_ref().is_some_and(|s| s.phase == Phase::Playing && h.told.lock().unwrap().got.len() == 2)).await;

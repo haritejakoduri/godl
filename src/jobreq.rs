@@ -3,7 +3,7 @@
 
 use std::{collections::HashSet, fs, path::Path};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::{disk, paths};
 
@@ -22,6 +22,18 @@ pub fn output_path(output: &str, name: &str) -> Result<String> {
 /// the folder it goes in: one that's there, or that's written like one.
 pub fn names_file(output: &str) -> bool {
     !output.is_empty() && !output.ends_with(std::path::is_separator) && !disk::wait(|| Path::new(output).is_dir())
+}
+
+/// The folder for a video that was asked for the way a file is. What it's
+/// called is up to its site.
+pub fn video_dir(output: &str) -> Result<String> {
+    if names_file(output) {
+        bail!(
+            "this is a video in pieces, which godl names by itself; give a folder to save it in, ending in {}",
+            std::path::MAIN_SEPARATOR
+        );
+    }
+    Ok(output.into())
 }
 
 /// What the daemon can open a torrent by: a magnet link or a link to a
@@ -103,5 +115,7 @@ mod tests {
         assert_eq!(to(&new), paths::to_string(&t.path().join("new").join("a.iso")), "one that's meant to be");
         assert_eq!(output_path(&new, "").unwrap(), there("new"));
         assert_eq!([names_file(""), names_file(&dir), names_file(&new), names_file(&there("b.iso"))], [false, false, false, true]);
+        assert_eq!(video_dir(&new).unwrap(), new);
+        assert!(video_dir(&there("b.mp4")).is_err());
     }
 }

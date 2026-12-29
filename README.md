@@ -247,6 +247,10 @@ several links `-o` is the directory they're saved into, and two links
 that would produce the same filename get `name (2).ext` instead of
 overwriting each other. `godl social` and `godl torrent` take `-i` too.
 
+A link to a video in pieces (an HLS playlist, `.m3u8`) is downloaded as the
+video, the way `godl social` does it; name the output `.m3u8` to keep the
+playlist itself.
+
 ### `godl social` — yt-dlp-supported sites
 
 Runs in the background like `url`/`torrent` and returns immediately, with
@@ -353,8 +357,9 @@ godl follow set <name> --download no                     # only list what's new
 godl follow remove <name>                                # its videos stay
 ```
 
-The daemon looks for new videos every four to five hours and downloads
-them as ordinary jobs; what was there before you followed is left alone.
+The daemon looks for new videos every hour, or less often if you say so
+in the settings, and downloads them as ordinary jobs; what was there
+before you followed is left alone.
 Streams and premieres come once they can be watched. `--keep` only
 deletes what godl downloaded for that channel: never a video you've
 moved, taken off the list, or are half-way through.
@@ -658,6 +663,10 @@ fills up as it comes in.
   What waits says why, and can be started anyway.
 - **Once it's here.** ZIP, RAR and 7z files can be unpacked, and each kind
   of file put in a folder of its own. Both are off until you turn them on.
+- **Saved where you are.** On a phone or a computer without godl, *Save it
+  on this device too* in the settings has the browser save what you started
+  there as soon as it's ready, while the page is open. It's each browser's
+  own choice, and off until you turn it on.
 - **What's new.** A dot marks what has arrived and hasn't been opened yet.
 - **Films** go on where you stopped, on whichever device you open them.
 - **On the TV.** The player hands what it plays to a smart TV or a
@@ -665,14 +674,16 @@ fills up as it comes in.
   can't play is converted by ffmpeg on the way (in the Android app only
   the sound is, as its ffmpeg has no encoder for pictures).
 - **Live TV.** Channels from your own provider's M3U playlist or Xtream
-  login, with an XMLTV programme guide, favourites and recording. godl
-  comes without any channels.
+  login, with an XMLTV programme guide, favourites and recording. A
+  playlist's link pasted under *Add a download* is recognised, and its
+  channels added here. godl comes without any channels.
 - **Your other devices.** Two godls on one network, connected once by
   comparing a number on both, send each other files and links directly,
   over TLS with each other's keys pinned. It's off until you turn it on.
 - **The browser button.** An extension for Chrome, Edge and Firefox
   ([`extension/`](extension)) that adds downloads from any page. The page
-  hands it out under *Devices*, with the steps to install it.
+  hands it out under *Devices*, one file for Chrome and Edge and one for
+  Firefox, with the steps to install it.
 - **Sharing.** A shared folder comes with a code: another phone only has to
   point its camera at it (see [`godl serve`](#godl-serve--share-a-local-folder-over-httpswebdav)).
 - **Keys.** `/` searches, and the player takes the usual ones (space,
@@ -760,11 +771,17 @@ position. Sites that slow down long downloads (YouTube) are fetched in
 10 MB pieces, as yt-dlp does, so playback stays well ahead. If a site
 asks you to sign in (YouTube's "confirm you're not a bot"), enter the
 browser you're signed in with under *Just watch* — its login is read on
-the godl machine by yt-dlp, the same as `--cookies-from-browser`. When
-the browser can't decode the picture (HEVC in some browsers), the player
-says so and offers an **address** to paste into VLC or another app (the
-original file, with every language and subtitle in it; for a web link, a
-Matroska stream carrying every audio language) and a **download**
+the godl machine by yt-dlp, the same as `--cookies-from-browser`.
+
+When the browser can't decode the picture (HEVC in some browsers, old
+AVI files), godl converts it as you watch, to H.264 at up to 1080p. That
+takes a computer that can keep up, so it does one film at a time, or two
+on one with eight cores or more; the phone apps don't convert. Safari on
+an iPhone, iPad or Mac gets the same films, MKV included, as HLS: the
+picture is copied where Safari knows it, and nothing is written to disk.
+Or play it elsewhere: there's an **address** to paste into VLC or another
+app (the original file, with every language and subtitle in it; for a web
+link, a Matroska stream carrying every audio language) and a **download**
 button. Those links work for 12 hours.
 
 A film goes on in a **small window** (picture-in-picture) while you do
@@ -776,7 +793,7 @@ small window comes by itself when you leave a film that's playing.
 It's a control panel, not part of the download path: with nobody
 looking at the page it does no work at all, one shared feed serves
 every open tab, and a video playing in it costs one ffmpeg process
-copying data, capped at a few at a time.
+copying data, capped at a few at a time — more only while it converts.
 
 ### The system tray icon
 

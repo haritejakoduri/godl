@@ -1,13 +1,14 @@
 //! The page's player: what a file or link contains, the stream itself,
 //! its subtitles, and links for playing it somewhere else.
 
+mod film;
 mod showing;
 
 use std::{
     collections::HashMap,
     path::PathBuf,
     process::Stdio,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -27,7 +28,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    sync::{OnceCell, Semaphore},
+    process::{Child, ChildStdout},
+    sync::{OnceCell, OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
 
@@ -114,6 +116,8 @@ pub struct Player {
     bare: bool,
     open: Mutex<Open>,
     slots: Arc<Semaphore>,
+    /// Those among them that convert the picture.
+    converting: Arc<Semaphore>,
     relay: Relay,
     lives: Lives,
     /// What was in each channel, and when. It rarely changes, and finding
@@ -137,6 +141,10 @@ struct Session {
     client: Transfer,
     /// What the page is being sent of it.
     sent: Sent,
+    /// It as Apple's browsers read it.
+    films: film::Films,
+    /// Leave to convert its picture, while any stream of it does.
+    converting: Mutex<Weak<OwnedSemaphorePermit>>,
 }
 
 /// The answers a player still gets. Android's web view keeps those it's done
@@ -145,7 +153,7 @@ struct Session {
 struct Sent(Mutex<Vec<Going>>);
 
 struct Going {
-    alive: std::sync::Weak<()>,
+    alive: Weak<()>,
     connection: Hangup,
     /// Which of the page's loads asked for it.
     load: String,
@@ -218,6 +226,8 @@ impl Player {
             bare: paths::on_iphone(),
             open: Default::default(),
             slots: Arc::new(Semaphore::new(MAX_STREAMS)),
+            // Each takes most of a small computer.
+            converting: Arc::new(Semaphore::new(if std::thread::available_parallelism().is_ok_and(|n| n.get() >= 8) { 2 } else { 1 })),
             relay: Default::default(),
             lives: Default::default(),
             channels: Default::default(),
@@ -232,6 +242,7 @@ impl Player {
             .route("/api/play/{id}", delete(close))
             .route("/api/play/{id}/stream", get(stream))
             .route("/api/play/{id}/file", get(file))
+            .route("/api/play/{id}/film", get(film::make))
             .route("/api/play/{id}/seek", get(seek))
             .route("/api/play/{id}/subs", get(subs))
             .route("/api/play/{id}/at", post(left_at))
@@ -330,8 +341,36 @@ impl Player {
         self.pipe_in(kind, args, None).await
     }
 
-    /// Runs ffmpeg in a folder that has something for it.
-    async fn pipe_in(&self, kind: &'static str, args: Vec<String>, dir: Option<&std::path::Path>) -> Reply {
+    /// Whether the picture can be converted here: the ffmpeg in the Android
+    /// app can't, and a phone would be too slow.
+    fn converts(&self) -> bool {
+        !self.app && !self.bare
+    }
+
+    /// Leave to convert a picture, if few enough are being. A browser may
+    /// ask for the same one twice.
+    async fn may_convert(&self, s: &Session) -> Reply<Arc<OwnedSemaphorePermit>> {
+        if !self.converts() {
+            return Err(anyhow!("godl can’t convert video on a phone")).or_status(StatusCode::NOT_IMPLEMENTED);
+        }
+        if let Some(slot) = s.converting.lock().unwrap().upgrade() {
+            return Ok(slot);
+        }
+        match timeout(STREAM_WAIT, self.converting.clone().acquire_owned()).await {
+            Ok(Ok(slot)) => {
+                let slot = Arc::new(slot);
+                *s.converting.lock().unwrap() = Arc::downgrade(&slot);
+                Ok(slot)
+            }
+            _ => {
+                let e = anyhow!("godl is already converting another film — close that one and try again");
+                Err(Failure(StatusCode::SERVICE_UNAVAILABLE, e))
+            }
+        }
+    }
+
+    /// Starts ffmpeg, with what it writes and the slot it takes.
+    async fn spawn(&self, args: Vec<String>, dir: Option<&std::path::Path>) -> Reply<(Child, ChildStdout, OwnedSemaphorePermit)> {
         let exe = self.tool("ffmpeg").await?;
         // A stream just left, for another language say, takes a moment to
         // notice.
@@ -345,7 +384,13 @@ impl Player {
         }
         let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let mut child = child.context("starting ffmpeg").or_status(StatusCode::BAD_GATEWAY)?;
-        let mut out = child.stdout.take().expect("piped");
+        let out = child.stdout.take().expect("piped");
+        Ok((child, out, slot))
+    }
+
+    /// Runs ffmpeg in a folder that has something for it.
+    async fn pipe_in(&self, kind: &'static str, args: Vec<String>, dir: Option<&std::path::Path>) -> Reply {
+        let (mut child, mut out, slot) = self.spawn(args, dir).await?;
         let errors = tokio::spawn(tail(child.stderr.take().expect("piped")));
 
         // Until there's something to send, a source ffmpeg can't open is
@@ -449,7 +494,15 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
     };
     let client = Transfer::new(src.insecure).or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
     let (file, at) = src.place.as_ref().map_or_else(Default::default, |p| (p.file.clone(), p.at));
-    let session = Session { src, info: info.clone(), relayed: OnceCell::new(), client, sent: Default::default() };
+    let session = Session {
+        src,
+        info: info.clone(),
+        relayed: OnceCell::new(),
+        client,
+        sent: Default::default(),
+        films: Default::default(),
+        converting: Default::default(),
+    };
     // Told only where it's what was asked for and it can be had.
     let hls = match session.src.channel.as_ref().and_then(|c| c.relay.as_ref()) {
         Some(relay) => hls && relay.is_hls().await.unwrap_or(false),
@@ -466,6 +519,8 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
         /// Which of the job's files it is, and where it was left.
         file: String,
         at: f64,
+        /// Whether godl can convert the picture, if the browser can't show it.
+        converts: bool,
         /// A channel's playlist, for a browser that reads those.
         #[serde(skip_serializing_if = "String::is_empty")]
         hls: String,
@@ -473,7 +528,8 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
         #[serde(skip_serializing_if = "String::is_empty")]
         path: String,
     }
-    Ok(json(Opened { id, info, file, at, hls, path }))
+    let converts = p.converts() && !info.live && info.video.is_some();
+    Ok(json(Opened { id, info, file, at, converts, hls, path }))
 }
 
 #[derive(Default, Deserialize)]
@@ -508,11 +564,19 @@ async fn stream(State(p): This, Path(id): Path<String>, Query(q): Params, on: Ex
     // A player shows one at a time.
     let load = q.get("n").map_or("", String::as_str);
     s.sent.end(Some(load));
-    let args = media::stream_args(p.input(&s).await?, &s.info, number(&q, "audio"), seconds(&q));
+    let convert = q.contains_key("convert") && s.src.channel.is_none() && s.info.video.is_some();
+    let converting = if convert { Some(p.may_convert(&s).await?) } else { None };
+    let args = media::stream_args(p.input(&s).await?, &s.info, number(&q, "audio"), seconds(&q), convert);
     let r = match s.src.channel {
         Some(_) => p.pipe_channel(&s.src, "video/mp4", args).await,
         None => p.pipe("video/mp4", args).await,
     }?;
+    let r = r.map(|body| {
+        Body::new(body.map_frame(move |f| {
+            let _ = &converting;
+            f
+        }))
+    });
     Ok(s.sent.add(r, on.get().cloned(), load))
 }
 
@@ -520,6 +584,7 @@ async fn stream(State(p): This, Path(id): Path<String>, Query(q): Params, on: Ex
 async fn close(State(p): This, Path(id): Path<String>) -> Reply {
     if let Ok(s) = p.session(&id) {
         s.sent.end(None);
+        s.films.stop();
     }
     Ok(json(serde_json::json!({ "ok": true })))
 }
@@ -632,6 +697,9 @@ async fn shared(
         return text(StatusCode::NOT_FOUND, "godl: this link has expired — make a new one from the web interface");
     };
     let answer = async {
+        if let Some(part) = film::Name::read(&name) {
+            return p.film_part(&s, part).await;
+        }
         if let Some(c) = &s.src.channel {
             let own = name == live::MAIN || name.starts_with("part-");
             let mut r = match &c.relay {
@@ -784,7 +852,7 @@ mod tests {
         let id = info["id"].as_str().unwrap();
         let got = r.get(&format!("/api/play/{id}/stream?t=2&audio=0")).await;
         assert_eq!(got.headers()["content-type"], "video/mp4");
-        assert!(got.text().await.unwrap().contains("-ss 2.000 -i /x"));
+        assert!(got.text().await.unwrap().contains("-ss 2.200 -i /x"));
         let start = async |t: &str| r.get(&format!("/api/play/{id}/seek?t={t}")).await.json::<Value>().await.unwrap()["start"].clone();
         assert_eq!((start("6").await, start("2").await, start("nan").await), (json!(4.5), json!(2.0), json!(0.0)));
         let subs = async |n: u8| r.get(&format!("/api/play/{id}/subs?track={n}")).await.status().as_u16();
@@ -907,6 +975,64 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_film_in_pieces() {
+        let r = rig(
+            r#"echo "$*" >> "$(dirname "$0")/asked"; case "$*" in */bad*) echo no >&2; exit 1 ;; esac; exec cat "$(dirname "$0")/film""#,
+        )
+        .await;
+        std::fs::write(r.dir.path().join("film"), film::made_up(&[0.0, 2.0])).unwrap();
+        let film = async |path: &str| {
+            let id = r.open(path).await;
+            // ffprobe doesn't say where its keyframes are.
+            let v = r.get(&format!("/api/play/{id}/film?audio=0")).await.json::<Value>().await.unwrap();
+            assert_eq!(v["converted"], true);
+            (id, v["url"].as_str().unwrap().to_string())
+        };
+        let (id, url) = film("/x").await;
+        let part = async |url: &str, name: &str| r.get(&url.replace(".m3u8", name)).await;
+        let list = r.get(&url).await;
+        assert_eq!(list.headers()["content-type"], live::HLS);
+        let list = list.text().await.unwrap();
+        assert!(list.contains("URI=\"film-0c-start.mp4\"") && list.contains("#EXTINF:9.00000,\nfilm-0c-0.m4s\n#EXT-X-ENDLIST"), "{list}");
+        assert!(part(&url, "-start.mp4").await.bytes().await.unwrap().windows(4).any(|w| w == b"moov"));
+        let piece = part(&url, "-0.m4s").await.bytes().await.unwrap();
+        assert!(piece.windows(6).any(|w| w == b"from 0") && piece.windows(6).any(|w| w == b"from 2"));
+        for gone in [part(&url, "-1.m4s").await, part(&url.replace("0c.", "1."), "-0.m4s").await] {
+            assert_eq!(gone.status(), 404);
+        }
+        let asked = || std::fs::read_to_string(r.dir.path().join("asked")).unwrap();
+        assert_eq!(asked().lines().count(), 1, "one for all of it");
+        assert!(asked().contains("-force_key_frames expr:gte(t,n_forced*6)"), "{}", asked());
+        reqwest::Client::new().delete(format!("{}/api/play/{id}", r.base)).send().await.unwrap();
+        let (_, url) = film("/bad").await;
+        let got = part(&url, "-0.m4s").await;
+        assert_eq!((got.status().as_u16(), got.text().await.unwrap().trim()), (502, "ffmpeg couldn't read this: no"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_so_many_are_converted() {
+        let r = rig("exec cat /dev/zero").await;
+        let most = std::thread::available_parallelism().map_or(1, |n| if n.get() >= 8 { 2 } else { 1 });
+        let mut held = vec![];
+        for _ in 0..most {
+            let url = format!("/api/play/{}/stream?convert=1", r.open("/x").await);
+            held.push(r.get(&url).await);
+            held.push(r.get(&url).await);
+            assert!(held.iter().all(|h| h.status() == 200), "the same twice");
+        }
+        let (another, copied) = (r.open("/x").await, r.open("/x").await);
+        assert_eq!(r.get(&format!("/api/play/{another}/stream?convert=1")).await.status(), 503);
+        if most == 1 {
+            assert_eq!(r.get(&format!("/api/play/{copied}/stream")).await.status(), 200);
+        }
+        drop(held);
+        assert_eq!(r.get(&format!("/api/play/{another}/stream?convert=1")).await.status(), 200);
+        let phone = rig_with("true", true).await;
+        let id = phone.open("/x").await;
+        assert_eq!(phone.get(&format!("/api/play/{id}/stream?convert=1")).await.status(), 501);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn links_for_other_apps() {
         let r = rig("true").await;
         let film = r.dir.path().join("film.mp4");
@@ -958,6 +1084,8 @@ mod tests {
                 relayed: OnceCell::new(),
                 client: Transfer::new(false).unwrap(),
                 sent: Default::default(),
+                films: Default::default(),
+                converting: Default::default(),
             })
         };
         let first = add(&mut o);

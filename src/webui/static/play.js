@@ -57,6 +57,7 @@ window.godlPlay = (what, at) => {
 
 let told = '', telling = 0;
 function showPlay() {
+  if (!state.info) return;   // The page is only just opening.
   const film = !!(P.info && P.info.video);
   $('p-small').hidden = !film || !P.plays || !canShrink();
   if (state.info.android) {

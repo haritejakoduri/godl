@@ -14,11 +14,10 @@ use chrono::Local;
 
 use super::{Daemon, Request, queue::Runtime};
 use crate::{
-    canceled, disk, downloader, format, limiter, paths,
+    canceled, disk, downloader, format, limiter, notify, paths, phone,
     store::{Job, JobStatus, JobType},
+    summary,
 };
-#[cfg(not(target_os = "android"))]
-use crate::{notify, summary};
 
 /// Well past where more connections stop helping, and servers start
 /// refusing them.
@@ -115,16 +114,13 @@ impl Daemon {
         let here = job.status == JobStatus::Completed;
         // One that's tried again by itself is no news yet.
         let over = here || (job.status == JobStatus::Failed && retry.is_none());
-        #[cfg(target_os = "android")]
-        if over {
+        if over && paths::on_phone() {
             let mut files = vec![];
             if here {
                 disk::wait(|| super::files::roots(&job).iter().for_each(|r| super::files::walk(r, &mut files)));
             }
-            crate::android::ended(&job, &files, tell);
-        }
-        #[cfg(not(target_os = "android"))]
-        if over && tell {
+            phone::ended(&job, &files, tell);
+        } else if over && tell {
             let (title, mut text) = if here { summary::is_here(&job) } else { summary::isnt_here(&job) };
             if !here {
                 text += ". Open godl to try again.";

@@ -57,7 +57,7 @@ pub async fn ensure_running() -> Result<()> {
 /// Shows an icon for this daemon, or takes it away. The new process decides
 /// for itself whether there can be one, and exits quietly if not.
 pub(super) fn show_tray(on: bool) {
-    if std::env::var_os(NO_TRAY_ENV).is_some_and(|v| !v.is_empty()) || cfg!(test) {
+    if paths::on_phone() || std::env::var_os(NO_TRAY_ENV).is_some_and(|v| !v.is_empty()) || cfg!(test) {
         return;
     }
     if !on {

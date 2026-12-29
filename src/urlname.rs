@@ -36,15 +36,99 @@ pub struct Look {
     pub size: i64,
     /// It's a web page.
     pub page: bool,
+    /// It's no file to keep but a playlist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlist: Option<Playlist>,
+}
+
+/// What an M3U is a list of.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Playlist {
+    /// The pieces of one video or sound (HLS), or its qualities.
+    Video,
+    /// TV channels.
+    Channels,
+}
+
+/// A TV list as a download is refused, without its link: that may have a
+/// login in it.
+pub fn is_channels(link: &str) -> anyhow::Error {
+    let host = Url::parse(link).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+    anyhow::anyhow!("what’s at {host} is a list of TV channels, not a file; add it in godl’s page, under Watch")
+}
+
+impl Playlist {
+    /// What a link most likely leads to, going by its address alone. The
+    /// web page has the same rules.
+    pub fn guess(link: &str) -> Option<Self> {
+        let u = Url::parse(link).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+        let path = u.path().to_lowercase();
+        let m3u = |(k, v): (std::borrow::Cow<str>, std::borrow::Cow<str>)| k == "type" && v.to_lowercase().starts_with("m3u");
+        if path.ends_with(".m3u8") {
+            Some(Self::Video)
+        } else if path.ends_with(".m3u") || (path.ends_with("/get.php") && u.query_pairs().any(m3u)) {
+            Some(Self::Channels)
+        } else {
+            None
+        }
+    }
+
+    /// What it is by how it begins.
+    fn read(start: &[u8]) -> Option<Self> {
+        let text = String::from_utf8_lossy(start);
+        let text = text.trim_start_matches('\u{feff}').trim_start();
+        let has = |tag: &str| text.lines().any(|l| l.starts_with(tag));
+        if !text.starts_with("#EXTM3U") && !text.starts_with("#EXTINF") {
+            None
+        } else if ["#EXT-X-TARGETDURATION", "#EXT-X-STREAM-INF", "#EXT-X-MEDIA"].into_iter().any(has) {
+            Some(Self::Video)
+        } else {
+            has("#EXTINF").then_some(Self::Channels)
+        }
+    }
+
+    /// Asks for the start of what [`Self::guess`] takes for one. Some
+    /// servers need longer than anyone wants to wait: then the guess stands.
+    pub async fn of(link: &str, headers: Option<&HeaderSet>) -> Option<Self> {
+        let guess = Self::guess(link)?;
+        Self::ask(link, headers).await.unwrap_or(Some(guess))
+    }
+
+    /// The same of any link.
+    pub async fn ask(link: &str, headers: Option<&HeaderSet>) -> Result<Option<Self>> {
+        let ask = async {
+            let client = httpx::Transfer::for_job()?;
+            let r = httpx::fetch(&client, Method::GET, link, headers, Some("bytes=0-4095")).await?;
+            if r.status().as_u16() >= 400 {
+                return Err(httpx::refused(r.status()));
+            }
+            Ok(Self::read(&read_prefix(r, 4096).await))
+        };
+        tokio::time::timeout(PROBE_TIMEOUT, ask).await.context("the server didn't answer")?
+    }
 }
 
 /// Asks what's behind `link`, before any of it is downloaded.
 pub async fn look(link: &str, headers: Option<&HeaderSet>) -> Result<Look> {
     let base = link_base(link);
+    // Asked about in full, a TV provider makes the whole list first.
+    if let Some(guess) = Playlist::guess(link) {
+        let list = Playlist::ask(link, headers).await;
+        if let Some(playlist) = list.unwrap_or(Some(guess)) {
+            return Ok(Look { name: base, size: -1, page: false, playlist: Some(playlist) });
+        }
+    }
     let found = tokio::time::timeout(PROBE_TIMEOUT, probe(link, headers, true)).await.context("the server didn't answer")??;
-    let (size, page) = (found.size, found.page);
+    let (size, page, text) = (found.size, found.page, [".m3u", ".m3u8", ".txt"].contains(&found.ext.as_str()));
     let name = if extension(&base).is_empty() { found.name(base) } else { base };
-    Ok(Look { name, size, page })
+    let playlist = if text || names_playlist(&name) { Playlist::ask(link, headers).await.unwrap_or_default() } else { None };
+    Ok(Look { name, size, page, playlist })
+}
+
+/// Whether a file called this may be a playlist.
+pub fn names_playlist(name: &str) -> bool {
+    [".m3u", ".m3u8"].iter().any(|e| extension(name).eq_ignore_ascii_case(e))
 }
 
 fn link_base(link: &str) -> String {
@@ -109,7 +193,7 @@ async fn probe(link: &str, headers: Option<&HeaderSet>, measure: bool) -> Result
         (resp, has_body) = (r, true);
     }
     if found.ext.is_empty() && has_body {
-        found.ext = sniff_ext(&read_prefix(resp).await);
+        found.ext = sniff_ext(&read_prefix(resp, 512).await);
     }
     Ok(found)
 }
@@ -123,14 +207,14 @@ fn whole_length(r: &Response) -> i64 {
     }
 }
 
-async fn read_prefix(mut resp: Response) -> Vec<u8> {
+async fn read_prefix(mut resp: Response, most: usize) -> Vec<u8> {
     let mut buf = vec![];
-    while buf.len() < 512
+    while buf.len() < most
         && let Ok(Some(c)) = resp.chunk().await
     {
         buf.extend_from_slice(&c);
     }
-    buf.truncate(512);
+    buf.truncate(most);
     buf
 }
 
@@ -359,11 +443,51 @@ mod tests {
         })
         .await;
         let look = async |path: &str| look(&srv.url(path), None).await.map_err(|e| e.to_string());
-        let is = |name: &str, size, page| Ok(Look { name: name.into(), size, page });
+        let is = |name: &str, size, page| Ok(Look { name: name.into(), size, page, playlist: None });
         assert_eq!(look("/dir/a%20b.iso?x=1").await, is("a b.iso", 5000, false));
         assert_eq!(look("/quiet/x").await, is("x.zip", 5000, false));
         assert_eq!(look("/no-head.zip").await, is("no-head.zip", 5000, false));
         assert_eq!(look("/page").await, is("page.html", 6, true));
         assert_eq!(look("/gone.zip").await, Err("the server answered 404 Not Found".into()));
+    }
+
+    #[tokio::test]
+    async fn tells_a_video_from_a_list_of_channels() {
+        use Playlist::*;
+        for (link, is) in [
+            ("https://a.example/live/master.m3u8?t=1", Some(Video)),
+            ("http://tv.example:8080/get.php?username=u&password=p&type=m3u_plus&output=m3u8", Some(Channels)),
+            ("http://tv.example/get.php?id=3", None),
+            ("https://a.example/All.M3U", Some(Channels)),
+            ("https://a.example/film.mp4?x=.m3u8", None),
+            ("magnet:?xt=1.m3u8", None),
+        ] {
+            assert_eq!(Playlist::guess(link), is, "{link}");
+        }
+        const LIST: &str = "#EXTM3U url-tvg=\"http://g.test\"\n#EXTINF:-1 group-title=\"News\",One\nhttp://s.test/1.m3u8\n";
+        const HLS: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\na.ts\n";
+        let srv = serve(|r| match r.path.as_str() {
+            "/list.m3u8" => Reply::ok(LIST),
+            "/film.m3u8" | "/opaque" => Reply::ok(HLS).with("Content-Type", "application/x-mpegURL"),
+            "/paste" => Reply::ok(LIST).with("Content-Type", "text/plain"),
+            "/notes" => Reply::ok("Just some words").with("Content-Type", "text/plain"),
+            "/page.m3u8" => Reply::ok("<html>Not here").with("Content-Type", "text/html"),
+            _ => Reply::status(403),
+        })
+        .await;
+        for (path, is) in [
+            ("/list.m3u8", Some(Channels)),
+            ("/film.m3u8", Some(Video)),
+            ("/opaque", Some(Video)),
+            ("/paste", Some(Channels)),
+            ("/notes", None),
+            ("/page.m3u8", None),
+            ("/refused.m3u8", Some(Video)),
+        ] {
+            assert_eq!(look(&srv.url(path), None).await.unwrap().playlist, is, "{path}");
+        }
+        assert_eq!(Playlist::of(&srv.url("/list.m3u8"), None).await, Some(Channels));
+        let said = is_channels("http://u:secret@tv.example/get.php?password=secret").to_string();
+        assert!(said.contains("tv.example") && !said.contains("secret"), "{said}");
     }
 }

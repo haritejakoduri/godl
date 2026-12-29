@@ -43,7 +43,7 @@ pub struct Engine {
     /// Started by the first torrent, so a machine that never uses one
     /// never joins the DHT or opens a port, and a client that can't start
     /// fails only torrent jobs.
-    session: OnceCell<Arc<Session>>,
+    session: Mutex<Arc<OnceCell<Arc<Session>>>>,
     data_dir: PathBuf,
     global_limit: Mutex<i64>,
     active: Mutex<HashMap<String, Arc<Active>>>,
@@ -52,6 +52,7 @@ pub struct Engine {
 }
 
 struct Active {
+    session: Arc<Session>,
     handle: Arc<ManagedTorrent>,
     meta: Arc<Meta>,
     files: Files,
@@ -164,7 +165,7 @@ fn limit(bps: i64) -> Option<NonZeroU32> {
 
 impl Engine {
     pub fn new(data_dir: PathBuf) -> Self {
-        Self { session: OnceCell::new(), data_dir, global_limit: Mutex::new(0), active: Default::default(), isolated: None }
+        Self { session: Default::default(), data_dir, global_limit: Mutex::new(0), active: Default::default(), isolated: None }
     }
 
     #[cfg(test)]
@@ -172,8 +173,31 @@ impl Engine {
         Self { isolated: Some(peers), ..Self::new(data_dir) }
     }
 
-    async fn session(&self) -> Result<&Arc<Session>> {
-        self.session.get_or_try_init(|| self.start()).await.context("starting the torrent client")
+    async fn session(&self) -> Result<Arc<Session>> {
+        let cell = self.session.lock().unwrap().clone();
+        cell.get_or_try_init(|| self.start()).await.cloned().context("starting the torrent client")
+    }
+
+    /// The client, if it was needed yet.
+    fn started(&self) -> Option<Arc<Session>> {
+        self.session.lock().unwrap().get().cloned()
+    }
+
+    /// Whether the system has closed its port, and its other sockets with it.
+    pub async fn is_cut_off(&self) -> bool {
+        match self.started().and_then(|s| s.listen_addr()) {
+            Some(at) => crate::httpserve::is_shut(at).await,
+            None => false,
+        }
+    }
+
+    /// Ends the client, so that the next torrent starts a new one. Those that
+    /// ran in it have to be added again.
+    pub async fn start_over(&self) {
+        let old = std::mem::take(&mut *self.session.lock().unwrap());
+        if let Some(s) = old.get() {
+            s.stop().await;
+        }
     }
 
     async fn start(&self) -> Result<Arc<Session>> {
@@ -215,7 +239,7 @@ impl Engine {
     /// Caps every torrent's download combined; 0 removes the cap.
     pub fn set_global_limit(&self, bps: i64) {
         *self.global_limit.lock().unwrap() = bps;
-        if let Some(s) = self.session.get() {
+        if let Some(s) = self.started() {
             s.ratelimits.set_download_bps(limit(bps));
         }
     }
@@ -265,11 +289,12 @@ impl Engine {
             ratelimits: LimitsConfig { upload_bps: None, download_bps: limit(limit_bps) },
             ..Default::default()
         };
-        let added = self.session().await?.add_torrent(AddTorrent::from_bytes(meta.bytes.clone()), Some(opts)).await?;
+        let session = self.session().await?;
+        let added = session.add_torrent(AddTorrent::from_bytes(meta.bytes.clone()), Some(opts)).await?;
         let AddTorrentResponse::Added(_, handle) = added else {
             bail!("another job is already downloading this torrent");
         };
-        let active = Arc::new(Active { handle, meta, files, selected: Mutex::new(selected) });
+        let active = Arc::new(Active { session, handle, meta, files, selected: Mutex::new(selected) });
         self.active.lock().unwrap().insert(job.into(), active);
         Ok(())
     }
@@ -287,7 +312,7 @@ impl Engine {
             bail!("that choice leaves no files to download");
         }
         *a.selected.lock().unwrap() = selected;
-        let session = self.session().await?.clone();
+        let session = a.session.clone();
         let apply = async move {
             a.handle.wait_until_initialized().await?;
             let want: HashSet<usize> = indices(&a.selected.lock().unwrap()).into_iter().collect();
@@ -361,14 +386,12 @@ impl Engine {
     /// Stops a job's torrent. What it has downloaded stays on disk.
     pub async fn drop_job(&self, job: &str) {
         let Some(a) = self.active.lock().unwrap().remove(job) else { return };
-        if let Some(s) = self.session.get() {
-            let _ = s.delete(a.handle.id().into(), false).await;
-        }
+        let _ = a.session.delete(a.handle.id().into(), false).await;
     }
 
     pub async fn close(&self) {
         self.active.lock().unwrap().clear();
-        if let Some(s) = self.session.get() {
+        if let Some(s) = self.started() {
             s.stop().await;
         }
     }

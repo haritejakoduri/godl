@@ -2,10 +2,10 @@
 //! sending one file or stream, a range of it if asked.
 
 use std::{
-    io::SeekFrom,
-    net::IpAddr,
+    io::{self, ErrorKind, SeekFrom},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -22,8 +22,10 @@ use hyper_util::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWrite},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, oneshot},
     task::JoinHandle,
+    time::timeout,
 };
 use tokio_util::{io::ReaderStream, sync::CancellationToken};
 
@@ -32,6 +34,105 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// For a client that connects and then sends its request byte by byte,
 /// or never.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long a listener on this machine gets to answer.
+const KNOCK_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Someone who'd like a door to be looked at, and hears once it has been.
+type Knock = oneshot::Sender<()>;
+
+/// All that are open, for [`wake`].
+static DOORS: Mutex<Vec<mpsc::UnboundedSender<Knock>>> = Mutex::new(vec![]);
+
+/// A listener that's opened again if the system closes it, on the same port:
+/// iOS does that to an app that sleeps.
+pub struct Door {
+    listener: Option<TcpListener>,
+    at: SocketAddr,
+    knocks: mpsc::UnboundedReceiver<Knock>,
+}
+
+impl Door {
+    pub fn new(listener: TcpListener) -> io::Result<Self> {
+        let (tx, knocks) = mpsc::unbounded_channel();
+        let mut all = DOORS.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|d| !d.is_closed());
+        all.push(tx);
+        Ok(Self { at: listener.local_addr()?, listener: Some(listener), knocks })
+    }
+
+    /// The next to come in. Whatever goes wrong meanwhile, it goes on, and
+    /// takes its time.
+    pub async fn accept(&mut self) -> TcpStream {
+        loop {
+            let Some(l) = &self.listener else {
+                if let Err(e) = self.open().await {
+                    crate::log!("listening on {} again: {e}", self.at);
+                    // Who knocks needn't wait for that.
+                    let _ = timeout(Duration::from_secs(5), self.knocks.recv()).await;
+                }
+                continue;
+            };
+            let knock = tokio::select! {
+                s = l.accept() => match s {
+                    Ok((sock, _)) => return sock,
+                    Err(_) => {
+                        // Out of file descriptors, most likely.
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        None
+                    }
+                },
+                k = self.knocks.recv() => k,
+            };
+            if is_shut(self.at).await {
+                self.listener = None;
+                if self.open().await.is_ok() {
+                    crate::log!("listening on {} again", self.at);
+                }
+            }
+            if let Some(k) = knock {
+                let _ = k.send(());
+            }
+        }
+    }
+
+    async fn open(&mut self) -> io::Result<()> {
+        self.listener = Some(listen(self.at).await?);
+        Ok(())
+    }
+}
+
+/// Tries more than once, as a port that was only just given up can still be
+/// taken: a program being started holds a copy of every socket until it runs.
+pub async fn listen(at: SocketAddr) -> io::Result<TcpListener> {
+    for _ in 0..5 {
+        match TcpListener::bind(at).await {
+            Err(e) if e.kind() == ErrorKind::AddrInUse => tokio::time::sleep(Duration::from_millis(50)).await,
+            done => return done,
+        }
+    }
+    TcpListener::bind(at).await
+}
+
+/// Whether nobody listens at an address of this machine. Only being refused
+/// says so: there may be no file descriptor left to try it with.
+pub async fn is_shut(mut at: SocketAddr) -> bool {
+    if at.ip().is_unspecified() {
+        at.set_ip(if at.is_ipv4() { Ipv4Addr::LOCALHOST.into() } else { Ipv6Addr::LOCALHOST.into() });
+    }
+    matches!(timeout(KNOCK_TIMEOUT, TcpStream::connect(at)).await, Ok(Err(e)) if e.kind() == ErrorKind::ConnectionRefused)
+}
+
+/// Has every [`Door`] make sure that it's open, and returns once they have.
+pub async fn wake() {
+    let all = DOORS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let knock = |d: &mpsc::UnboundedSender<Knock>| {
+        let (tx, seen) = oneshot::channel();
+        d.send(tx).ok().map(|()| seen)
+    };
+    let seen: Vec<_> = all.iter().filter_map(knock).collect();
+    let _ = timeout(Duration::from_secs(3), futures_util::future::join_all(seen)).await;
+}
 
 /// A server on one listener. Dropping it cuts everyone off.
 pub struct Server {
@@ -74,25 +175,38 @@ async fn accept(
     stop: CancellationToken,
     kill: CancellationToken,
 ) {
+    let mut door = match Door::new(listener) {
+        Ok(d) => d,
+        Err(e) => return crate::log!("listening: {e}"),
+    };
     loop {
         let sock = tokio::select! {
-            s = listener.accept() => s,
+            s = door.accept() => s,
             _ = stop.cancelled() => return,
         };
-        let Ok((sock, _)) = sock else {
-            // Out of file descriptors, most likely.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            continue;
-        };
         let _ = sock.set_nodelay(true);
-        let (tls, app, stop, kill) = (tls.clone(), app.clone(), stop.clone(), kill.clone());
-        tokio::spawn(kill.run_until_cancelled_owned(async move {
+        let (tls, stop, kill) = (tls.clone(), stop.clone(), kill.clone());
+        // One that's at work on another thread right now only stops after
+        // it: what comes in meanwhile gets no answer either.
+        let over = kill.clone();
+        let app = app.clone().layer(axum::middleware::from_fn(move |req, next: axum::middleware::Next| {
+            let over = over.is_cancelled();
+            async move { if over { std::future::pending().await } else { next.run(req).await } }
+        }));
+        let serve = async move {
             let Some(tls) = tls else { return connection(sock, app, stop).await };
             let hello = tokio_rustls::TlsAcceptor::from(tls).accept(sock);
             if let Ok(Ok(sock)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, hello).await {
                 connection(sock, app, stop).await;
             }
-        }));
+        };
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = kill.cancelled() => {}
+                _ = serve => {}
+            }
+        });
     }
 }
 
@@ -292,6 +406,53 @@ mod tests {
         assert_eq!(parse_range(Some("bytes=0-"), 0), Unsatisfiable);
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn listens_again_on_the_same_port() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = l.local_addr().unwrap();
+        let s = Server::start(l, None, Router::new().route("/", axum::routing::get(|| async { "here" })));
+        let get = async || reqwest::get(format!("http://{at}/")).await?.text().await;
+        assert_eq!(get().await.unwrap(), "here");
+        for _ in 0..2 {
+            crate::testutil::cut_off(at.port());
+            wake().await;
+            assert!(!is_shut(at).await);
+            assert_eq!(get().await.unwrap(), "here");
+        }
+        // By itself too, if it's told.
+        crate::testutil::cut_off(at.port());
+        let start = std::time::Instant::now();
+        while is_shut(at).await {
+            assert!(start.elapsed() < Duration::from_secs(10), "it stays closed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        s.close(Duration::ZERO).await;
+        assert!(is_shut(at).await, "but not once it's to be closed");
+    }
+
+    /// While somebody else has the port it neither ends nor holds anyone up.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waits_for_its_port() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = l.local_addr().unwrap();
+        let mut door = Door::new(l).unwrap();
+        door.listener = None;
+        let other = std::net::TcpListener::bind(at).unwrap();
+        let came = tokio::spawn(async move { door.accept().await });
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        timeout(Duration::from_secs(5), wake()).await.unwrap();
+        assert!(!came.is_finished());
+        drop(other);
+        let start = std::time::Instant::now();
+        while !came.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(15), "it never came back");
+            let _ = TcpStream::connect(at).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     #[tokio::test]
     async fn serves_parts_of_a_file() {
         let d = tempfile::tempdir().unwrap();
@@ -313,5 +474,23 @@ mod tests {
         assert_eq!(get(&[("range", "bytes=2-4"), ("if-range", "\"etag\"")]).await.0.status, 200);
         assert_eq!(get(&[("if-modified-since", &modified)]).await.0.status, 304);
         assert_eq!(get(&[("range", "bytes=50-")]).await.0.status, 416);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_that_is_dropped_answers_nothing_more() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const ASK: &[u8] = b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        for n in 0..500 {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = l.local_addr().unwrap();
+            let server = Server::start(l, None, Router::new().fallback(async || "here"));
+            let mut c = TcpStream::connect(at).await.unwrap();
+            c.write_all(ASK).await.unwrap();
+            assert!(c.read(&mut [0; 1024]).await.unwrap() > 0);
+            // Over a connection it had open.
+            drop(server);
+            let _ = c.write_all(ASK).await;
+            assert_eq!(c.read(&mut [0; 1024]).await.unwrap_or(0), 0, "the {n}th");
+        }
     }
 }

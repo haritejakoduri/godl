@@ -202,12 +202,14 @@ const FILES: &[(&str, &[u8])] = files![
     "LICENSES.txt",
 ];
 
-/// The extension as a ZIP, to be unpacked and shown to the browser.
-pub fn package() -> Result<Vec<u8>> {
+/// The extension as a ZIP. Chrome is shown the folder it's unpacked to, so
+/// it has one in it. Firefox takes the ZIP itself, and only with nothing
+/// around the files: `folder` is empty for that.
+pub fn package(folder: &str) -> Result<Vec<u8>> {
     let mut z = zip::ZipWriter::new(Cursor::new(vec![]));
     let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for (name, data) in FILES {
-        z.start_file(format!("godl-button/{name}"), how)?;
+        z.start_file(format!("{folder}{name}"), how)?;
         z.write_all(data)?;
     }
     Ok(z.finish()?.into_inner())
@@ -234,12 +236,18 @@ mod tests {
 
     #[test]
     fn the_package_is_whole() {
-        let mut z = zip::ZipArchive::new(Cursor::new(package().unwrap())).unwrap();
-        let manifest: serde_json::Value = serde_json::from_reader(z.by_name("godl-button/manifest.json").unwrap()).unwrap();
+        for folder in ["", "godl-button/"] {
+            whole(folder);
+        }
+    }
+
+    fn whole(folder: &str) {
+        let mut z = zip::ZipArchive::new(Cursor::new(package(folder).unwrap())).unwrap();
+        let manifest: serde_json::Value = serde_json::from_reader(z.by_name(&format!("{folder}manifest.json")).unwrap()).unwrap();
         let mut named = vec![manifest["background"]["service_worker"].clone(), manifest["action"]["default_popup"].clone()];
         named.extend(manifest["icons"].as_object().unwrap().values().cloned());
         for n in named {
-            z.by_name(&format!("godl-button/{}", n.as_str().unwrap())).unwrap();
+            z.by_name(&format!("{folder}{}", n.as_str().unwrap())).unwrap();
         }
         assert_eq!(manifest["permissions"], serde_json::json!(["activeTab", "contextMenus", "scripting", "storage"]));
         assert_eq!(manifest["host_permissions"], serde_json::json!(["http://127.0.0.1/*"]));

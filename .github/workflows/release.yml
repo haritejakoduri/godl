@@ -92,7 +92,9 @@ jobs:
           if-no-files-found: error
 
   # macOS is built on a Mac, not cross-compiled, because linking there
-  # takes Apple's SDK.
+  # takes Apple's SDK. GitHub doesn't always have one free, so the release
+  # doesn't wait for it: add-macos adds it once it's there. CI hasn't tested
+  # it on a Mac, so this does.
   build-macos:
     needs: check
     if: needs.check.outputs.exists == 'false'
@@ -104,6 +106,9 @@ jobs:
 
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
 
       - name: Build
         run: ./scripts/build-darwin.sh
@@ -157,14 +162,14 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [check, build-linux, build-macos, build-android]
+    needs: [check, build-linux, build-android]
     # Whatever became of the Android app.
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && needs.build-macos.result == 'success' }}
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: dist-*
+          pattern: dist-[la]*
           merge-multiple: true
           path: dist
 
@@ -176,7 +181,7 @@ jobs:
         run: |
           ls -lh dist/
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # A second try, for the one thing a release can lack.
+            # A second try, for the Android app it lacked.
             gh release upload "$TAG" dist/*-android.apk --clobber
           else
             gh release create "$TAG" \
@@ -185,3 +190,21 @@ jobs:
               --target "${{ github.event.workflow_run.head_sha }}" \
               dist/*
           fi
+
+  # Without a Mac this has nothing to add. "Re-run failed jobs" tries again.
+  add-macos:
+    needs: [check, build-macos, release]
+    if: ${{ !cancelled() && needs.build-macos.result == 'success' && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-macos
+          path: dist
+
+      - name: Add to the GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: gh release upload "$TAG" dist/* --clobber

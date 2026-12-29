@@ -134,7 +134,7 @@ impl Action {
                 let (format, auto, tell) = (a.quality.selector()?, !a.list_only, !a.quiet);
                 let add = follow::Add { link: a.link, auto, format, keep: a.keep, tell, output, options };
                 for f in call(Ask::Add(Box::new(add))).await? {
-                    println!("Following {}. godl looks for new videos every few hours; those from before are left alone.", f.name);
+                    println!("Following {}. godl looks for new videos by itself; those from before are left alone.", f.name);
                 }
             }
             Self::List => {

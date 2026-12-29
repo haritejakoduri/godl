@@ -32,16 +32,18 @@ pub mod ghrelease;
 pub mod guide;
 pub mod httpserve;
 pub mod httpx;
+#[cfg(any(target_os = "ios", all(unix, debug_assertions)))]
+pub mod ios;
 pub mod iptv;
 pub mod jobreq;
 pub mod jsruntime;
 pub mod kinds;
 pub mod limiter;
-#[cfg(any(target_os = "android", test))]
 pub mod messages;
 pub mod mpv;
 pub mod notify;
 pub mod paths;
+pub mod phone;
 pub mod process;
 pub mod progress;
 pub mod qr;

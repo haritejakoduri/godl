@@ -18,6 +18,7 @@ impl Player {
     pub async fn showing(self: &Arc<Self>, id: &str) -> Reply<Showing> {
         let mut session = self.session(id)?;
         if session.src.channel.is_some() && session.info.video.as_ref().is_some_and(|v| v.codec.is_empty()) {
+            process::possible().or_status(StatusCode::NOT_IMPLEMENTED)?;
             // The browser reads it itself, but the TV has to be told what
             // it is.
             let (src, info) = timeout(PROBE_TIMEOUT, self.tune(session.src.clone(), false))
@@ -25,7 +26,15 @@ impl Player {
                 .context("timed out finding out what the channel sends")
                 .and_then(|r| r)
                 .or_status(StatusCode::BAD_GATEWAY)?;
-            session = Arc::new(Session { src, info, relayed: OnceCell::new(), client: session.client.clone(), sent: Default::default() });
+            session = Arc::new(Session {
+                src,
+                info,
+                relayed: OnceCell::new(),
+                client: session.client.clone(),
+                sent: Default::default(),
+                films: Default::default(),
+                converting: Default::default(),
+            });
         }
         let info = session.info.clone();
         Ok(Showing { player: self.clone(), session, info })
@@ -85,6 +94,8 @@ impl Showing {
             relayed: OnceCell::new(),
             client: self.session.client.clone(),
             sent: Default::default(),
+            films: Default::default(),
+            converting: Default::default(),
         };
         let answer = self.player.subtitles(s, track).await.map_err(|f| f.1)?;
         let all = axum::body::to_bytes(answer.into_body(), MAX_SUBS as usize).await.context("reading the subtitles")?;

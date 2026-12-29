@@ -1,0 +1,53 @@
+name: iPhone
+
+# Builds the iPhone app and tries it in a simulator. It isn't part of a
+# release: an app for iPhone has to be signed by whoever puts it on theirs.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+
+permissions:
+  contents: read
+
+# Macs are scarce: only the newest is worth one.
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The same as CI's.
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build for iPhone
+        run: ios/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: godl-ios
+          path: dist/*.ipa
+          if-no-files-found: error
+
+      - name: build for the simulator
+        run: ios/build.sh simulator
+
+      - name: try it
+        run: ios/test.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-test
+          path: dist/ios-test
+          if-no-files-found: ignore

@@ -14,11 +14,12 @@ use axum::{
     Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response as HttpResponse},
     routing::{delete, get, post, put},
 };
 use futures_util::StreamExt;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -29,12 +30,12 @@ use super::{
 };
 use crate::{
     connections::{Connection, Kind},
-    disk, fileserver, format, jobreq, limiter, paths, qr,
+    disk, fileserver, format, httpserve, jobreq, limiter, paths, qr,
     reqhdr::{self, HeaderSet},
     social,
     store::{DEFAULT_WEBUI_PORT, JobOptions, JobStatus, JobType, Settings},
     torrent::{self, Selection},
-    urlname,
+    urlname::{self, Playlist},
     version::VERSION,
     webdav,
     webui::{Broadcaster, Input, OpenRequest, OrStatus, Place, Reply, Source, body, is_media, json},
@@ -43,6 +44,9 @@ use crate::{
 const BAD_REQUEST: StatusCode = StatusCode::BAD_REQUEST;
 const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
 const BAD_GATEWAY: StatusCode = StatusCode::BAD_GATEWAY;
+/// More files than this in one download are no use one by one in a browser's
+/// list of downloads.
+const MOST_SAVED: usize = 20;
 
 struct Web {
     d: Arc<Daemon>,
@@ -62,6 +66,8 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .route("/api/jobs/action", post(jobs_action))
         .route("/api/jobs/{id}/files", get(playable_files))
         .route("/api/jobs/{id}/details", get(details))
+        .route("/api/jobs/{id}/saves", get(save_list))
+        .route("/api/jobs/{id}/save", get(save_file))
         .route("/api/jobs/{id}/torrent-choice", get(torrent_choice))
         .route("/api/jobs/{id}/select", post(select_files))
         .route("/api/torrent/files", post(torrent_files))
@@ -124,6 +130,8 @@ pub(super) struct WebSettings {
     unpack_clean: bool,
     sort: bool,
     sort_folders: BTreeMap<String, String>,
+    /// Unset by a page from before there was a choice.
+    follow_hours: Option<i64>,
 }
 
 impl From<Settings> for WebSettings {
@@ -152,6 +160,7 @@ impl From<Settings> for WebSettings {
             unpack_clean: s.unpack_clean,
             sort: s.sort,
             sort_folders: s.sort_folders,
+            follow_hours: Some(s.follow_hours),
             ..Default::default()
         }
     }
@@ -184,6 +193,7 @@ impl WebSettings {
         s.unpack_clean = self.unpack_clean;
         s.sort = self.sort;
         s.sort_folders = self.sort_folders;
+        s.follow_hours = self.follow_hours.unwrap_or(s.follow_hours);
         if self.torbox_key_clear {
             s.torbox_api_key.clear();
         } else if !self.torbox_api_key.trim().is_empty() {
@@ -227,16 +237,19 @@ async fn state(State(w): This) -> HttpResponse {
         "network": w.network,
         "lan": fileserver::reachable_ips(),
         "android": cfg!(target_os = "android"),
+        "ios": paths::on_iphone(),
     }))
 }
 
 /// The "new download" form.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct AddForm {
     /// "url", "social" or "torrent"; what the others don't use is ignored.
     #[serde(rename = "type")]
     pub kind: String,
+    /// Nobody chose that: the links decide, by what's behind them.
+    pub auto: bool,
     pub links: Vec<String>,
     pub output: String,
     pub rate: String,
@@ -268,9 +281,53 @@ impl AddForm {
     /// One request per link, with outputs as the command line picks them.
     pub(super) async fn requests(self) -> Result<Vec<Request>> {
         let (start_at, wifi, now) = (self.start_at.max(0), self.wifi, self.now);
-        let mut all = self.what().await?;
+        let mut all = if self.auto { self.sorted_out().await? } else { self.what().await? };
         for r in &mut all {
             (r.options.start_at, r.options.wifi, r.options.now) = (start_at, wifi, now);
+        }
+        Ok(all)
+    }
+
+    /// Has what's behind each link say whether it's a file or a video. For
+    /// most, their address has said so already.
+    async fn sorted_out(mut self) -> Result<Vec<Request>> {
+        if !matches!(self.kind.as_str(), "url" | "social") || !self.sha256.trim().is_empty() {
+            return self.what().await;
+        }
+        let (_, set) = self.headers()?;
+        let links = std::mem::take(&mut self.links);
+        let asked: Vec<_> = links.iter().map(|l| Playlist::of(l.trim(), Some(&set))).collect();
+        let found: Vec<_> = futures_util::stream::iter(asked).buffered(8).collect().await;
+        let (mut files, mut videos) = (vec![], vec![]);
+        for (link, is) in links.into_iter().zip(found) {
+            match is {
+                Some(Playlist::Channels) => return Err(urlname::is_channels(link.trim())),
+                Some(Playlist::Video) => videos.push(link),
+                None if self.kind == "social" && Playlist::guess(link.trim()).is_none() => videos.push(link),
+                None => files.push(link),
+            }
+        }
+        let mut all = vec![];
+        if !files.iter().all(|l| l.trim().is_empty()) || videos.is_empty() {
+            let form = Self { links: files, kind: "url".into(), ..self.clone() };
+            for r in form.what().await? {
+                // Only its server could say what it is.
+                match Some(&r).filter(|r| urlname::names_playlist(&r.output) && Playlist::guess(&r.source).is_none()) {
+                    Some(r) => match Playlist::ask(&r.source, Some(&set)).await.unwrap_or_default() {
+                        Some(Playlist::Channels) => return Err(urlname::is_channels(&r.source)),
+                        Some(Playlist::Video) => videos.push(r.source.clone()),
+                        None => all.push(r.clone()),
+                    },
+                    None => all.push(r),
+                }
+            }
+        }
+        if !videos.is_empty() {
+            if self.kind == "url" {
+                // What its server calls it is the playlist's name.
+                (self.title, self.output) = (String::new(), jobreq::video_dir(self.output.trim())?);
+            }
+            all.extend(Self { links: videos, kind: "social".into(), ..self }.what().await?);
         }
         Ok(all)
     }
@@ -396,7 +453,9 @@ async fn preview(Input(form): Input<AddForm>) -> Reply {
         return Err(anyhow!("that doesn't look like a web link")).or_status(BAD_REQUEST);
     }
     let (mut options, set) = form.headers().or_status(BAD_REQUEST)?;
-    if form.kind == "url" {
+    // By its address it may be a playlist, which only its server can tell.
+    let url = form.kind == "url" || (form.auto && form.kind == "social" && Playlist::guess(link).is_some());
+    if url {
         return Ok(json(urlname::look(link, Some(&set)).await.or_status(BAD_GATEWAY)?));
     }
     options.cookies_from_browser = form.cookies_from_browser.trim().into();
@@ -566,6 +625,41 @@ impl Daemon {
 async fn playable_files(State(w): This, Path(id): Path<String>) -> Reply {
     let files = w.d.playable(&id).await.or_status(StatusCode::CONFLICT)?;
     Ok(json(json!({ "files": media(files) })))
+}
+
+/// What a browser that started a download saves of it: an archive as it is
+/// rather than what came out of it.
+async fn saves(d: &Arc<Daemon>, id: &str) -> Result<Vec<Playable>> {
+    let job = d.job(id)?;
+    if !job.status.finished() {
+        return Ok(vec![]);
+    }
+    let files = d.playable(id).await?;
+    let unpacked = |f: &Playable| matches!(&f.from, Origin::Disk(p) if job.options.unpacked.iter().any(|u| p.starts_with(u)));
+    let own: Vec<_> = files.iter().filter(|f| !unpacked(f)).cloned().collect();
+    Ok(if own.is_empty() { files } else { own })
+}
+
+async fn save_list(State(w): This, Path(id): Path<String>) -> Reply {
+    let ready = w.d.job(&id).or_status(NOT_FOUND)?.status.finished();
+    // Moved away or deleted since, there's nothing to save.
+    let files = saves(&w.d, &id).await.unwrap_or_default();
+    let all: Vec<_> = files.iter().take(MOST_SAVED).collect();
+    Ok(json(json!({ "ready": ready, "count": files.len(), "files": all })))
+}
+
+/// One of those, for the browser to keep as a file of its own.
+async fn save_file(State(w): This, Path(id): Path<String>, Query(q): Params, method: Method, headers: HeaderMap) -> Reply {
+    let name = q.get("file").map_or("", |n| n);
+    let found = saves(&w.d, &id).await.or_status(NOT_FOUND)?.into_iter().find(|f| f.name == name);
+    let Some(Playable { from: Origin::Disk(path), .. }) = found else {
+        return Err(anyhow!("that file isn't there any more")).or_status(NOT_FOUND);
+    };
+    let mut r = httpserve::file(&method, &headers, &path).await;
+    let base = utf8_percent_encode(name.rsplit('/').next().unwrap_or_default(), NON_ALPHANUMERIC);
+    let how = format!("attachment; filename*=UTF-8''{base}").parse().expect("ASCII");
+    r.headers_mut().insert(header::CONTENT_DISPOSITION, how);
+    Ok(r)
 }
 
 /// A job's files with their progress, for its opened row.

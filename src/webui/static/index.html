@@ -168,6 +168,7 @@
     <section class="gl card news" hidden><div class="line"><b><span></span><small></small></b><button type="button" class="chip"></button></div></section>
     <button type="button" class="chip gl only" id="only" hidden></button>
     <ul class="flow" id="rows-now" aria-label="On the way"></ul>
+    <p class="foot-note" id="leaving" hidden>iOS stops godl soon after you leave it. What isn’t here by then goes on when you’re back.</p>
     <section class="gl card" id="card-done" aria-labelledby="h-done" hidden><h2 id="h-done">Ready to open</h2><ul class="rows two" id="rows-done"></ul></section>
     <section class="gl card" id="card-off" aria-labelledby="h-off" hidden><h2 id="h-off">Canceled</h2><ul class="rows two" id="rows-off"></ul></section>
     <div class="gl card none" id="nomatch" hidden><p id="nomatch-text"></p><button type="button" class="chip" id="show-all">Show all downloads</button></div>
@@ -177,7 +178,8 @@
   <div class="start" id="start" hidden>
     <p class="logo"><svg class="i" aria-hidden="true"><use href="#i-godl"/></svg>godl</p>
     <h2>Give it a link. It does the rest.</h2>
-    <p class="lead">Files, videos and torrents. It keeps going when you leave.</p>
+    <p class="lead not-ios">Files, videos and torrents. It keeps going when you leave.</p>
+    <p class="lead only-ios">Files, torrents and what’s on your server. Keep godl open until they’re here.</p>
     <div class="afloat"><i class="ring"></i><i class="ring"></i><a class="buoy" href="#new" aria-label="Add a download"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></a></div>
     <div class="acts">
       <button type="button" class="act gl" id="start-paste"><svg class="i" aria-hidden="true"><use href="#i-paste"/></svg>Paste a link</button>
@@ -255,7 +257,7 @@
           <label class="field kind-social"><span class="lab">yt-dlp format</span><input type="text" id="new-format" placeholder="In place of a quality" spellcheck="false" autocapitalize="off"></label>
           <label class="field kind-url kind-social"><span class="lab">Extra headers, one per line</span><textarea id="new-headers" rows="2" spellcheck="false" autocapitalize="off" placeholder="Authorization: Bearer abc"></textarea></label>
           <label class="field kind-url kind-social"><span class="lab">Cookie</span><input type="text" id="new-cookie" spellcheck="false" autocapitalize="off" placeholder="session=abc; theme=dark"></label>
-          <label class="field kind-url kind-social"><span class="lab">cookies.txt file</span><input type="text" id="new-cookies-file" spellcheck="false" autocapitalize="off" placeholder="/path/to/cookies.txt"><small>Its path on <span class="where"></span>.</small></label>
+          <label class="field kind-url kind-social not-ios"><span class="lab">cookies.txt file</span><input type="text" id="new-cookies-file" spellcheck="false" autocapitalize="off" placeholder="/path/to/cookies.txt"><small>Its path on <span class="where"></span>.</small></label>
           <label class="field kind-torrent seeds"><span class="lab">Keep uploading to ratio</span><input type="number" id="new-seed-ratio" min="0" step="0.1" placeholder="Off" inputmode="decimal"></label>
           <label class="field kind-torrent seeds"><span class="lab">Keep uploading for</span><input type="text" id="new-seed-time" placeholder="Off, or 30m, 2h" spellcheck="false" autocapitalize="off"></label>
         </div>
@@ -312,6 +314,7 @@
     <p class="msg" id="tv-msg" role="status"></p>
     <button type="submit" class="cta" id="tv-add">Add channels</button>
     <p class="hint">Your login stays on this device.</p>
+    <p class="hint only-ios">The iPhone app plays channels sent as HLS. It can’t record yet.</p>
   </form></div>
 </section>
 
@@ -418,7 +421,7 @@
   <section class="gl card set" aria-labelledby="h-when">
     <h2 id="h-when">When to download</h2>
     <label class="line only-app"><b>Only over Wi-Fi<small>On mobile data, downloads wait. You can still start one by hand.</small></b><input type="checkbox" id="s-wifi"><i class="sw"></i></label>
-    <label class="line"><b>Only at set times<small>Outside of them, downloads wait.</small></b><input type="checkbox" id="s-hours"><i class="sw"></i></label>
+    <label class="line"><b>Only at set times<small>Outside of them, downloads wait.<span class="only-ios"> godl has to be open.</span></small></b><input type="checkbox" id="s-hours"><i class="sw"></i></label>
     <div class="hours" id="hours" hidden>
       <div aria-hidden="true"><div class="tube day"><i></i><i></i></div><div class="clock n"><span>12 AM</span><span>6 AM</span><span>Noon</span><span>6 PM</span><span>12 AM</span></div></div>
       <div class="two-up"><label class="well field"><span class="lab">From</span><input type="time" id="s-from" required></label><label class="well field"><span class="lab">To</span><input type="time" id="s-to" required></label></div>
@@ -427,10 +430,16 @@
 
   <section class="gl card set" aria-labelledby="h-here">
     <h2 id="h-here">Once it’s here</h2>
+    <label class="line" id="l-save" hidden><b>Save it on this device too<small>What you start here, while this page is open.</small></b><input type="checkbox" id="s-save"><i class="sw"></i></label>
     <label class="line"><b>Unpack ZIP, RAR and 7z<small>Into a folder of its own, beside it.</small></b><input type="checkbox" id="s-unpack"><i class="sw"></i></label>
     <label class="line"><b>Delete the archive afterwards<small>If it could be unpacked.</small></b><input type="checkbox" id="s-clean"><i class="sw"></i></label>
     <label class="line"><b>Sort into folders<small>Videos, music, documents and so on.</small></b><input type="checkbox" id="s-sort"><i class="sw"></i></label>
     <a class="line" id="to-folders" href="#settings/folders"><b>Choose the folders</b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
+  </section>
+
+  <section class="gl card set not-ios" aria-labelledby="h-follow">
+    <h2 id="h-follow">Channels you follow</h2>
+    <div class="line slide"><label for="s-follow"><b>Look for new videos</b><em id="s-follow-says"></em></label><div class="tube"><i id="s-follow-fill"></i><input type="range" id="s-follow" min="1" max="24" step="1"></div></div>
   </section>
 
   <section class="gl card set" aria-labelledby="h-net">
@@ -558,7 +567,7 @@
     <div class="tube"><b id="p-got"></b><i id="p-done"></i><input type="range" id="p-seek" min="0" max="1000" value="0" step="1" aria-label="Position"></div>
     <span class="n" id="p-dur">0:00</span>
     <button type="button" class="rb" id="p-mute" aria-label="Mute" title="Mute"><svg class="i" aria-hidden="true"><use href="#i-volume"/></svg></button>
-    <div class="tube p-vol"><i id="p-loud"></i><input type="range" id="p-volume" min="0" max="1" step="0.05" value="1" aria-label="Volume"></div>
+    <div class="tube p-vol not-ios"><i id="p-loud"></i><input type="range" id="p-volume" min="0" max="1" step="0.05" value="1" aria-label="Volume"></div>
     <button type="button" class="rb" id="p-small" aria-label="In a small window" title="In a small window" hidden><svg class="i" aria-hidden="true"><use href="#i-small"/></svg></button>
     <button type="button" class="rb" id="p-full" aria-label="Full screen" title="Full screen"><svg class="i" aria-hidden="true"><use href="#i-full"/></svg></button>
   </div>
@@ -591,5 +600,6 @@
 <script src="tv.js"></script>
 <script src="cast.js"></script>
 <script src="devices.js"></script>
+<script src="save.js"></script>
 </body>
 </html>

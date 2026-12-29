@@ -42,9 +42,11 @@ use crate::{
 };
 
 const HOUR: i64 = 3600;
-/// Between two looks, and up to how much longer, so that they spread out.
-const EVERY: i64 = 4 * HOUR;
-const SPREAD: i64 = HOUR;
+/// Up to such a part of the wait is added to it, so that they spread out.
+const SPREAD: i64 = 10;
+/// One that fails is looked at less and less often, down to this, or to
+/// what's usual if that's longer.
+const RARELY: i64 = 8 * HOUR;
 /// How long the daemon does other things first.
 const AT_FIRST: Duration = Duration::from_secs(45);
 /// How often it sees whether it's time. A timer doesn't go on while the
@@ -66,6 +68,8 @@ pub(crate) struct Follower {
     changes: AtomicU64,
     /// When to look next, in Unix time, or 0.
     due: AtomicI64,
+    /// The seconds between looks that they're all planned by, or 0.
+    planned: AtomicI64,
     #[cfg(test)]
     pub exe: std::sync::OnceLock<PathBuf>,
 }
@@ -84,7 +88,10 @@ impl Follower {
         #[cfg(test)]
         return Ok(self.exe.get().context("no stand-in for yt-dlp")?.clone());
         #[cfg(not(test))]
-        crate::ytdlp::ensure(&|_| {}).await.context("getting yt-dlp")
+        {
+            crate::process::possible()?;
+            crate::ytdlp::ensure(&|_| {}).await.context("getting yt-dlp")
+        }
     }
 }
 
@@ -92,18 +99,24 @@ fn now() -> i64 {
     Local::now().timestamp()
 }
 
-/// When to look again, after `fails` times that it didn't work.
-fn next(now: i64, fails: i64) -> i64 {
-    let wait = match fails {
-        0 => EVERY,
-        n => (HOUR / 4).saturating_mul(3i64.saturating_pow((n - 1).min(9) as u32)).min(2 * EVERY),
-    };
-    now + wait + rand::rng().random_range(0..=SPREAD * wait / EVERY)
+/// How long to wait after `fails` times that it didn't work, if it's
+/// usually `every`.
+fn wait(fails: i64, every: i64) -> i64 {
+    match fails {
+        0 => every,
+        n => (HOUR / 4).saturating_mul(3i64.saturating_pow((n - 1).min(9) as u32)).min(every.max(RARELY)),
+    }
 }
 
-fn is_due(f: &Follow, now: i64) -> bool {
+/// When to look again.
+fn next(now: i64, fails: i64, every: i64) -> i64 {
+    let wait = wait(fails, every);
+    now + wait + rand::rng().random_range(0..=wait / SPREAD)
+}
+
+fn is_due(f: &Follow, now: i64, every: i64) -> bool {
     // Further off than ever set: the clock was wrong then, or is now.
-    f.due <= now || f.due > now + 3 * EVERY
+    f.due <= now || f.due > now + 2 * every.max(RARELY)
 }
 
 /// The site's own reason, as a download that failed gives it.
@@ -136,7 +149,10 @@ impl Daemon {
     pub(super) async fn follow(self: &Arc<Self>, ask: Ask) -> Result<Vec<View>> {
         let id = match ask {
             Ask::List => return self.store.follows()?.into_iter().map(|f| self.follow_view(f)).collect(),
-            Ask::Add(a) => self.follow_new(*a).await?,
+            Ask::Add(a) => {
+                crate::process::possible()?;
+                self.follow_new(*a).await?
+            }
             Ask::Change { id, to } => self.follow_change(id, to).await?,
             Ask::Remove { id } => {
                 let was = self.follow_view(self.store.follow(&id)?)?;
@@ -252,7 +268,7 @@ impl Daemon {
             options: JobOptions { headers, cookies_file, cookies_from_browser, ..Default::default() },
             created: now(),
             checked: now(),
-            due: next(now(), 0),
+            due: next(now(), 0, self.follow_every()),
             ..Default::default()
         };
         // Those there already are left alone.
@@ -301,12 +317,50 @@ impl Daemon {
         self.stop.run_until_cancelled(look).await;
     }
 
+    /// In seconds, how often each is looked at.
+    fn follow_every(&self) -> i64 {
+        self.settings.read().unwrap().follow_hours.clamp(1, 24) * HOUR
+    }
+
+    /// How often to look may have changed.
+    pub(super) fn follow_replan(&self) {
+        if self.follower.planned.load(Relaxed) != self.follow_every() {
+            let _ = self.next_follow();
+            self.follower.wake.notify_one();
+        }
+    }
+
+    /// Moves those that were planned by another setting, perhaps before godl
+    /// was last started, to when they'd be due by this one.
+    fn plan_follows(&self, every: i64) -> Result<()> {
+        for f in self.store.follows()? {
+            let fits = |f: &Follow| {
+                let wait = wait(f.fails, every);
+                (f.checked + wait..=f.checked + wait + wait / SPREAD).contains(&f.due)
+            };
+            if !fits(&f) {
+                // It may be looked at, or given up, at this moment.
+                let _ = self.store.modify_follow(&f.id, |f| {
+                    if !fits(f) {
+                        f.due = next(f.checked.min(now()), f.fails, every);
+                    }
+                });
+            }
+        }
+        self.follower.planned.store(every, Relaxed);
+        Ok(())
+    }
+
     /// The one to look at next, and whether it's time to.
     fn next_follow(&self) -> Result<Option<(String, bool)>> {
+        let every = self.follow_every();
+        if self.follower.planned.load(Relaxed) != every {
+            self.plan_follows(every)?;
+        }
         let (all, now) = (self.store.follows()?, now());
-        let next = all.iter().min_by_key(|f| (!is_due(f, now), f.due));
+        let next = all.iter().min_by_key(|f| (!is_due(f, now, every), f.due));
         self.follower.due.store(next.map_or(0, |f| f.due), Relaxed);
-        Ok(next.map(|f| (f.id.clone(), is_due(f, now))))
+        Ok(next.map(|f| (f.id.clone(), is_due(f, now, every))))
     }
 
     /// When there's something to look at next, in Unix time, or 0.
@@ -332,7 +386,7 @@ impl Daemon {
     async fn look(self: &Arc<Self>, id: &str, due: bool) -> Result<()> {
         let _one = self.follower.looking.lock().await;
         let f = self.store.follow(id)?;
-        if due && !is_due(&f, now()) {
+        if due && !is_due(&f, now(), self.follow_every()) {
             return Ok(());
         }
         let args = ytdlp_auth_args(&f.options);
@@ -354,7 +408,7 @@ impl Daemon {
                 Ok(()) => (0, String::new()),
                 Err(e) => (f.fails + 1, format!("{e:#}")),
             };
-            f.due = next(f.checked, f.fails);
+            f.due = next(f.checked, f.fails, self.follow_every());
         })?;
         let _ = self.next_follow();
         self.follower.changed();
@@ -402,10 +456,9 @@ impl Daemon {
     fn tell_of(&self, f: &Follow, new: &[Video]) {
         let title = if new.len() == 1 { format!("New from {}", f.name) } else { format!("{} new from {}", new.len(), f.name) };
         let text = new.iter().rev().take(3).map(|v| v.title.as_str()).collect::<Vec<_>>().join(", ");
-        #[cfg(target_os = "android")]
-        crate::android::news(&f.id, title, text);
-        #[cfg(not(target_os = "android"))]
-        if !cfg!(test) {
+        if crate::paths::on_phone() {
+            crate::phone::news(&f.id, title, text);
+        } else if !cfg!(test) {
             tokio::spawn(async move { crate::notify::send(&title, &text).await });
         }
     }
@@ -543,6 +596,7 @@ mod tests {
         super::tests::{Rig, body, rig, stuck_server},
         *,
     };
+    use crate::store::Settings;
 
     /// Stands in for yt-dlp: a channel's videos are the lines of a file.
     const CHANNEL: &str = r#"#!/bin/sh
@@ -734,7 +788,7 @@ echo ']}'
         let f = c.start(|_| ()).await;
         let asked = || fs::read_to_string(c.dir.path().join("asked")).unwrap().lines().count();
         let before = asked();
-        assert!((now() + EVERY..=now() + EVERY + SPREAD).contains(&f.due), "{}", f.due - now());
+        assert!((now() + HOUR - 5..=now() + HOUR * 11 / 10).contains(&f.due), "{}", f.due - now());
         c.follow_now().await;
         assert_eq!(asked(), before, "too soon");
 
@@ -750,8 +804,46 @@ echo ']}'
         c.follow_now().await;
         assert_eq!((asked(), c.follow(Ask::List).await.unwrap()[0].error.as_str()), (before + 2, ""), "the clock was wrong");
 
-        let waits: Vec<i64> = (1..9).map(|n| next(0, n)).collect();
-        assert!(waits[0] >= HOUR / 4 && waits[1] > waits[0] && *waits.iter().max().unwrap() <= 2 * EVERY + 2 * SPREAD, "{waits:?}");
+        for (every, most) in [(HOUR, RARELY), (24 * HOUR, 24 * HOUR)] {
+            let waits: Vec<i64> = (1..9).map(|n| next(0, n, every)).collect();
+            assert!(waits[0] >= HOUR / 4 && waits[1] > waits[0] && waits[7] >= most, "{waits:?}");
+            assert!(*waits.iter().max().unwrap() <= most * 11 / 10, "{waits:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_setting_reaches_those_already_planned() {
+        let c = Channel::new().await;
+        c.has("1");
+        let f = c.start(|_| ()).await;
+        let set = |due: i64, fails: i64| drop(c.store.modify_follow(&f.id, |f| (f.due, f.fails) = (due, fails)).unwrap());
+        let wait = || {
+            let f = c.store.follow(&f.id).unwrap();
+            f.due - f.checked
+        };
+        // As godl planned it when it looked every four hours.
+        set(f.checked + 4 * HOUR + 60, 0);
+        c.follower.planned.store(0, Relaxed);
+        c.next_follow().unwrap();
+        assert!((HOUR..=HOUR * 11 / 10).contains(&wait()), "{}", wait());
+        let was = wait();
+        c.follower.planned.store(0, Relaxed);
+        c.next_follow().unwrap();
+        assert_eq!(wait(), was, "started again, it stays as it is");
+
+        let hours = async |n| c.apply_settings(Settings { follow_hours: n, ..c.settings() }).await;
+        hours(24).await.unwrap();
+        assert!((24 * HOUR..=27 * HOUR).contains(&wait()), "{}", wait());
+        assert_eq!(c.next_follow().unwrap(), Some((f.id.clone(), false)));
+        hours(2).await.unwrap();
+        assert!((2 * HOUR..=2 * HOUR + HOUR / 5).contains(&wait()), "{}", wait());
+        for bad in [0, 25] {
+            hours(bad).await.unwrap_err();
+        }
+        // One that fails is still tried again soon.
+        set(f.checked + HOUR / 4, 1);
+        hours(24).await.unwrap();
+        assert_eq!(wait(), HOUR / 4);
     }
 
     #[tokio::test(flavor = "multi_thread")]

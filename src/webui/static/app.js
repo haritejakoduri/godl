@@ -46,6 +46,15 @@ function icon(name) {
 }
 document.querySelectorAll('.i > use').forEach((u) => setIcon(u.parentNode, u.getAttribute('href').slice(3)));
 
+// The apps have the same page. They do for it what a browser can't, and iOS
+// leaves some things out: no other program can be started there, so there's
+// no yt-dlp and no ffmpeg, and an app that's been left is soon stopped.
+const inApp = () => !!(state.info && (state.info.android || state.info.ios));
+const onIphone = () => !!(state.info && state.info.ios);
+// What godl runs on.
+const thisThing = () => (!inApp() ? 'computer' : !onIphone() ? 'phone' : Math.min(screen.width, screen.height) < 600 ? 'iPhone' : 'iPad');
+const NO_VIDEOS = 'The iPhone app can’t download from video sites yet.';
+
 const button = (label, name, onclick, cls = 'chip') => el('button', { type: 'button', class: cls, onclick }, name ? icon(name) : null, label);
 const round = (label, name, onclick, cls = '') => el('button', { type: 'button', class: 'rb ' + cls, 'aria-label': label, title: label, onclick }, icon(name));
 
@@ -168,7 +177,7 @@ async function api(method, path, body, raw) {
     throw new Error('Can’t reach godl. Is it still running?');
   }
   if (resp.status === 401) {
-    banner('This page has to sign in again. Run “godl web” in a terminal to open it afresh.');
+    banner('This page has to sign in again. ' + (onIphone() ? 'Close godl and open it once more.' : 'Run “godl web” in a terminal to open it afresh.'));
     throw new Error('Not signed in.');
   }
   const data = await resp.json().catch(() => ({}));
@@ -802,17 +811,17 @@ function seen(j) {
   api('POST', 'api/jobs/action', { ids: [j.id], action: 'seen' }).catch(() => {});
 }
 
-// In the Android app a finished file is opened by whichever app the phone
-// has for it. This is where the one file of a download is, or "".
+// In the apps a finished file is opened by whichever app the phone has for
+// it. This is where the one file of a download is, or "".
 function phoneFile(j) {
-  if (!state.info.android || j.status !== 'completed') return '';
+  if (!inApp() || j.status !== 'completed') return '';
   if (j.unpacked) return '';
   return j.type === 'url' ? j.output : typeOf(jobName(j)) ? j.output + '/' + jobName(j) : '';
 }
 // All of its files, if they're as many as anyone means to send at once. Of
 // more than one that's only known of the download that's opened.
 function phoneFiles(j) {
-  const one = phoneFile(j), all = state.info.android && j.status === 'completed' && D.id === j.id && D.data ? D.data.files : [];
+  const one = phoneFile(j), all = inApp() && j.status === 'completed' && D.id === j.id && D.data ? D.data.files : [];
   return one ? [one] : all.length <= 50 ? all.map((f) => j.output + '/' + f.path) : [];
 }
 const openFile = (path) => (location.href = 'godl-open:' + encodeURIComponent(path));
@@ -846,7 +855,7 @@ function whyFailed(j, brief) {
   if (brief && /^sha256 mismatch/.test(what)) return 'It isn’t what the checksum is for';
   if (advice === undefined) return what.replace(/\.$/, '') + again;
   if (brief) return 'The site wants you signed in for this';
-  return what + '. The site wants you signed in for this' + (state.info.android ? ', which the app can’t do yet.'
+  return what + '. The site wants you signed in for this' + (inApp() ? ', which the app can’t do yet.'
     : ': add it again, and under “More options” name the browser you’re signed in with.');
 }
 
@@ -913,7 +922,26 @@ function makeRow(j, own) {
     e.preventDefault();
     selectJob(id, true);
   });
+  // iOS doesn't say of a press that it was long.
+  if (onIphone()) longPress(row.li, () => { if (!state.selecting) selectJob(id, true); });
   return row;
+}
+function longPress(node, does) {
+  let timer = 0, from = [0, 0], done = 0;
+  const off = () => { clearTimeout(timer); if (done) done = Date.now(); };
+  node.addEventListener('pointerdown', (e) => {
+    from = [e.clientX, e.clientY];
+    done = 0;
+    clearTimeout(timer);
+    timer = setTimeout(() => { done = Date.now(); does(); }, 500);
+  });
+  node.addEventListener('pointermove', (e) => { if (Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 10) off(); });
+  for (const what of ['pointerup', 'pointercancel', 'pointerleave']) node.addEventListener(what, off);
+  // Letting go isn't a tap as well.
+  node.addEventListener('click', (e) => {
+    if (done && Date.now() - done < 400) { e.preventDefault(); e.stopPropagation(); }
+    done = 0;
+  }, true);
 }
 let byFinger = false;
 document.addEventListener('pointerdown', (e) => { byFinger = e.pointerType === 'touch'; }, true);
@@ -1147,6 +1175,7 @@ function renderJobs() {
   $('nomatch-text').textContent = q ? 'No download matches “' + q + '”.' : 'There’s none like that any more.';
   let going = 0, fresh = false;
   for (const j of state.jobs.values()) { if (j.status === 'active' || j.status === 'queued') going++; if (j.fresh) fresh = true; }
+  $('leaving').hidden = !onIphone() || !going;
   set(navLast, 'n', going, (n) => { $('nav-n').textContent = n; $('nav-n').hidden = !n; });
   set(navLast, 'new', fresh && here.view !== 'downloads', (v) => ($('nav-new').hidden = !v));
   renderSelection();
@@ -1260,7 +1289,7 @@ async function jobAction(ids, action) {
   } catch (err) { sorry(err); return false; }
 }
 
-// ---------- what the Android app asks for ----------
+// ---------- what the apps ask for ----------
 //
 // Its messages lead to a download, and other apps hand links to it. The
 // page may be only just starting then, or have been out of sight for long;
@@ -1366,7 +1395,7 @@ function openDetail(id) {
   loadDetail();
   $('d-name').focus({ preventScroll: true });
 }
-$('d-back').addEventListener('click', goUp);
+$('d-back').addEventListener('click', () => goUp());
 $('d-close').addEventListener('click', goUp);
 
 const act = (label, name, onclick) => el('button', { type: 'button', class: 'act gl', onclick }, icon(name), label);
@@ -1435,7 +1464,7 @@ function renderDetail() {
     const fact = (name, value, more) => el('div', {}, el('div', {}, el('dt', { text: name }), el('dd', { text: value })), more);
     $('d-facts').replaceChildren(
       fact(j.type === 'webdav' ? 'On the server' : j.via === 'torbox' ? 'From, by way of TorBox' : 'From', given ? given[1] : web ? j.source.replace(/^https?:\/\/(www\.)?/, '') : j.source, web ? copyButton(() => j.source, 'Copy the link') : null),
-      fact('Saved to', j.output || '—', j.output ? copyButton(() => j.output, 'Copy where it is') : null),
+      fact('Saved to', onIphone() && j.output ? shownDir(j.output) + ', in the Files app' : j.output || '—', j.output && !onIphone() ? copyButton(() => j.output, 'Copy where it is') : null),
       fact('Added', new Date(j.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })));
   });
   if (D.data) renderFiles();
@@ -1634,7 +1663,7 @@ function renderFiles() {
   if (live) files.forEach((f) => { if (D.picks.has(f.index)) want(f, D.picks.get(f.index)); });
 
   // Built once for each of these, then only filled in.
-  const opens = !choosing && state.info.android && j.status === 'completed';
+  const opens = !choosing && inApp() && j.status === 'completed';
   const kind = [D.id, choosing, !!D.choice, others, opens].join();
   if (box.dataset.kind !== kind || !box.children.length) {
     box.dataset.kind = kind;
@@ -1737,13 +1766,25 @@ function isVideo(link) {
   return !!host && VIDEO_SITES.some((s) => ('.' + host.toLowerCase()).endsWith('.' + s)) && !/\.(jpe?g|png|gif|webp)$/i.test(path);
 }
 const isTorrent = (s) => /^magnet:|\.torrent([?#]|$)/i.test(s);
-const kindOf = (link) => (isTorrent(link) ? 'torrent' : isVideo(link) ? 'social' : 'url');
+// An M3U is either a video in pieces or a list of TV channels. Its address
+// says which it most likely is, until its server has.
+const playlists = new Map();   // link -> 'video', 'channels', or '' for neither
+function guessList(link) {
+  const [, path, query] = /^https?:\/\/[^/?#]+([^?#]*)(\?[^#]*)?/i.exec(link) || [];
+  return /\.m3u8$/i.test(path) ? 'video' : /\.m3u$/i.test(path) || (/\/get\.php$/i.test(path) && /[?&]type=m3u/i.test(query)) ? 'channels' : '';
+}
+const listOf = (link) => (playlists.has(link) ? playlists.get(link) : guessList(link));
+const kindOf = (link) => (isTorrent(link) ? 'torrent' : isVideo(link) || listOf(link) === 'video' ? 'social' : 'url');
 const hostOf = (link) => { const m = /^https?:\/\/(?:[^@/]*@)?(?:www\.)?([^/:?#]+)/i.exec(link); return m ? m[1] : ''; };
 // A link to one video that names the list it's in as well.
 const inList = (link) => /[?&]list=/.test(link) && (/[?&]v=/.test(link) || /^https?:\/\/(www\.)?youtu\.be\/\w/i.test(link));
 
 let kind = 'url';
 let kindChosen = false;   // by hand; until then the links decide
+// One that can't be had on an iPhone, unless the page itself is wanted.
+const isUnfit = (link) => onIphone() && !kindChosen && kindOf(link) === 'social';
+// One list of channels, which belongs in Watch, unless it's wanted as a file.
+const isChannels = (links) => links.length === 1 && !kindChosen && listOf(links[0]) === 'channels';
 const chosen = { preset: 'best', pieces: 4, whole: false, folder: '', via: '', start: '' };
 
 // .torrent files handed over here. godl has them by now, under names of
@@ -1818,9 +1859,10 @@ function forgetOthers(links) {
 
 async function lookUp() {
   const all = newLinks(), link = all.length === 1 ? all[0] : '';
-  const body = { type: kind, links: [link], ...(kind === 'torrent' ? {} : headerFields()) };
+  // Not yet known to be what its address says.
+  const unsure = !kindChosen && !playlists.has(link) && !!guessList(link), body = { type: kind, links: [link], auto: unsure, ...(kind === 'torrent' ? {} : headerFields()) };
   if (kind === 'social') Object.assign(body, { cookies_from_browser: field('new-browser'), single: inList(link) && !chosen.whole });
-  const can = kind === 'torrent' ? isTorrent(link) : /^https?:\/\/[^/]+\.?[^/]*/i.test(link);
+  const can = isUnfit(link) && !unsure ? false : kind === 'torrent' ? isTorrent(link) : /^https?:\/\/[^/]+\.?[^/]*/i.test(link);
   const key = can ? JSON.stringify(body) : '';
   if (key === look.key) return;
   const seq = ++look.seq;
@@ -1837,6 +1879,14 @@ async function lookUp() {
     } else {
       const r = await api('POST', 'api/preview', body);
       if (seq !== look.seq) return;
+      if (unsure || r.playlist) playlists.set(link, r.playlist || '');
+      if (r.playlist === 'channels') say($('new-msg'), '');
+      if (!kindChosen && kindOf(link) !== kind) {
+        kind = kindOf(link);
+        look.what = lookingAt(all);
+      }
+      // Of a video there's more to be known.
+      if (kind === 'social' && r.sizes === undefined) { lookUp(); return; }
       look.of = r;
     }
   } catch (err) {
@@ -1861,7 +1911,11 @@ function renderLook() {
   if (!key) { $('look-pic').replaceChildren(); return; }
   box.classList.toggle('busy', waiting && kind === 'social');
   let what = kind === 'social' ? 'film' : kind === 'torrent' ? 'torrent' : 'file', name = '', about = '';
-  if (waiting) {
+  if (isChannels(newLinks())) {
+    what = 'film';
+    name = 'A list of TV channels';
+    about = hostOf(link);
+  } else if (waiting) {
     name = hostOf(link) || 'This torrent';
     about = kind === 'torrent' && link.startsWith('magnet:') ? 'Asking other people what’s in it. That can take a minute, and you can start without it.' : 'Having a look…';
   } else if (error) {
@@ -1874,7 +1928,7 @@ function renderLook() {
   } else if (kind === 'url') {
     name = of.name;
     what = typeOf(name) || 'file';
-    about = of.page ? 'This is a web page, not a file. If there’s a video in it, choose Video.' : joined([KIND_WORD[what], of.size >= 0 ? bytes(of.size) : 'size not known', hostOf(link)]);
+    about = of.page ? 'This is a web page, not a file. ' + (onIphone() ? 'The iPhone app can’t get a video out of one yet.' : 'If there’s a video in it, choose Video.') : joined([KIND_WORD[what], of.size >= 0 ? bytes(of.size) : 'size not known', hostOf(link)]);
   } else {
     name = of.name || hostOf(link);
     about = joined([of.live && 'Live now', of.count > 1 ? count(of.count, 'video') : of.duration > 0 && lengthIs(of.duration), hostOf(link)]);
@@ -1906,18 +1960,21 @@ function renderPick() {
 // Everything in the form that depends on what's in it.
 function renderNew() {
   const links = newLinks(), one = links.length === 1, kinds = links.map(kindOf), of = look.of;
-  const mixed = !kindChosen && new Set(kinds).size > 1, some = links.length > 0 || kindChosen;
-  document.querySelectorAll('#new-kind button').forEach((b) => b.setAttribute('aria-checked', String(!mixed && b.dataset.kind === kind)));
+  const unfit = links.filter(isUnfit).length;
+  const mixed = !kindChosen && new Set(kinds).size > 1, some = links.length > 0 || kindChosen, channels = isChannels(links);
+  document.querySelectorAll('#new-kind button').forEach((b) => b.setAttribute('aria-checked', String(!mixed && !channels && b.dataset.kind === kind)));
   const drop = $('new-kind').firstElementChild;
-  drop.style.transform = 'translateX(' + Object.keys(KINDS).indexOf(kind) * 100 + '%)';
-  drop.style.opacity = mixed ? 0 : 1;
+  drop.style.transform = 'translateX(' + Object.keys(KINDS).filter((k) => k !== 'social' || !onIphone()).indexOf(kind) * 100 + '%)';
+  drop.style.opacity = mixed || channels ? 0 : 1;
   const area = $('new-links');
   area.rows = Math.min(6, Math.max(1, area.value.split('\n').length));
   area.style.height = area.rows * 28 + 'px';
   $('links-label').textContent = links.length > 1 ? links.length + ' links' : 'Link';
   $('torrent-open').hidden = links.length > given.length && kind !== 'torrent';
   const n = (k) => kinds.filter((x) => x === k).length;
-  $('new-hint').textContent = mixed ? joined([n('url') && count(n('url'), 'file'), n('social') && count(n('social'), 'video'), n('torrent') && count(n('torrent'), 'torrent')]) + '. Each is fetched its own way.'
+  $('new-hint').textContent = mixed ? joined([n('url') && count(n('url'), 'file'), n('social') && count(n('social'), 'video'), n('torrent') && count(n('torrent'), 'torrent')]) + '. ' + (unfit ? NO_VIDEOS : 'Each is fetched its own way.')
+    : unfit ? NO_VIDEOS
+    : channels ? 'To keep the list itself, choose File.'
     : links.length > 1 && kind === 'torrent' ? 'Each of these downloads all its files. Add them one at a time to choose.'
       : links.length ? '' : KINDS[kind];
   renderLook();
@@ -1927,11 +1984,12 @@ function renderNew() {
   const lines = (of && kind === 'social' && of.lines) || 0;
   const have = state.info.presets.map((p) => p.name).filter((p) => !lines || p === 'worst' || !(parseInt(p, 10) >= lines));
   if (!have.includes(chosen.preset)) chosen.preset = 'best';
-  $('f-quality').hidden = !(some && kind === 'social') && !(mixed && n('social'));
+  $('f-quality').hidden = onIphone() || (!(some && kind === 'social') && !(mixed && n('social')));
   choices($('qualities'), have.map((p) => [p, p === 'best' && lines ? 'Best · ' + (LINES[lines] || lines + 'p') : QUALITY[p] || p]), chosen.preset, (v) => { chosen.preset = v; renderNew(); });
   choices($('lists'), [[false, 'Only this video'], [true, 'The whole list']], chosen.whole, (v) => { chosen.whole = v; renderNew(); lookUp(); });
   choices($('pieces'), [1, 4, 8, 16].map((v) => [v, String(v)]), chosen.pieces, (v) => { chosen.pieces = v; renderNew(); });
-  $('f-pieces').hidden = !(some && kind === 'url' && !mixed) || !!(of && of.page);
+  $('f-pieces').hidden = !(some && kind === 'url' && !mixed) || !!(of && of.page) || unfit > 0 || channels;
+  $('new-folder').parentNode.hidden = $('f-start').hidden = channels;
   $('f-via').hidden = !(kind === 'torrent' || (mixed && n('torrent'))) || !viaChoice();
   choices($('vias'), [['torbox', 'TorBox'], ['p2p', 'Directly']], viaChoice(), (v) => { chosen.via = v; renderNew(); checkCached(); });
   // TorBox torrents aren't seeded from here.
@@ -1947,20 +2005,24 @@ function renderNew() {
   const on = renderPick();
   let size = 0;
   if (one && of) size = kind === 'url' ? of.size : kind === 'social' ? of.sizes[chosen.preset] : on ? sizeOf(on) : sizeOf(picked.files);
-  const what = links.length > 1 ? ' ' + count(links.length, 'link') : one && of && of.count > 1 ? ' ' + count(of.count, 'video') : on && on.length < picked.files.length ? ' ' + count(on.length, 'file') : '';
+  const what = links.length > 1 ? ' ' + count(links.length - unfit || links.length, 'link') : one && of && of.count > 1 ? ' ' + count(of.count, 'video') : on && on.length < picked.files.length ? ' ' + count(on.length, 'file') : '';
   // Hours that begin in the day aren't tonight's.
   const start = chosen.start || usualStart(), evening = !state.info.settings.hours_on || state.info.settings.hours_from >= 17 * 60;
-  choices($('starts'), [['now', 'Now'], ...(state.info.android ? [['wifi', 'On Wi-Fi']] : []), ['tonight', evening ? 'Tonight' : 'At ' + clockTime(startTime('tonight'))], ['time', 'Pick a time']], start, (v) => { chosen.start = v; renderNew(); if (v === 'time') $('start-at').focus(); });
+  choices($('starts'), [['now', 'Now'], ...(inApp() ? [['wifi', 'On Wi-Fi']] : []), ['tonight', evening ? 'Tonight' : 'At ' + clockTime(startTime('tonight'))], ['time', 'Pick a time']], start, (v) => { chosen.start = v; renderNew(); if (v === 'time') $('start-at').focus(); });
   $('start-pick').hidden = start !== 'time';
   const at = startTime(start), says = at && (at.toDateString() === new Date().toDateString() ? '' : at.toLocaleDateString([], { weekday: 'long' }) + ' ') + 'at ' + clockTime(at);
   $('start-says').textContent = {
-    now: chosen.start && state.info.android ? 'It starts right away, also on mobile data.' : chosen.start && usualStart() !== 'now' ? 'It starts right away.' : '',
+    now: chosen.start && inApp() ? 'It starts right away, also on mobile data.' : chosen.start && usualStart() !== 'now' ? 'It starts right away.' : '',
     wifi: 'It starts as soon as you’re on Wi-Fi.',
     tonight: 'It starts ' + says + (state.info.settings.hours_on ? ', when your set times begin.' : '.'),
     time: at ? 'It starts ' + says + '.' : 'Choose the day and the time.',
   }[start];
+  // By then iOS may have stopped it.
+  if (onIphone() && start === 'wifi') $('start-says').textContent = 'It starts once you’re on Wi-Fi, while godl is open.';
+  if (onIphone() && at) $('start-says').textContent = 'It starts ' + says + ' if godl is open then, or else the next time you open it.';
   $('new-does').textContent = 'Download' + ({ wifi: ' on Wi-Fi', tonight: evening ? ' tonight' : ' at ' + clockTime(startTime('tonight')), time: at ? ' ' + says : ' later' }[start] || '') + what + (size > 0 && start !== 'time' ? ' · ' + bytes(size) : '');
-  $('new-submit').disabled = !!on && !on.length;
+  if (channels) $('new-does').textContent = 'Add its channels to Watch';
+  $('new-submit').disabled = (!!on && !on.length) || (unfit > 0 && unfit === links.length);
   $('new-watch').hidden = !(kind === 'social' && one && !(of && of.count > 1));
   onNew.forEach((hear) => hear());
 }
@@ -1971,7 +2033,7 @@ document.querySelectorAll('#new-kind button').forEach((b) => b.addEventListener(
   linksChanged();
 }));
 $('new-kind').addEventListener('keydown', (e) => {
-  const all = [...$('new-kind').querySelectorAll('button')], i = all.indexOf(e.target), way = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  const all = [...$('new-kind').querySelectorAll('button')].filter((b) => !b.hidden), i = all.indexOf(e.target), way = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
   if (i < 0 || !way) return;
   const to = all[(i + way + all.length) % all.length];
   to.focus();
@@ -1984,7 +2046,7 @@ function linksChanged() {
   if (!links.length) kindChosen = kindChosen && !$('view-new').hidden && document.activeElement !== $('new-links');
   if (!kindChosen && links.length) {
     const kinds = new Set(links.map(kindOf));
-    kind = kinds.size === 1 ? kindOf(links[0]) : 'url';
+    kind = kinds.size === 1 && !isUnfit(links[0]) ? kindOf(links[0]) : 'url';
   }
   say($('new-msg'), '');
   forgetOthers(links);
@@ -2007,7 +2069,7 @@ function usualStart() {
   const s = state.info.settings, now = new Date().getHours() * 60 + new Date().getMinutes();
   const { hours_from: a, hours_to: b } = s;
   if (s.hours_on && !(a < b ? now >= a && now < b : now >= a || now < b)) return 'tonight';
-  return s.wifi_only && state.info.android ? 'wifi' : 'now';
+  return s.wifi_only && inApp() ? 'wifi' : 'now';
 }
 // The time that goes with it, if there is one: tonight is when the hours
 // set begin, or else 11 PM.
@@ -2053,7 +2115,7 @@ document.querySelectorAll('.torrent-file').forEach((input) => input.addEventList
 }));
 
 async function paste() {
-  if (state.info.android) { location.href = 'godl-paste:'; return; }
+  if (inApp()) { location.href = 'godl-paste:'; return; }
   try {
     const text = await navigator.clipboard.readText();
     if (text.trim()) takeLinks(text); else toast('There’s nothing to paste', true);
@@ -2093,7 +2155,11 @@ document.addEventListener('drop', (e) => {
 
 // ---------- where to ----------
 
-const folderName = (path) => base(path || state.info.downloads) || path;
+const folderName = (path) => (onIphone() && (!path || path === state.info.downloads) ? 'godl' : base(path || state.info.downloads) || path);
+// The Files app of an iPhone has godl's folder under its name, and nobody
+// ever sees where that really is.
+const shownDir = (path) => (onIphone() && (path + '/').startsWith(state.info.downloads + '/') ? 'godl' + path.slice(state.info.downloads.length) : path);
+const typedDir = (path) => (onIphone() && path && path[0] !== '/' ? usualFolder(path.replace(/^godl\//, '')) : path);
 // Where downloads went before, the latest first.
 function usedFolders() {
   const used = [];
@@ -2112,20 +2178,20 @@ function newSorted(of, mixed) {
 }
 // Answers with a folder, "" for the usual one, or nothing if it's to stay.
 async function pickFolder(title, now, usual = state.info.downloads) {
-  const own = el('input', { type: 'text', placeholder: usual, spellcheck: 'false', autocapitalize: 'off' });
+  const own = el('input', { type: 'text', placeholder: onIphone() ? 'Its name' : usual, spellcheck: 'false', autocapitalize: 'off' });
   const all = [usual, ...(now && now !== usual ? [now] : []), ...usedFolders()].filter((d, i, a) => a.indexOf(d) === i);
   if (now && !usedFolders().includes(now) && now !== usual) own.value = '';
   const use = (dir) => ask.close({ dir: dir === usual ? '' : dir });
-  own.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); use(own.value.trim()); } });
+  own.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); use(typedDir(own.value.trim())); } });
   const list = el('div', { class: 'well lines where-to' }, ...all.map((dir) => el('button', { type: 'button', class: 'line', onclick: () => use(dir) },
-    el('b', {}, base(dir) || dir, el('small', { text: dir })), dir === (now || usual) ? icon('check') : null)));
+    el('b', {}, onIphone() ? folderName(dir) : base(dir) || dir, el('small', { text: shownDir(dir) === 'godl' ? 'In the Files app' : shownDir(dir) })), dir === (now || usual) ? icon('check') : null)));
   const how = el('label', { class: 'well field' }, el('span', { class: 'lab', text: 'Another folder' }), own);
   const answer = ask(title, '', [['Use the one I typed', 'own', 'cta']], [list, how]);
   const go = $('ask-acts').firstElementChild;
   go.hidden = true;
   own.addEventListener('input', () => (go.hidden = !own.value.trim()));
   const how2 = await answer;
-  return how2 === 'own' ? own.value.trim() : how2 && how2.dir;
+  return how2 === 'own' ? typedDir(own.value.trim()) : how2 && how2.dir;
 }
 $('new-folder').addEventListener('click', async () => {
   const dir = await pickFolder('Save to', chosen.folder);
@@ -2138,7 +2204,7 @@ $('new-folder').addEventListener('click', async () => {
 function newJobs(type, links) {
   // A folder is written with a slash at its end, where a name could be meant.
   const dir = chosen.folder, bare = type === 'url' && dir && !/[\\/]$/.test(dir) && !/\.\w{1,8}$/.test(dir);
-  const body = { type, links, output: bare ? dir + '/' : dir, rate: field('new-rate') };
+  const body = { type, links, auto: !kindChosen, output: bare ? dir + '/' : dir, rate: field('new-rate') };
   const at = startTime(chosen.start);
   Object.assign(body, { now: chosen.start === 'now', wifi: chosen.start === 'wifi', start_at: at ? Math.floor(at / 1000) : 0 });
   if (type === 'social') Object.assign(body, { preset: chosen.preset, single: links.every(inList) && !chosen.whole });
@@ -2157,9 +2223,28 @@ function newJobs(type, links) {
   }
   return body;
 }
+// What hears of downloads this browser has started.
+const onStarted = [];
 function keepBrowser() {
   prefs.watchCookies = field('new-browser');
   savePrefs();
+}
+
+// As the form in Watch does it, with a name of the list's own.
+async function addChannels(link) {
+  const msg = $('new-msg');
+  $('new-submit').disabled = true;
+  say(msg, 'Reading the channels…');
+  try {
+    await api('POST', 'api/tv/lists', { address: link });
+    if (newLinks()[0] === link) { $('new-links').value = ''; linksChanged(); }
+    tv.lists = '';
+    tv.all = null;
+    toast('Your channels are here');
+    if (here.view === 'new') go('#watch', true);
+    else if (here.hash === '#watch') loadTv();
+  } catch (err) { say(msg, err.message, 'err'); }
+  $('new-submit').disabled = false;
 }
 
 $('new-form').addEventListener('submit', async (e) => {
@@ -2167,6 +2252,7 @@ $('new-form').addEventListener('submit', async (e) => {
   const links = newLinks(), msg = $('new-msg');
   if (!links.length) { say(msg, 'Paste a link first.', 'err'); $('new-links').focus(); return; }
   if (chosen.start === 'time' && !startTime('time')) { say(msg, 'Choose the day and the time first.', 'err'); $('start-at').focus(); return; }
+  if (isChannels(links)) { addChannels(links[0]); return; }
   const sorted = new Map();
   for (const l of links) { const k = kindChosen ? kind : kindOf(l); sorted.set(k, [...(sorted.get(k) || []), l]); }
   $('new-submit').disabled = true;
@@ -2175,9 +2261,11 @@ $('new-form').addEventListener('submit', async (e) => {
   let started = 0;
   const failed = [], stay = [];
   for (const [type, some] of sorted) {
+    if (some.some(isUnfit)) { failed.push(NO_VIDEOS); stay.push(...some); continue; }
     try {
       const r = await api('POST', 'api/jobs', newJobs(type, some));
       started += r.started.length;
+      onStarted.forEach((hear) => hear(r.started, true));
       for (const f of r.failed) { failed.push(f.error); stay.push(...(some.length === 1 ? some : [f.source])); }
     } catch (err) { failed.push(err.message); stay.push(...some); }
   }
@@ -2430,6 +2518,7 @@ async function fetchChosen(paths) {
   try {
     const r = await api('POST', 'api/webdav/download', { conn: browse.conn, paths, output: browse.output });
     if (r.failed.length) toast(r.failed.length + ' didn’t start: ' + r.failed[0].error, true);
+    onStarted.forEach((hear) => hear(r.started));
     if (r.started.length) toast(count(r.started.length, 'download') + ' started, into ' + folderName(r.output));
     browse.selected.clear();
     renderChosen();
@@ -2455,10 +2544,10 @@ function openShare() {
   renderShareForm();
 }
 function renderShareForm() {
-  const app = state.info.android, locked = sharing.who === 'password';
+  const locked = sharing.who === 'password';
   $('share-folder-name').textContent = folderName(sharing.dir);
-  choices($('share-who'), [['password', 'With a password'], ['open', 'Anyone nearby'], ['local', app ? 'Only this phone' : 'Only this computer']], sharing.who, (v) => { sharing.who = v; renderShareForm(); });
-  $('share-who-says').textContent = { password: '', open: 'Anyone on your network can open it, without a password.', local: 'Only what runs on this ' + (app ? 'phone' : 'computer') + ' can open it.' }[sharing.who];
+  choices($('share-who'), [['password', 'With a password'], ['open', 'Anyone nearby'], ['local', inApp() ? 'Only this ' + thisThing() : 'Only this computer']], sharing.who, (v) => { sharing.who = v; renderShareForm(); });
+  $('share-who-says').textContent = { password: '', open: 'Anyone on your network can open it, without a password.', local: 'Only what runs on this ' + thisThing() + ' can open it.' }[sharing.who];
   $('share-pass-field').hidden = $('share-user-field').hidden = !locked;
 }
 
@@ -2484,9 +2573,9 @@ function renderShare() {
   const s = state.share, local = s.urls.every(own);
   const short = (u) => u.replace(/^http:\/\//, '').replace(/\/$/, '');
   const url = s.urls[sharing.at] || '';
-  $('share-root').textContent = base(s.root) || s.root;
+  $('share-root').textContent = folderName(s.root);
   $('share-root').title = s.root;
-  $('share-says').textContent = local ? 'is open on this ' + (state.info.android ? 'phone' : 'computer') + ' only.' : 'is open to your network. Point another phone’s camera here.';
+  $('share-says').textContent = local ? 'is open on this ' + thisThing() + ' only.' : 'is open to your network' + (onIphone() ? ' while godl is on the screen' : '') + '. Point another phone’s camera here.';
   $('share-qr').closest('.code').hidden = local || !url;
   if (!local && url) $('share-qr').src = 'api/share/qr?i=' + sharing.at + '&of=' + encodeURIComponent(url);
   $('share-url').textContent = short(url);
@@ -2596,6 +2685,8 @@ function fillSettings() {
   $('s-sort').checked = s.sort;
   $('to-folders').hidden = !s.sort;
   renderKinds();
+  $('s-follow').value = s.follow_hours;
+  showHours();
   $('s-net').checked = s.webui_network;
   const lan = state.info.lan && state.info.lan[0];
   $('s-net-says').textContent = s.webui_network && lan ? 'At ' + lan + ':' + s.webui_port + ', as “' + s.webui_username + '”.' : 'On your own network, with a password.';
@@ -2611,12 +2702,20 @@ function showLimit(limit = perSecond(LIMITS[$('s-rate').value] || '')) {
   $('s-rate-fill').style.width = 'calc(34px + (100% - 34px) * ' + $('s-rate').value / LIMITS.length + ')';
 }
 
+const everyHours = (n) => (n === 1 ? 'every hour' : n === 24 ? 'once a day' : 'every ' + n + ' hours');
+function showHours() {
+  const n = +$('s-follow').value, says = everyHours(n)[0].toUpperCase() + everyHours(n).slice(1);
+  $('s-follow-says').textContent = says;
+  $('s-follow').setAttribute('aria-valuetext', says);
+  $('s-follow-fill').style.width = 'calc(34px + (100% - 34px) * ' + (n - 1) / 23 + ')';
+}
+
 // Says whether it was kept. One after the other, as each sends them all.
 let saving = Promise.resolve();
 function save(change) {
   saving = saving.then(async () => {
     const s = state.info.settings, body = { webui_password: '', torbox_api_key: '', torbox_key_clear: false };
-    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
+    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
     state.info.settings = await api('PUT', 'api/settings', Object.assign(body, change));
   });
   const done = saving.then(() => { fillSettings(); return true; });
@@ -2634,6 +2733,8 @@ $('s-more').addEventListener('click', step(1));
 $('s-rate').max = LIMITS.length;
 $('s-rate').addEventListener('input', () => showLimit());
 $('s-rate').addEventListener('change', () => keep({ global_rate_limit: LIMITS[$('s-rate').value] || '' }));
+$('s-follow').addEventListener('input', showHours);
+$('s-follow').addEventListener('change', () => keep({ follow_hours: +$('s-follow').value }));
 $('s-each').addEventListener('change', () => keep({ default_rate_limit: field('s-each') }, 'Saved'));
 $('s-times').addEventListener('change', () => keep({ auto_retry_max_attempts: +$('s-times').value || 1 }, 'Saved'));
 for (const [id, key] of [['s-retry', 'auto_retry'], ['s-notify', 'notify_on_complete'], ['s-tray', 'show_tray'], ['s-wifi', 'wifi_only'], ['s-hours', 'hours_on'], ['s-unpack', 'unpack'], ['s-clean', 'unpack_clean'], ['s-sort', 'sort'], ['s-tb-default', 'torbox_default'], ['s-tb-keep', 'torbox_keep']]) {
@@ -2658,7 +2759,7 @@ const kindFolder = (type) => state.info.settings.sort_folders[type] || usualFold
 function renderKinds() {
   const own = state.info.settings.sort_folders;
   $('kinds').replaceChildren(...FOLDERS.map(([type, name, what]) => el('li', { class: 'row' }, tile(type),
-    el('button', { type: 'button', class: 'x', onclick: () => chooseKind(type, name) }, el('b', { text: name }), el('span', { text: own[type] || what })), el('span', { class: 'rb on-to', 'aria-hidden': 'true' }, icon('next')))),
+    el('button', { type: 'button', class: 'x', onclick: () => chooseKind(type, name) }, el('b', { text: name }), el('span', { text: own[type] ? shownDir(own[type]) : onIphone() ? what.replace(', YouTube', '') : what })), el('span', { class: 'rb on-to', 'aria-hidden': 'true' }, icon('next')))),
   el('li', { class: 'row' }, tile('file'), el('div', { class: 'x' }, el('b', { text: 'Everything else' }), el('span', { text: 'Stays in ' + folderName('') }))));
 }
 async function chooseKind(type, name) {
@@ -2741,8 +2842,10 @@ $('tb-off').addEventListener('click', async () => {
 //
 // Plays in the page. Files the browser reads as they are go straight
 // to it (seeking is the browser's own). Everything else arrives as a
-// stream godl repackages on the fly, picture copied and never re-encoded,
-// which can't be seeked inside, so a seek or a change of audio
+// stream godl repackages on the fly, its picture copied, or converted if
+// the browser can't show it. That comes in one of two forms. Apple's
+// browsers read it as HLS, with the whole film in it. For others it's one
+// that can't be seeked inside, so a seek or a change of audio
 // language restarts it at the new position. `offset` is where the
 // current stream starts in the film; the video element's own clock
 // counts from there.
@@ -2750,7 +2853,10 @@ $('tb-off').addEventListener('click', async () => {
 const P = {
   req: null,         // what was asked for
   files: [], main: 0,   // what else there is to play: {n, name}; and which of it plays unasked
-  id: null, info: null, plays: false, direct: false, offset: 0,
+  id: null, info: null, plays: false, offset: 0,
+  direct: false,     // the file as it is
+  convert: false,    // with its picture converted
+  whole: false,      // the browser can go anywhere in it by itself
   audio: 0, subs: -1, cues: null, seeking: false,
   told: 0,           // where it was when that was last kept
 };
@@ -2797,7 +2903,7 @@ function endPlayer() {
 function reset() {
   // The app's web view keeps the connection, so godl is told.
   if (P.id) api('DELETE', 'api/play/' + P.id).catch(() => {});
-  Object.assign(P, { id: null, info: null, plays: false, direct: false, offset: 0, audio: 0, subs: -1, cues: null, seeking: false, told: 0 });
+  Object.assign(P, { id: null, info: null, plays: false, direct: false, convert: false, whole: false, offset: 0, audio: 0, subs: -1, cues: null, seeking: false, told: 0 });
   halt();
   video.removeAttribute('src');
   video.load();
@@ -2856,9 +2962,9 @@ async function startSession() {
   if (req.kind === 'link' && r.name) $('p-title').textContent = r.name;
   showFiles();
   $('player').classList.toggle('music', !r.video);
-  $('p-ext').hidden = false;
+  $('p-ext').hidden = onIphone() && !playedFile();
   $('p-audio').replaceChildren(...r.audio.map((t) => el('option', { value: String(t.index), text: trackLabel(t, 'Track') })));
-  $('p-audio-wrap').hidden = r.audio.length < 2;
+  $('p-audio-wrap').hidden = r.audio.length < 2 || onIphone();
   $('p-subs').replaceChildren(el('option', { value: '-1', text: 'No subtitles' }), ...r.subs.map((t) => el('option', { value: String(t.index), disabled: !t.text, text: trackLabel(t, 'Subtitles') + (t.text ? '' : ' (not supported)') })));
   $('p-subs-wrap').hidden = r.subs.length === 0;
   showTime();
@@ -2867,9 +2973,16 @@ async function startSession() {
 
   const v = r.video;
   // Of a file as it is, the browser says itself if it can't.
-  P.plays = !v || (v.mime ? video.canPlayType(v.mime) !== '' || !!(window.MediaSource && MediaSource.isTypeSupported(v.mime)) || (r.direct && !!state.info.android) : r.direct);
+  P.plays = !v || (v.mime ? video.canPlayType(v.mime) !== '' || !!(window.MediaSource && MediaSource.isTypeSupported(v.mime)) || (r.direct && inApp()) : r.direct);
+  const [ext] = /\.\w+$/.exec(r.file || r.name || '') || [''];
+  if (onIphone() && !iphonePlays(ext)) {
+    P.plays = false;
+    showFallback('iOS can’t play ' + ext + ' files', 'godl can’t convert them on an ' + thisThing() + ', but another app, such as VLC, can play it as it is.', true);
+    return;
+  }
+  if (!P.plays && r.converts) convertIt();
   if (!P.plays) {
-    showFallback(browserName() + ' can’t show ' + v.codec.toUpperCase() + ' video', 'godl doesn’t convert video, but another app can play it as it is.', true);
+    showFallback(browserName() + ' can’t show ' + v.codec.toUpperCase() + ' video', 'godl can’t convert it here, but another app can play it as it is.', true);
     return;
   }
   // Back from the TV, it goes on from there.
@@ -2878,6 +2991,20 @@ async function startSession() {
   P.told = at;
   if (at) toast('Going on from ' + clock(at));
   load(at);
+}
+
+// Has godl convert the picture, which takes a computer that can keep up.
+function convertIt() {
+  Object.assign(P, { plays: true, direct: false, convert: true });
+  toast(browserName() + ' can’t show this video as it is, so godl converts it. If it keeps stopping, play it in another app.');
+}
+
+// Going by its name. What's in it only shows when it's played.
+const IPHONE_PLAYS = '.mp4 .m4v .mov .3gp .mp3 .m4a .m4b .aac .wav .aiff .flac'.split(' ');
+const IPHONE_MAY = new Map([['.webm', 'video/webm'], ['.ogv', 'video/ogg'], ['.ogg', 'audio/ogg'], ['.oga', 'audio/ogg'], ['.opus', 'audio/ogg; codecs=opus']]);
+function iphonePlays(ext) {
+  const e = ext.toLowerCase(), may = IPHONE_MAY.get(e);
+  return !e || IPHONE_PLAYS.includes(e) || (!!may && video.canPlayType(may) !== '');
 }
 
 function trackLabel(t, fallback) {
@@ -2891,19 +3018,40 @@ let loads = 0;
 async function load(t) {
   const id = P.id;
   if (P.info.live) { tuneIn(); return; }
-  if (P.direct) {
+  P.whole = P.direct || readsHls();
+  if (P.whole) {
+    let src = 'api/play/' + id + '/file';
+    if (!P.direct) {
+      playerWait(P.convert ? 'Converting…' : 'Loading…');
+      try {
+        src = (await api('GET', 'api/play/' + id + '/film?audio=' + P.audio + (P.convert ? '&convert=1' : ''))).url.slice(1);
+      } catch (err) {
+        if (P.id !== id) return;
+        P.plays = false;
+        showFallback('It couldn’t be read', err.message, true);
+        return;
+      }
+      if (P.id !== id) return;
+    }
     P.offset = 0;
-    video.src = 'api/play/' + id + '/file';
-    if (t) video.currentTime = t;
+    video.src = src;
+    if (t) {
+      video.currentTime = t;
+      // Not every browser takes that before it knows how long it is.
+      video.addEventListener('loadedmetadata', () => {
+        if (video.getAttribute('src') === src && Math.abs(video.currentTime - t) > 1) video.currentTime = t;
+      }, { once: true });
+    }
   } else {
-    playerWait('Loading…');
-    let start = 0;
-    if (t > 0) {
+    playerWait(P.convert ? 'Converting…' : 'Loading…');
+    let start = P.convert ? t : 0;
+    // A picture that's copied begins at a keyframe.
+    if (t > 0 && !P.convert) {
       try { start = (await api('GET', 'api/play/' + id + '/seek?t=' + t.toFixed(2))).start; } catch { start = t; }
     }
     if (P.id !== id) return;
     P.offset = start;
-    video.src = 'api/play/' + id + '/stream?audio=' + P.audio + '&t=' + start.toFixed(3) + '&n=' + ++loads;
+    video.src = 'api/play/' + id + '/stream?audio=' + P.audio + '&t=' + start.toFixed(3) + (P.convert ? '&convert=1' : '') + '&n=' + ++loads;
   }
   applyCues();
   video.play().catch(() => {});
@@ -2940,7 +3088,11 @@ function keepPlace() {
   savePrefs();
 }
 setInterval(() => { if (!video.paused) keepPlace(); if (P.id) showArriving(); }, 10000);
-window.addEventListener('pagehide', keepPlace);
+window.addEventListener('pagehide', () => {
+  keepPlace();
+  // Should it be shown again, it goes on by itself.
+  if (P.id) fetch('api/play/' + P.id, { method: 'DELETE', keepalive: true }).catch(() => {});
+});
 document.addEventListener('visibilitychange', () => { if (document.hidden) keepPlace(); });
 
 // ---------- its controls ----------
@@ -2981,6 +3133,7 @@ video.addEventListener('error', async () => {
   const src = video.getAttribute('src');
   if (!src || $('player').hidden) return;
   if (P.info && P.info.live) { fellOff(); return; }
+  const at = now(), was = P.plays;
   P.plays = false;
   // The browser doesn't say why, but asking for it again may.
   let why = '';
@@ -2990,10 +3143,15 @@ video.addEventListener('error', async () => {
     stop.abort();
   } catch (err) { why = err.message; }
   if (video.getAttribute('src') !== src) return;
-  if (why) showFallback('It couldn’t be read', why, true);
+  // Some films are said to be longer than what's in them.
+  if (P.whole && !P.direct && at > 60 && at > duration() - 10) { P.plays = was; keepPlace(); return; }
+  if (onIphone() && video.webkitCurrentPlaybackTargetIsWireless) showFallback('The TV couldn’t play it', 'Screen Mirroring, in Control Centre, shows it there too.', true);
+  else if (why) showFallback('It couldn’t be read', why, true);
+  // It may have thought it could.
+  else if (was && P.info.converts && !P.convert) { convertIt(); load(at); }
   else showFallback(browserName() + ' couldn’t play it', 'Another app may know the format.', true);
 });
-const browserName = () => (state.info.android ? 'This app' : 'This browser');
+const browserName = () => (inApp() ? 'This app' : 'This browser');
 // An album plays through.
 video.addEventListener('ended', () => {
   if (P.info && P.info.live) { fellOff(); return; }
@@ -3010,7 +3168,7 @@ function seekTo(t) {
   if (!P.plays || P.info.live) return;
   const d = duration();
   t = Math.max(0, d ? Math.min(t, d - 0.5) : t);
-  if (P.direct) { video.currentTime = t; return; }
+  if (P.whole) { video.currentTime = t; return; }
   // Inside what's already arrived, the element can seek by itself.
   const rel = t - P.offset;
   const b = video.buffered;
@@ -3206,6 +3364,7 @@ if (window.ResizeObserver) new ResizeObserver(placeCues).observe($('p-stage'));
 
 $('p-ext').addEventListener('click', () => {
   if (!$('p-fallback').hidden) return;
+  if (onIphone()) { halt(); shareFiles([playedFile()]); return; }
   openLayer(() => {
     // It may have stopped playing here since.
     if (P.plays) { $('p-fallback').hidden = true; $('player').classList.remove('aside'); stir(); }
@@ -3213,10 +3372,33 @@ $('p-ext').addEventListener('click', () => {
   showFallback('Play it in another app', '', true);
 });
 
+// What's being played as a file on this phone, or "" if it's on its way or
+// somewhere else.
+function playedFile() {
+  if (P.info && P.info.path) return P.info.path;
+  const j = P.req && P.req.job && state.jobs.get(P.req.job), file = P.info && P.info.file;
+  return !j || !ready(j) || !file || j.unpacked ? '' : j.type === 'url' ? j.output : j.output + '/' + file;
+}
+// iOS stops godl once another app is in front, so nothing can play from it
+// there: the other app has to be given the file.
+function iphoneWays() {
+  const path = playedFile(), { req } = P;
+  if (path) return [el('div', { class: 'acts' }, button('Open in…', 'share', () => shareFiles([path]), 'cta'))];
+  if (req.kind === 'job') return [el('p', { text: 'Once all of it is here, you can open it there.' })];
+  if (req.kind !== 'webdav') return [];
+  return [el('p', { text: 'Download it first, and then open it there.' }), el('div', { class: 'acts' }, button('Download it', 'download', async () => {
+    try {
+      const r = await api('POST', 'api/webdav/download', { conn: req.conn, paths: [req.path], output: '' });
+      if (r.failed.length) throw new Error(r.failed[0].error);
+      toast('Download started');
+    } catch (err) { sorry(err); }
+  }, 'cta'))];
+}
+
 // Takes the place of the picture: why there's none, if there isn't, and
 // what else can be done if it did open.
 async function showFallback(title, why, links) {
-  const id = P.id, android = state.info.android;
+  const id = P.id, { android } = state.info;
   halt();
   playerWait('');
   $('p-reason').textContent = title;
@@ -3226,6 +3408,7 @@ async function showFallback(title, why, links) {
   $('player').classList.add('aside');
   $('player').classList.remove('hushed');
   if (!links) return;
+  if (onIphone()) { $('p-links').replaceChildren(...iphoneWays()); return; }
   let r;
   try {
     r = await api('POST', 'api/play/' + id + '/link');
@@ -3306,12 +3489,20 @@ async function init() {
   try {
     state.info = await api('GET', 'api/state');
   } catch (err) { if ($('banner').hidden) banner(err.message); return; }
-  const { version, android, share } = state.info;
-  page.classList.toggle('app', !!android);
-  const where = android ? 'this phone' : 'the computer godl runs on';
+  const { version, share } = state.info;
+  page.classList.toggle('app', inApp());
+  page.classList.toggle('ios', onIphone());
+  if (onIphone()) {
+    document.querySelector('[data-kind=social]').hidden = true;
+    $('p-ext').title = 'Open in another app';
+    $('p-ext').setAttribute('aria-label', $('p-ext').title);
+    // By type, iOS may not let one choose such files at all.
+    for (const input of document.querySelectorAll('[type=file]')) input.removeAttribute('accept');
+  }
+  const where = inApp() ? 'this ' + thisThing() : 'the computer godl runs on';
   document.querySelectorAll('.where').forEach((n) => (n.textContent = where));
   $('version').textContent = version;
-  $('paste').hidden = !android && !(navigator.clipboard && navigator.clipboard.readText && window.isSecureContext);
+  $('paste').hidden = !inApp() && !(navigator.clipboard && navigator.clipboard.readText && window.isSecureContext);
   $('new-browser').value = prefs.watchCookies || '';
   applyShare(share);
   renderShareForm();

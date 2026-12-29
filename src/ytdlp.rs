@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::{ghrelease, paths, progress::Emit};
+use crate::{ghrelease, paths, process, progress::Emit};
 
 const RELEASE_BASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/";
 const RELEASE_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
@@ -36,6 +36,7 @@ type Look<'a> = &'a (dyn Fn(&str) -> Option<PathBuf> + Sync);
 /// The path of a yt-dlp to run, installing or updating godl's copy as
 /// needed.
 pub async fn ensure(emit: Emit<'_>) -> Result<PathBuf> {
+    process::possible()?;
     let found = ensure_in(&ghrelease::bin_dir()?, asset(), &paths::look_path, emit).await?;
     // Android lets an app run only what came with it. That's a program
     // which reads what was found: android/ytdlp.rs.

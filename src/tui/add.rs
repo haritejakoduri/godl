@@ -19,7 +19,7 @@ use crate::{
     format, jobreq, limiter,
     social::{self, PRESETS},
     store::{VIA_P2P, VIA_TORBOX},
-    urlname::Look,
+    urlname::{self, Look, Playlist},
     webui::Preview,
 };
 
@@ -220,7 +220,17 @@ impl Add {
                 return ask;
             }
             Answer::File { link: of, found } if asked && of == link => {
-                self.found = found.map_or_else(|e| Found::Failed(format!("{e:#}")), Found::File);
+                if found.as_ref().is_ok_and(|f| f.playlist == Some(Playlist::Video)) && !self.by_hand {
+                    self.form.pick(KIND, Kind::Video as usize);
+                    let ask = self.look();
+                    self.show();
+                    return ask;
+                }
+                self.found = match found {
+                    Ok(f) if f.playlist == Some(Playlist::Channels) => Found::Failed(format!("{:#}", urlname::is_channels(&of))),
+                    Ok(f) => Found::File(f),
+                    Err(e) => Found::Failed(format!("{e:#}")),
+                };
             }
             Answer::Video { link: of, single, found } if asked && of == link && single == self.single() => {
                 self.found = found.map_or_else(|e| Found::Failed(format!("{e:#}")), Found::Video);
@@ -394,7 +404,7 @@ fn guess(link: &str) -> Kind {
     let end = link.find(['?', '#']).unwrap_or(link.len());
     if link.starts_with("magnet:") || link[..end].to_lowercase().ends_with(".torrent") {
         Kind::Torrent
-    } else if Url::parse(link).is_ok_and(|u| social::is_video(&u)) {
+    } else if Url::parse(link).is_ok_and(|u| social::is_video(&u)) || Playlist::guess(link) == Some(Playlist::Video) {
         Kind::Video
     } else {
         Kind::File

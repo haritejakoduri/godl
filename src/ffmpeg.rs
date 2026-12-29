@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::{
     ghrelease::{self, TempFile},
-    paths,
+    paths, process,
     progress::{Emit, Reporter},
 };
 
@@ -49,6 +49,7 @@ pub async fn ensure(emit: Emit<'_>) -> Result<PathBuf> {
     if cfg!(target_os = "android") {
         return paths::app_program("ffmpeg");
     }
+    process::possible()?;
     ensure_in(&ghrelease::bin_dir()?, asset(), &paths::look_path, emit).await
 }
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "godl",
-  "version": "1.0",
+  "version": "1.1",
   "description": "Hands videos, files and links to the godl on this computer.",
   "homepage_url": "https://github.com/haritejakoduri/godl",
   "minimum_chrome_version": "102",

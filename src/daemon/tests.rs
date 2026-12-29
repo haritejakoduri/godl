@@ -549,6 +549,25 @@ async fn torbox_giving_up_fails_the_job() {
     assert!(j.error_msg.contains("couldn't download"), "{}", j.error_msg);
 }
 
+/// iOS closes the sockets of an app that sleeps, those for torrents too.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_goes_on_after_a_sleep() {
+    let seed = torrent::tests::seed().await;
+    let rig = rig_with(vec![seed.engine.listen_addr().await], Duration::from_millis(5)).await;
+    let id = rig.add(Cmd::AddTorrent, &seed.torrent, &rig.out(""), |r| r.limit_rate = 200 << 10).await;
+    rig.until(&id, "some of it", |v| v.job.bytes_done > 0 && v.phase.is_empty()).await;
+    let port = rig.torrents.listen_addr().await.port();
+    rig.d.wake_torrents().await;
+    assert_eq!(rig.torrents.listen_addr().await.port(), port, "nothing was wrong");
+
+    crate::testutil::cut_off(port);
+    rig.d.wake_torrents().await;
+    assert!(!rig.torrents.is_cut_off().await);
+    rig.completed(&id).await;
+    assert!(fs::read(rig.out("Show/a-episode.mkv")).unwrap() == seed.content.iter().find(|c| c.0 == "a-episode.mkv").unwrap().1);
+}
+
 /// A torrent job's whole life: chosen files, streaming, a pause that keeps
 /// what's there, seeding, and a purge that touches nothing else.
 #[tokio::test(flavor = "multi_thread")]

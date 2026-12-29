@@ -42,6 +42,25 @@ pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// Whether godl is a phone's app: the daemon runs in it, there's no command
+/// line, and a phone has its own ways to tell its user something.
+pub fn on_phone() -> bool {
+    cfg!(target_os = "android") || on_iphone()
+}
+
+/// Whether it's the iPhone app, which can't start any other program. A debug
+/// build with `GODL_AS_IPHONE` set acts as that app does, for trying it out.
+pub fn on_iphone() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        static AS_ONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| env_path("GODL_AS_IPHONE").is_some());
+        if *AS_ONE {
+            return true;
+        }
+    }
+    cfg!(target_os = "ios")
+}
+
 /// Where godl keeps its state. Owner-only: job records hold full source
 /// URLs, which can carry auth tokens. `GODL_DATA_DIR` overrides it.
 pub fn data_dir() -> Result<PathBuf> {

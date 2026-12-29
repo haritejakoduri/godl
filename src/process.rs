@@ -6,6 +6,18 @@ use std::{
     process::{Command, Stdio},
 };
 
+use crate::paths;
+
+/// Whether other programs can be started: iOS lets no app do that. Asked
+/// before looking for one, and before downloading it above all.
+pub fn possible() -> anyhow::Result<()> {
+    Ok(allowed()?)
+}
+
+fn allowed() -> io::Result<()> {
+    if paths::on_iphone() { Err(io::Error::other("The iPhone app can’t do this yet")) } else { Ok(()) }
+}
+
 /// Unties a process from this terminal, so it outlives it.
 pub fn detach(cmd: &mut Command) -> &mut Command {
     #[cfg(unix)]
@@ -32,6 +44,7 @@ pub fn detach(cmd: &mut Command) -> &mut Command {
 /// terminal. A thread waits for it, or it would stay a zombie for as long
 /// as this process runs.
 pub fn spawn_detached(cmd: &mut Command) -> io::Result<()> {
+    allowed()?;
     let mut child = detach(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -48,6 +61,7 @@ pub struct Group {
 
 /// Starts a program as the first of a group.
 pub fn spawn_group(cmd: &mut tokio::process::Command) -> io::Result<(tokio::process::Child, Group)> {
+    allowed()?;
     #[cfg(unix)]
     {
         let child = cmd.process_group(0).spawn()?;

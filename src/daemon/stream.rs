@@ -29,13 +29,7 @@ pub(super) struct StreamServer {
     addr: SocketAddr,
     /// Any user of this machine can reach the port.
     token: String,
-    server: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for StreamServer {
-    fn drop(&mut self) {
-        self.server.abort();
-    }
+    _server: httpserve::Server,
 }
 
 /// The largest chosen media file — the episode rather than the .nfo — or
@@ -77,10 +71,7 @@ async fn start(d: Weak<Daemon>) -> Result<StreamServer> {
     let addr = listener.local_addr()?;
     let token = random_token();
     let app = Router::new().route("/{token}/{job}/{file}/{name}", get(serve)).with_state((d, token.clone()));
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    Ok(StreamServer { addr, token, server })
+    Ok(StreamServer { addr, token, _server: httpserve::Server::start(listener, None, app) })
 }
 
 async fn serve(

@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     ghrelease::{self, TempFile},
-    paths,
+    paths, process,
     progress::Emit,
 };
 
@@ -34,6 +34,7 @@ async fn find(emit: Emit<'_>) -> Result<(&'static str, PathBuf)> {
     if cfg!(target_os = "android") {
         return Ok(("quickjs", paths::app_program("qjs")?));
     }
+    process::possible()?;
     if let Some(found) = on_path(&paths::look_path) {
         return Ok(found);
     }

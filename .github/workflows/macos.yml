@@ -1,0 +1,37 @@
+name: macOS
+
+# Apart from CI, as GitHub sometimes has no Mac free and gives up on the job:
+# that shouldn't hold back a release for everything else. The release tests
+# what it builds for macOS itself.
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+env:
+  # The same as CI's.
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # macOS links against Apple's SDK, so its release is built on a Mac too.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build
+        run: scripts/build-darwin.sh
+
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: test
+        run: cargo test --locked

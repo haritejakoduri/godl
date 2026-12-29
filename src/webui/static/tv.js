@@ -161,7 +161,7 @@ function drawChannels() {
 }
 function showFoot() {
   const names = tv.all.lists.map((l) => '“' + l.name + '”').join(' and ');
-  $('tv-foot').textContent = 'From ' + names + '.' + (tv.all.lists.some((l) => l.guide) ? ' The line under each shows how far its programme is.' : '');
+  $('tv-foot').textContent = 'From ' + names + '.' + (tv.all.lists.some((l) => l.guide) ? ' The line under each shows how far its programme is.' : '') + (onIphone() ? ' The iPhone app can’t record TV yet.' : '');
 }
 
 // ---------- the guide, on a computer ----------
@@ -279,7 +279,7 @@ const moreButton = () => {
   return b;
 };
 async function dropList(l) {
-  if (!(await ask('Remove “' + l.name + '”?', 'Its channels and your favourites among them go from godl. What you recorded stays.', [['Remove', true, 'cta']]))) return;
+  if (!(await ask('Remove “' + l.name + '”?', 'Its channels and your favourites among them go from godl.' + (onIphone() ? '' : ' What you recorded stays.'), [['Remove', true, 'cta']]))) return;
   try { await api('DELETE', 'api/tv/lists/' + l.id); toast('Removed'); tv.lists = ''; tv.which = {}; loadTv(); } catch (err) { sorry(err); }
 }
 
@@ -359,7 +359,7 @@ const pLive = el('span', { class: 'tv-live p-tv', text: 'Live' });
 const pList = round('Channels', 'list', () => openSide(), 'gl p-tv');
 const pPrev = round('Previous channel', 'before', () => stepChannel('prev'), 'gl p-tv'), pNext = round('Next channel', 'after', () => stepChannel('next'), 'gl p-tv');
 const pLogo = el('span', { class: 'p-logo' }), pOn = el('b'), pTimes = el('span'), pFar = el('span', { class: 'on-air' }, el('i'));
-const pRecord = el('button', { type: 'button', class: 'chip tv-rec', 'aria-pressed': 'false', onclick: () => record() }, el('i', { 'aria-hidden': 'true' }), el('span', { text: 'Record' }));
+const pRecord = el('button', { type: 'button', class: 'chip tv-rec not-ios', 'aria-pressed': 'false', onclick: () => record() }, el('i', { 'aria-hidden': 'true' }), el('span', { text: 'Record' }));
 const pSound = round('Mute', 'volume', () => $('p-mute').click());
 const pSmall = round('In a small window', 'small', () => $('p-small').click());
 const pWide = round('Full screen', 'full', () => fullScreen(), 'tv-full');
@@ -377,7 +377,7 @@ video.addEventListener('volumechange', () => {
 });
 
 // Safari plays a stream without an end only as HLS, which it reads itself.
-const readsHls = () => /Apple/.test(navigator.vendor) && video.canPlayType('application/vnd.apple.mpegurl') !== '';
+const readsHls = () => onIphone() || /Apple/.test(navigator.vendor) && video.canPlayType('application/vnd.apple.mpegurl') !== '';
 
 function openChannel(c, which) {
   if (which) tv.playing = which;

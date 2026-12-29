@@ -149,6 +149,14 @@ pub const ALL: &[Setting] = &[
     },
     setting("Sort into folders", "Videos, music, documents and so on.", Edit::Toggle(|s| &mut s.sort)),
     Setting {
+        heading: "Channels you follow",
+        ..setting(
+            "Look for new videos",
+            "Every so many hours: 1 for every hour, 24 for once a day.",
+            Edit::Text(|s| s.follow_hours.to_string(), |s, v| whole(v, 1, 24, "a whole number from 1 to 24").map(|n| s.follow_hours = n)),
+        )
+    },
+    Setting {
         heading: "From other devices",
         ..setting("The page in a browser", "“godl web” opens it. Off, nothing is listening.", Edit::Toggle(|s| &mut s.webui))
     },

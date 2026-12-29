@@ -115,6 +115,22 @@ pub async fn serve(f: impl Fn(Req) -> Reply + Send + Sync + 'static) -> Server {
     Server { addr, task }
 }
 
+/// Closes this process's listener on a port under it, as iOS does while an app
+/// sleeps.
+#[cfg(target_os = "linux")]
+pub fn cut_off(port: u16) {
+    for f in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+        let fd: i32 = f.file_name().to_str().unwrap().parse().unwrap();
+        // SAFETY: only borrowed for what follows; another file is no socket,
+        // and says so.
+        let s = std::mem::ManuallyDrop::new(unsafe { <socket2::Socket as std::os::fd::FromRawFd>::from_raw_fd(fd) });
+        if s.is_listener().unwrap_or(false) && s.local_addr().ok().and_then(|a| a.as_socket()).is_some_and(|a| a.port() == port) {
+            return s.shutdown(std::net::Shutdown::Both).unwrap();
+        }
+    }
+    panic!("nothing listens on port {port}");
+}
+
 /// Waits for a port to be given up. It can take a moment longer than it
 /// should: a program another test is starting holds a copy of every socket
 /// until it runs.

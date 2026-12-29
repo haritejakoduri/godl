@@ -10,6 +10,10 @@ use tokio::process::Command;
 /// Shows a notification via notify-send (Linux) or osascript (macOS).
 #[cfg(not(windows))]
 pub async fn send(title: &str, body: &str) {
+    // The app does it itself: see `phone::ended`.
+    if crate::paths::on_phone() {
+        return;
+    }
     let mut cmd;
     if cfg!(target_os = "macos") {
         // argv items rather than script text, so nothing needs quoting.

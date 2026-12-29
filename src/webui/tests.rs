@@ -76,6 +76,11 @@ async fn network_mode_takes_a_password() {
     let s = guarded(network()).await;
     let r = s.ask(Method::GET, "/", &[]).await;
     assert_eq!((r.status().as_u16(), r.headers()["www-authenticate"].as_bytes()), (401, &b"Basic realm=\"godl\""[..]));
+    // An extension isn't asked for it, but gets in no more than others do.
+    let button = [("origin", "chrome-extension://abcdefghijklmnop")];
+    let r = s.ask(Method::POST, "/button/state", &button).await;
+    assert_eq!((r.status().as_u16(), r.headers().get("www-authenticate")), (401, None));
+    assert_eq!(s.status(Method::POST, "/api/state", &button).await, 403);
     // alice:nope
     assert_eq!(s.status(Method::GET, "/", &[("authorization", "Basic YWxpY2U6bm9wZQ==")]).await, 401);
     assert_eq!(s.status(Method::GET, "/", &[("cookie", "godl_web=")]).await, 401);

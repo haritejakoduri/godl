@@ -185,7 +185,14 @@ async fn accept(
             _ = stop.cancelled() => return,
         };
         let _ = sock.set_nodelay(true);
-        let (tls, app, stop, kill) = (tls.clone(), app.clone(), stop.clone(), kill.clone());
+        let (tls, stop, kill) = (tls.clone(), stop.clone(), kill.clone());
+        // One that's at work on another thread right now only stops after
+        // it: what comes in meanwhile gets no answer either.
+        let over = kill.clone();
+        let app = app.clone().layer(axum::middleware::from_fn(move |req, next: axum::middleware::Next| {
+            let over = over.is_cancelled();
+            async move { if over { std::future::pending().await } else { next.run(req).await } }
+        }));
         let serve = async move {
             let Some(tls) = tls else { return connection(sock, app, stop).await };
             let hello = tokio_rustls::TlsAcceptor::from(tls).accept(sock);
@@ -195,7 +202,6 @@ async fn accept(
         };
         tokio::spawn(async move {
             tokio::select! {
-                // First, or what's asked at that very moment is still answered.
                 biased;
                 _ = kill.cancelled() => {}
                 _ = serve => {}

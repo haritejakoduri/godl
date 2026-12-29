@@ -53,6 +53,11 @@ pub fn percent(done: i64, total: i64) -> String {
     format!("{}%", (format::fraction(done, total) * 100.0).floor())
 }
 
+/// What one that waits is waiting for.
+fn waiting(v: &JobView) -> String {
+    if v.phase.is_empty() { "Starts when another one is done".into() } else { capital(&v.phase) }
+}
+
 /// What an active one is busy with, if it isn't downloading yet.
 pub fn busy(v: &JobView) -> String {
     match &v.phase[..] {
@@ -211,7 +216,7 @@ pub fn progress(v: &JobView, now: DateTime<Local>) -> String {
             rate(v.speed_bps),
             if v.eta_seconds >= 0 { format::left(v.eta_seconds) } else { String::new() },
         ]),
-        JobStatus::Queued => joined([here, "Starts when another one is done".into()]),
+        JobStatus::Queued => joined([here, waiting(v)]),
         JobStatus::Paused => joined([here, "Paused".into()]),
         JobStatus::Failed => joined([here, "Failed".into()]),
         JobStatus::Canceled => "Canceled".into(),

@@ -37,7 +37,7 @@ use crate::{
 pub fn job(id: &str, status: JobStatus) -> JobView {
     let mut job = Job::new(id.into(), JobType::Url, format!("https://example.com/{id}"), format!("/d/{id}.bin"));
     job.status = status;
-    JobView { job, speed_bps: 0.0, eta_seconds: -1, upload_bps: 0.0, ratio: 0.0, phase: String::new(), retry_in: 0 }
+    JobView { job, speed_bps: 0.0, eta_seconds: -1, upload_bps: 0.0, ratio: 0.0, phase: String::new(), retry_in: 0, due: 0 }
 }
 
 fn torrent(id: &str) -> JobView {
@@ -1213,10 +1213,12 @@ fn settings_save_as_they_change() {
 #[test]
 fn a_saved_secret_is_never_shown() {
     let at = ALL.iter().position(|f| matches!(f.edit, Edit::Secret(_))).unwrap();
-    // One of those above it isn't there while failed ones are left alone.
+    // Some of those above it aren't there while what they belong to is off.
     let start = || {
-        let mut ui = settings(Settings { webui_password: "hunter2".into(), auto_retry: false, ..Default::default() });
-        ui.press(&"j".repeat(at - 1));
+        let set = Settings { webui_password: "hunter2".into(), auto_retry: false, ..Default::default() };
+        let above = ALL[..at].iter().filter(|f| (f.shown)(&set)).count();
+        let mut ui = settings(set);
+        ui.press(&"j".repeat(above));
         ui
     };
     let mut ui = start();

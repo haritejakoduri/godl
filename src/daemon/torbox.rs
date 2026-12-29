@@ -55,7 +55,7 @@ impl Daemon {
         let client = self.torbox()?;
         let sel = Selection::parse(&j.options.torrent_files)?;
         let t = self.wait_ready(&client, j, rt).await?;
-        let parts = Parts::new(self.torbox_parts(&t, j, &sel).await);
+        let parts = Parts::new(self.torbox_parts(&t, j, &sel).await?);
         if !parts.files.iter().any(|f| f.selected) {
             bail!("--files {:?} matched none of the torrent's {} file(s)", j.options.torrent_files, parts.files.len());
         }
@@ -191,14 +191,15 @@ impl Daemon {
 
     /// TorBox's file list as a job's, numbered as the torrent numbers its
     /// files, so --files means the same either way.
-    async fn torbox_parts(&self, t: &Torrent, j: &Job, sel: &Selection) -> Vec<Part> {
+    async fn torbox_parts(&self, t: &Torrent, j: &Job, sel: &Selection) -> Result<Vec<Part>> {
+        let output = self.settle(j, t.files.iter().map(|f| (rooted(f), f.size)))?;
         let mut files = t.files.clone();
         files.sort_by_key(|f| f.id); // the torrent's own order
         let part = |(index, f): (usize, &File)| Part {
             index,
             remote: f.id.to_string(),
             path: display_path(&t.name, f),
-            local: under(Path::new(&j.output), rooted(f)),
+            local: under(&output, rooted(f)),
             len: f.size,
             selected: false,
             done: Default::default(),
@@ -219,7 +220,7 @@ impl Daemon {
         for p in &mut parts {
             p.selected = sel.matches(p.index + 1, &p.path);
         }
-        parts
+        Ok(parts)
     }
 
     /// A TorBox job's files for choosing among, or `None` if TorBox can't
@@ -233,7 +234,7 @@ impl Daemon {
         }
         let t = self.torbox().ok()?.torrent(j.options.torbox_id).await.ok().filter(|t| !t.files.is_empty())?;
         let sel = Selection::parse(&j.options.torrent_files).ok()?;
-        let parts = Parts::new(self.torbox_parts(&t, j, &sel).await);
+        let parts = Parts::new(self.torbox_parts(&t, j, &sel).await.ok()?);
         Some((t.name, parts.entries()))
     }
 

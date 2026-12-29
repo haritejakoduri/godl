@@ -128,13 +128,14 @@ impl Daemon {
         Selection::parse(&j.options.torrent_files)?;
         rt.set_phase("getting the torrent's details from peers");
         let meta = self.torrents.resolve(&j.source).await?;
+        let output = self.settle(j, meta.list(&Selection::default()).iter().map(|f| (&f.path[..], f.len)))?;
         self.store.modify_job(&j.id, |job| {
             job.info_hash = meta.info_hash.clone();
             job.resolved_paths = vec![paths::usable(&meta.name)];
         })?;
         // The choice may have been changed while peers were asked.
         let spec = self.store.job(&j.id)?.options.torrent_files;
-        let added = self.torrents.add(&j.id, meta, Path::new(&j.output), &Selection::parse(&spec)?, j.limit_rate).await;
+        let added = self.torrents.add(&j.id, meta, &output, &Selection::parse(&spec)?, j.limit_rate).await;
         added.map_err(|e| if spec.is_empty() { e } else { anyhow!("--files {spec:?} {e:#}") })?;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         loop {
@@ -162,11 +163,12 @@ impl Daemon {
         let is_dir = root.is_dir;
         let mut found = if is_dir { client.walk(&remote).await? } else { vec![root] };
         found.sort_by(|a, b| a.path.cmp(&b.path));
+        let output = self.settle(j, found.iter().map(|e| (&e.path[..], e.size.unwrap_or(0))))?;
         let part = |(index, e): (usize, webdav::Entry)| {
             let path = webdav_name(&remote, &e.path, is_dir);
             Part {
                 index,
-                local: under(Path::new(&j.output), &path),
+                local: under(&output, &path),
                 path,
                 remote: e.path,
                 len: e.size.unwrap_or(0),

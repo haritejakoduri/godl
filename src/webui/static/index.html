@@ -261,6 +261,10 @@
       </details>
     </div>
 
+    <fieldset class="ways" id="f-start"><legend class="lab">Start</legend><div class="chips" id="starts"></div>
+      <label class="well field" id="start-pick" hidden><span class="lab">Day and time</span><input type="datetime-local" id="start-at"></label>
+      <p class="hint" id="start-says"></p></fieldset>
+
     <p class="msg" id="new-msg" role="status"></p>
     <button type="submit" class="cta" id="new-submit"><svg class="i" aria-hidden="true"><use href="#i-godl"/></svg><span id="new-does">Download</span></button>
     <button type="button" class="chip watch not-app" id="new-watch" hidden><svg class="i" aria-hidden="true"><use href="#i-watch"/></svg>Watch without saving it</button>
@@ -374,6 +378,24 @@
     <label class="line not-app"><b>Show godl beside the clock<small>In the tray, or the menu bar of a Mac.</small></b><input type="checkbox" id="s-tray"><i class="sw"></i></label>
   </section>
 
+  <section class="gl card set" aria-labelledby="h-when">
+    <h2 id="h-when">When to download</h2>
+    <label class="line only-app"><b>Only over Wi-Fi<small>On mobile data, downloads wait. You can still start one by hand.</small></b><input type="checkbox" id="s-wifi"><i class="sw"></i></label>
+    <label class="line"><b>Only at set times<small>Outside of them, downloads wait.</small></b><input type="checkbox" id="s-hours"><i class="sw"></i></label>
+    <div class="hours" id="hours" hidden>
+      <div aria-hidden="true"><div class="tube day"><i></i><i></i></div><div class="clock n"><span>12 AM</span><span>6 AM</span><span>Noon</span><span>6 PM</span><span>12 AM</span></div></div>
+      <div class="two-up"><label class="well field"><span class="lab">From</span><input type="time" id="s-from" required></label><label class="well field"><span class="lab">To</span><input type="time" id="s-to" required></label></div>
+    </div>
+  </section>
+
+  <section class="gl card set" aria-labelledby="h-here">
+    <h2 id="h-here">Once it’s here</h2>
+    <label class="line"><b>Unpack ZIP, RAR and 7z<small>Into a folder of its own, beside it.</small></b><input type="checkbox" id="s-unpack"><i class="sw"></i></label>
+    <label class="line"><b>Delete the archive afterwards<small>If it could be unpacked.</small></b><input type="checkbox" id="s-clean"><i class="sw"></i></label>
+    <label class="line"><b>Sort into folders<small>Videos, music, documents and so on.</small></b><input type="checkbox" id="s-sort"><i class="sw"></i></label>
+    <a class="line" id="to-folders" href="#settings/folders"><b>Choose the folders</b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
+  </section>
+
   <section class="gl card set" aria-labelledby="h-net">
     <h2 id="h-net">From other devices</h2>
     <label class="line"><b>Open this from my other devices<small id="s-net-says">On your own network, with a password.</small></b><input type="checkbox" id="s-net"><i class="sw"></i></label>
@@ -412,6 +434,12 @@
   </section>
 
   <p class="foot-note">godl <span id="version"></span> · <a href="guide" target="_blank" rel="noopener">User guide</a> · <a href="licenses.txt" target="_blank" rel="noopener">Licences</a></p>
+</div>
+
+<!-- Where each kind goes. -->
+<div id="settings-folders" hidden>
+  <ul class="gl card rows set" id="kinds"></ul>
+  <p class="foot-note">A folder you pick when adding a download always wins.</p>
 </div>
 </section>
 

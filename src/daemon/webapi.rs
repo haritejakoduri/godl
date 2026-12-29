@@ -2,7 +2,12 @@
 //! through [`Daemon::handle`], as the command line's requests do, so the
 //! page can't do more than they can, or mean something else by it.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use axum::{
@@ -110,6 +115,14 @@ pub(super) struct WebSettings {
     torbox_key_set: bool,
     torbox_default: bool,
     torbox_keep: bool,
+    wifi_only: bool,
+    hours_on: bool,
+    hours_from: i64,
+    hours_to: i64,
+    unpack: bool,
+    unpack_clean: bool,
+    sort: bool,
+    sort_folders: BTreeMap<String, String>,
 }
 
 impl From<Settings> for WebSettings {
@@ -130,6 +143,14 @@ impl From<Settings> for WebSettings {
             torbox_key_set: !s.torbox_api_key.is_empty(),
             torbox_default: s.torbox_default,
             torbox_keep: s.torbox_keep,
+            wifi_only: s.wifi_only,
+            hours_on: s.hours_on,
+            hours_from: s.hours_from,
+            hours_to: s.hours_to,
+            unpack: s.unpack,
+            unpack_clean: s.unpack_clean,
+            sort: s.sort,
+            sort_folders: s.sort_folders,
             ..Default::default()
         }
     }
@@ -154,6 +175,14 @@ impl WebSettings {
         }
         s.torbox_default = self.torbox_default;
         s.torbox_keep = self.torbox_keep;
+        s.wifi_only = self.wifi_only;
+        s.hours_on = self.hours_on;
+        s.hours_from = self.hours_from;
+        s.hours_to = self.hours_to;
+        s.unpack = self.unpack;
+        s.unpack_clean = self.unpack_clean;
+        s.sort = self.sort;
+        s.sort_folders = self.sort_folders;
         if self.torbox_key_clear {
             s.torbox_api_key.clear();
         } else if !self.torbox_api_key.trim().is_empty() {
@@ -186,9 +215,10 @@ fn connections(d: &Daemon) -> Vec<WebConnection> {
 /// comes over /api/events.
 async fn state(State(w): This) -> HttpResponse {
     let presets = social::PRESETS.iter().map(|p| json!({ "name": p.name, "description": p.description }));
+    let home = w.d.downloads().unwrap_or_default();
     json(json!({
         "version": VERSION,
-        "downloads": paths::downloads_dir().map(|d| paths::to_string(&d)).unwrap_or_default(),
+        "downloads": paths::to_string(&home),
         "presets": presets.collect::<Vec<_>>(),
         "settings": WebSettings::from(w.d.settings()),
         "connections": connections(&w.d),
@@ -227,11 +257,24 @@ pub(super) struct AddForm {
     pub seed_time: String,
     /// "torbox", "p2p", or "" for whichever the settings say.
     pub via: String,
+    /// When to start: a time, only over Wi-Fi, or whatever the settings say.
+    pub start_at: i64,
+    pub wifi: bool,
+    pub now: bool,
 }
 
 impl AddForm {
     /// One request per link, with outputs as the command line picks them.
     pub(super) async fn requests(self) -> Result<Vec<Request>> {
+        let (start_at, wifi, now) = (self.start_at.max(0), self.wifi, self.now);
+        let mut all = self.what().await?;
+        for r in &mut all {
+            (r.options.start_at, r.options.wifi, r.options.now) = (start_at, wifi, now);
+        }
+        Ok(all)
+    }
+
+    async fn what(self) -> Result<Vec<Request>> {
         let links = self.links.iter().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#'));
         let links: Vec<String> = links.map(String::from).collect();
         if links.is_empty() {

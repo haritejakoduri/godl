@@ -804,6 +804,7 @@ function seen(j) {
 // has for it. This is where the one file of a download is, or "".
 function phoneFile(j) {
   if (!state.info.android || j.status !== 'completed') return '';
+  if (j.unpacked) return '';
   return j.type === 'url' ? j.output : typeOf(jobName(j)) ? j.output + '/' + jobName(j) : '';
 }
 // All of its files, if they're as many as anyone means to send at once. Of
@@ -819,6 +820,15 @@ const shareFiles = (paths) => (location.href = 'godl-share:' + paths.map(encodeU
 function busy(j) {
   if (j.status !== 'active' || !j.phase || j.phase === 'from TorBox') return '';
   return j.phase[0].toUpperCase() + j.phase.slice(1);
+}
+// Why one waits.
+const whyWaits = (j) => (j.phase ? j.phase[0].toUpperCase() + j.phase.slice(1) : 'Starts when another one is done');
+const unpacking = (j) => j.status === 'active' && /^unpacking/.test(j.phase || '');
+// The folder of its kind that it was put in.
+function sortedTo(j) {
+  if (!state.info.settings || !state.info.settings.sort) return '';
+  const dir = j.type === 'url' ? j.output.replace(/[\\/][^\\/]*$/, '') : j.output;
+  return FOLDERS.some(([type]) => kindFolder(type) === dir) ? 'In ' + base(dir) : '';
 }
 // How much of it is there, or null if there's no telling.
 const partOf = (j) => (j.total > 0 ? Math.min(1, j.done / j.total).toFixed(4) : j.status === 'active' ? null : '0');
@@ -847,12 +857,12 @@ function jobLine(j, wide) {
       if (!j.done && !j.speed) return wide ? joined(['Starting…', jobFrom(j)]) : 'Starting…';
       if (wide) return joined([j.total > 0 ? bytes(j.total) : bytes(j.done) + ' so far', jobFrom(j)]);
       return joined([j.total > 0 ? percent(j.done, j.total) : bytes(j.done) + ' so far', j.speed > 0 && rate(j.speed), j.eta >= 0 && left(j.eta)]);
-    case 'queued': return joined([wide || !j.done ? j.total > 0 && bytes(j.total) : sofar(j), 'Starts when another one is done']);
+    case 'queued': return joined([wide || !j.done ? j.total > 0 && bytes(j.total) : sofar(j), whyWaits(j)]);
     case 'paused': return joined([(wide || !j.done) && j.total > 0 ? bytes(j.total) : sofar(j), wide ? jobFrom(j) : 'Paused']);
     case 'failed': return whyFailed(j, true);
     case 'seeding': return joined([sizeIs(j), j.upload > 0 ? 'uploading ' + rate(j.upload) : 'uploading']);
     case 'canceled': return sofar(j) || jobFrom(j);
-    default: return unseen(j) ? unseenLine(j) : joined([sizeIs(j), (j.fresh || !sizeIs(j)) && ago(j.ended || j.created)]);
+    default: return unseen(j) ? unseenLine(j) : joined([sortedTo(j), sizeIs(j), (j.note && j.note[0].toUpperCase() + j.note.slice(1).replace(/: .*/, '')) || ((j.fresh || !sizeIs(j)) && ago(j.ended || j.created))]);
   }
 }
 const unseenLine = (j) => left(unseen(j)).replace(/ left$/, ' left to ') + (typeOf(jobName(j)) === 'note' ? 'hear' : 'watch');
@@ -864,8 +874,8 @@ const resumable = (j) => j.status === 'paused' || (j.status === 'failed' && j.do
 // The thing most likely wanted of a download: [action, label, pictogram].
 function nextStep(j) {
   switch (j.status) {
-    case 'active': return ['pause', 'Pause', 'pause'];
-    case 'queued': return ['resume', 'Start now', 'play'];
+    case 'active': return unpacking(j) ? ['pause', 'Stop unpacking', 'close'] : ['pause', 'Pause', 'pause'];
+    case 'queued': return ['resume', j.due ? 'Start now anyway' : 'Start now', 'play'];
     case 'seeding': return ['cancel', 'Stop uploading', 'stop'];
     case 'paused': return ['resume', 'Resume', 'play'];
     case 'failed': return [resumable(j) ? 'resume' : 'retry', j.retry > 0 ? 'Try now' : 'Try again', 'retry'];
@@ -938,7 +948,7 @@ function updateRow(row, j) {
     const cols = landed ? ['', '', ''] : [
       j.total > 0 && j.status !== 'failed' && (active || j.done > 0) ? percent(j.done, j.total) : '',
       active && j.speed > 0 ? rate(j.speed) : '',
-      active ? (j.eta >= 0 ? left(j.eta) : '') : j.status === 'queued' ? (first ? 'Next' : 'Waiting') : j.status === 'paused' ? 'Paused' : ''];
+      active ? (j.eta >= 0 ? left(j.eta) : '') : j.status === 'queued' ? (first && !j.due ? 'Next' : 'Waiting') : j.status === 'paused' ? 'Paused' : ''];
     cols.forEach((c, i) => set(row, 'c' + i, c, (v) => (row.cols[i].textContent = v)));
   } else {
     set(row, 'fresh', !!j.fresh, (v) => (row.dot.hidden = !v));
@@ -1114,7 +1124,7 @@ function renderJobs() {
   const focused = document.activeElement;
   const [now, done, off] = listed();
   state.shown = [...now, ...done, ...off];
-  state.next = sortJobs([...state.jobs.values()].filter((j) => j.status === 'queued'), (a, b, newest) => -newest(a, b)).map((j) => j.id)[0];
+  state.next = sortJobs([...state.jobs.values()].filter((j) => j.status === 'queued' && !j.due), (a, b, newest) => -newest(a, b)).map((j) => j.id)[0];
   for (const [id, row] of state.rows) if (!state.jobs.has(id)) { row.li.remove(); state.rows.delete(id); }
   let room = moreJobs.n;
   for (const [ul, jobs, own, card] of [[$('rows-now'), now, true], [$('rows-done'), done, false, $('card-done')], [$('rows-off'), off, false, $('card-off')]]) {
@@ -1394,11 +1404,11 @@ function renderDetail() {
   const here = j.done > 0 && going ? (j.total > 0 ? bytes(j.done) + ' here' : 'So far') : '';
   const line = {
     active: joined([busy(j) || here || 'Starting…', !busy(j) && j.speed > 0 && rate(j.speed), !busy(j) && j.eta >= 0 && left(j.eta)]),
-    queued: joined([here, 'Starts when another one is done']),
+    queued: joined([here, whyWaits(j)]),
     paused: joined([here, 'Paused']),
     failed: joined([here, 'Failed']),
     canceled: 'Canceled',
-    completed: unseen(j) ? unseenLine(j) : 'It’s here · ' + ago(j.ended || j.created),
+    completed: unseen(j) ? unseenLine(j) : joined(['It’s here', ago(j.ended || j.created), j.note]),
     seeding: joined(['It’s here', j.upload > 0 ? 'uploading ' + rate(j.upload) : 'uploading', 'ratio ' + (j.ratio || 0).toFixed(2)]),
   }[j.status];
   set(D, 'line', line, (v) => ($('d-line').textContent = v));
@@ -1731,7 +1741,7 @@ const inList = (link) => /[?&]list=/.test(link) && (/[?&]v=/.test(link) || /^htt
 
 let kind = 'url';
 let kindChosen = false;   // by hand; until then the links decide
-const chosen = { preset: 'best', pieces: 4, whole: false, folder: '', via: '' };
+const chosen = { preset: 'best', pieces: 4, whole: false, folder: '', via: '', start: '' };
 
 // .torrent files handed over here. godl has them by now, under names of
 // its own making; what's shown is what they were called.
@@ -1929,13 +1939,24 @@ function renderNew() {
   });
   const set = [...document.querySelectorAll('#adv .field:not([hidden]) input, #adv .field:not([hidden]) textarea')].filter((f) => f.value.trim()).length;
   $('adv-says').textContent = set ? set + ' set' : mixed ? 'Speed' : { url: 'Speed, checksum', social: 'Speed, sign-in, format', torrent: seeds ? 'Speed, uploading' : 'Speed' }[kind];
-  $('new-folder-name').textContent = folderName(chosen.folder);
+  $('new-folder-name').textContent = chosen.folder || !state.info.settings.sort ? folderName(chosen.folder) : newSorted(of, mixed);
 
   const on = renderPick();
   let size = 0;
   if (one && of) size = kind === 'url' ? of.size : kind === 'social' ? of.sizes[chosen.preset] : on ? sizeOf(on) : sizeOf(picked.files);
   const what = links.length > 1 ? ' ' + count(links.length, 'link') : one && of && of.count > 1 ? ' ' + count(of.count, 'video') : on && on.length < picked.files.length ? ' ' + count(on.length, 'file') : '';
-  $('new-does').textContent = 'Download' + what + (size > 0 ? ' · ' + bytes(size) : '');
+  // Hours that begin in the day aren't tonight's.
+  const start = chosen.start || usualStart(), evening = !state.info.settings.hours_on || state.info.settings.hours_from >= 17 * 60;
+  choices($('starts'), [['now', 'Now'], ...(state.info.android ? [['wifi', 'On Wi-Fi']] : []), ['tonight', evening ? 'Tonight' : 'At ' + clockTime(startTime('tonight'))], ['time', 'Pick a time']], start, (v) => { chosen.start = v; renderNew(); if (v === 'time') $('start-at').focus(); });
+  $('start-pick').hidden = start !== 'time';
+  const at = startTime(start), says = at && (at.toDateString() === new Date().toDateString() ? '' : at.toLocaleDateString([], { weekday: 'long' }) + ' ') + 'at ' + clockTime(at);
+  $('start-says').textContent = {
+    now: chosen.start && state.info.android ? 'It starts right away, also on mobile data.' : chosen.start && usualStart() !== 'now' ? 'It starts right away.' : '',
+    wifi: 'It starts as soon as you’re on Wi-Fi.',
+    tonight: 'It starts ' + says + (state.info.settings.hours_on ? ', when your set times begin.' : '.'),
+    time: at ? 'It starts ' + says + '.' : 'Choose the day and the time.',
+  }[start];
+  $('new-does').textContent = 'Download' + ({ wifi: ' on Wi-Fi', tonight: evening ? ' tonight' : ' at ' + clockTime(startTime('tonight')), time: at ? ' ' + says : ' later' }[start] || '') + what + (size > 0 && start !== 'time' ? ' · ' + bytes(size) : '');
   $('new-submit').disabled = !!on && !on.length;
   $('new-watch').hidden = !(kind === 'social' && one && !(of && of.count > 1));
 }
@@ -1976,6 +1997,25 @@ $('new-links').addEventListener('keydown', (e) => {
   $('new-form').requestSubmit ? $('new-form').requestSubmit() : $('new-submit').click();
 });
 $('adv').addEventListener('input', () => { clearTimeout(linksTimer); linksTimer = setTimeout(() => { renderNew(); lookUp(); }, 700); });
+
+// Without a choice, when it starts is up to the settings.
+function usualStart() {
+  const s = state.info.settings, now = new Date().getHours() * 60 + new Date().getMinutes();
+  const { hours_from: a, hours_to: b } = s;
+  if (s.hours_on && !(a < b ? now >= a && now < b : now >= a || now < b)) return 'tonight';
+  return s.wifi_only && state.info.android ? 'wifi' : 'now';
+}
+// The time that goes with it, if there is one: tonight is when the hours
+// set begin, or else 11 PM.
+function startTime(start) {
+  if (start === 'time') return $('start-at').value ? new Date($('start-at').value) : null;
+  if (start !== 'tonight') return null;
+  const s = state.info.settings, at = new Date();
+  at.setHours(0, s.hours_on ? s.hours_from : 23 * 60, 0, 0);
+  if (at <= new Date()) at.setDate(at.getDate() + 1);
+  return at;
+}
+$('start-at').addEventListener('input', () => renderNew());
 
 function openNew() {
   if (window.matchMedia('(hover: hover)').matches) $('new-links').focus();
@@ -2061,9 +2101,14 @@ function usedFolders() {
   }
   return used.slice(0, 4);
 }
+// Which folder of those by kind a new one would go in, as far as it's known.
+function newSorted(of, mixed) {
+  const type = mixed ? '' : kind === 'social' ? (chosen.preset === 'audio' ? 'note' : 'film') : typeOf((of && of.name) || (newLinks().length === 1 ? newLinks()[0].replace(/[?#].*/, '') : ''));
+  return type && !(type === 'zip' && state.info.settings.unpack) && kind !== 'torrent' ? folderName(kindFolder(type === 'disc' ? '' : type)) : 'By its kind';
+}
 // Answers with a folder, "" for the usual one, or nothing if it's to stay.
-async function pickFolder(title, now) {
-  const usual = state.info.downloads, own = el('input', { type: 'text', placeholder: usual, spellcheck: 'false', autocapitalize: 'off' });
+async function pickFolder(title, now, usual = state.info.downloads) {
+  const own = el('input', { type: 'text', placeholder: usual, spellcheck: 'false', autocapitalize: 'off' });
   const all = [usual, ...(now && now !== usual ? [now] : []), ...usedFolders()].filter((d, i, a) => a.indexOf(d) === i);
   if (now && !usedFolders().includes(now) && now !== usual) own.value = '';
   const use = (dir) => ask.close({ dir: dir === usual ? '' : dir });
@@ -2090,6 +2135,8 @@ function newJobs(type, links) {
   // A folder is written with a slash at its end, where a name could be meant.
   const dir = chosen.folder, bare = type === 'url' && dir && !/[\\/]$/.test(dir) && !/\.\w{1,8}$/.test(dir);
   const body = { type, links, output: bare ? dir + '/' : dir, rate: field('new-rate') };
+  const at = startTime(chosen.start);
+  Object.assign(body, { now: chosen.start === 'now', wifi: chosen.start === 'wifi', start_at: at ? Math.floor(at / 1000) : 0 });
   if (type === 'social') Object.assign(body, { preset: chosen.preset, single: links.every(inList) && !chosen.whole });
   if (type === 'torrent') body.via = viaChoice();
   if (type !== kind) return body;
@@ -2115,6 +2162,7 @@ $('new-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const links = newLinks(), msg = $('new-msg');
   if (!links.length) { say(msg, 'Paste a link first.', 'err'); $('new-links').focus(); return; }
+  if (chosen.start === 'time' && !startTime('time')) { say(msg, 'Choose the day and the time first.', 'err'); $('start-at').focus(); return; }
   const sorted = new Map();
   for (const l of links) { const k = kindChosen ? kind : kindOf(l); sorted.set(k, [...(sorted.get(k) || []), l]); }
   $('new-submit').disabled = true;
@@ -2144,8 +2192,11 @@ $('new-form').addEventListener('submit', async (e) => {
   kind = 'url';
   $('new-sha').value = '';
   chosen.whole = false;
+  const waits = (chosen.start || usualStart()) !== 'now';
+  chosen.start = '';
+  $('start-at').value = '';
   linksChanged();
-  toast(started === 1 ? 'Download started' : started + ' downloads started');
+  toast(waits ? (started === 1 ? 'It’s waiting for its time' : started + ' downloads are waiting for their time') : started === 1 ? 'Download started' : started + ' downloads started');
   if (trail[trail.length - 2] === '#downloads') history.back(); else go('#downloads', true);
 });
 
@@ -2527,6 +2578,20 @@ function fillSettings() {
   $('s-notify').checked = s.notify_on_complete;
   $('s-tray').checked = s.show_tray;
   $('s-port').value = s.webui_port;
+  $('s-wifi').checked = s.wifi_only;
+  $('s-hours').checked = s.hours_on;
+  $('hours').hidden = !s.hours_on;
+  $('s-from').value = clockValue(s.hours_from);
+  $('s-to').value = clockValue(s.hours_to);
+  // Hours that go past midnight are in two parts of the day.
+  const day = 24 * 60, parts = s.hours_from < s.hours_to ? [[s.hours_from, s.hours_to], [0, 0]] : [[0, s.hours_to], [s.hours_from, day]];
+  document.querySelectorAll('.day i').forEach((i, n) => (i.style.transform = 'translateX(' + (parts[n][0] / day) * 100 + '%) scaleX(' + (parts[n][1] - parts[n][0]) / day + ')'));
+  $('s-unpack').checked = s.unpack;
+  $('s-clean').checked = s.unpack_clean;
+  $('s-clean').parentElement.hidden = !s.unpack;
+  $('s-sort').checked = s.sort;
+  $('to-folders').hidden = !s.sort;
+  renderKinds();
   $('s-net').checked = s.webui_network;
   const lan = state.info.lan && state.info.lan[0];
   $('s-net-says').textContent = s.webui_network && lan ? 'At ' + lan + ':' + s.webui_port + ', as “' + s.webui_username + '”.' : 'On your own network, with a password.';
@@ -2547,7 +2612,7 @@ let saving = Promise.resolve();
 function save(change) {
   saving = saving.then(async () => {
     const s = state.info.settings, body = { webui_password: '', torbox_api_key: '', torbox_key_clear: false };
-    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
+    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
     state.info.settings = await api('PUT', 'api/settings', Object.assign(body, change));
   });
   const done = saving.then(() => { fillSettings(); return true; });
@@ -2567,9 +2632,39 @@ $('s-rate').addEventListener('input', () => showLimit());
 $('s-rate').addEventListener('change', () => keep({ global_rate_limit: LIMITS[$('s-rate').value] || '' }));
 $('s-each').addEventListener('change', () => keep({ default_rate_limit: field('s-each') }, 'Saved'));
 $('s-times').addEventListener('change', () => keep({ auto_retry_max_attempts: +$('s-times').value || 1 }, 'Saved'));
-for (const [id, key] of [['s-retry', 'auto_retry'], ['s-notify', 'notify_on_complete'], ['s-tray', 'show_tray'], ['s-tb-default', 'torbox_default'], ['s-tb-keep', 'torbox_keep']]) {
+for (const [id, key] of [['s-retry', 'auto_retry'], ['s-notify', 'notify_on_complete'], ['s-tray', 'show_tray'], ['s-wifi', 'wifi_only'], ['s-hours', 'hours_on'], ['s-unpack', 'unpack'], ['s-clean', 'unpack_clean'], ['s-sort', 'sort'], ['s-tb-default', 'torbox_default'], ['s-tb-keep', 'torbox_keep']]) {
   $(id).addEventListener('change', (e) => keep({ [key]: e.target.checked }));
 }
+
+// ---------- when, and where each kind goes ----------
+
+const clockValue = (m) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+const clockTime = (d) => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+for (const [id, key] of [['s-from', 'hours_from'], ['s-to', 'hours_to']]) {
+  $(id).addEventListener('change', (e) => {
+    const [h, m] = e.target.value.split(':').map(Number);
+    if (e.target.value) keep({ [key]: h * 60 + m }); else fillSettings();
+  });
+}
+
+const FOLDERS = [['film', 'Videos', '.mp4, .mkv, YouTube…'], ['note', 'Music', '.mp3, .flac, .m4a…'], ['picture', 'Pictures', '.jpg, .png, .heic…'],
+  ['doc', 'Documents', '.pdf, .docx, .xlsx…'], ['app', 'Apps', '.apk, .exe, .dmg…'], ['zip', 'Archives', 'What isn’t unpacked']];
+const usualFolder = (word) => state.info.downloads.replace(/[\\/]$/, '') + (state.info.downloads.includes('\\') ? '\\' : '/') + word;
+const kindFolder = (type) => state.info.settings.sort_folders[type] || usualFolder((FOLDERS.find(([t]) => t === type) || [])[1] || '');
+function renderKinds() {
+  const own = state.info.settings.sort_folders;
+  $('kinds').replaceChildren(...FOLDERS.map(([type, name, what]) => el('li', { class: 'row' }, tile(type),
+    el('button', { type: 'button', class: 'x', onclick: () => chooseKind(type, name) }, el('b', { text: name }), el('span', { text: own[type] || what })), el('span', { class: 'rb on-to', 'aria-hidden': 'true' }, icon('next')))),
+  el('li', { class: 'row' }, tile('file'), el('div', { class: 'x' }, el('b', { text: 'Everything else' }), el('span', { text: 'Stays in ' + folderName('') }))));
+}
+async function chooseKind(type, name) {
+  const usual = usualFolder(name), dir = await pickFolder(name, state.info.settings.sort_folders[type] || '', usual);
+  if (dir === undefined) return;
+  const all = Object.assign({}, state.info.settings.sort_folders);
+  if (dir) all[type] = dir; else delete all[type];
+  keep({ sort_folders: all }, 'Saved');
+}
+addPage('settings', 'folders', { title: 'Folders' });
 
 // ---------- the page itself, and other devices ----------
 

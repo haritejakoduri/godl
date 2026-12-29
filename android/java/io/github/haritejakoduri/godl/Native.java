@@ -1,6 +1,7 @@
 package io.github.haritejakoduri.godl;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
 import android.os.Environment;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -27,6 +28,8 @@ final class Native {
             Os.setenv("LD_LIBRARY_PATH", app.getApplicationInfo().nativeLibraryDir, true);
             System.loadLibrary("godl");
             loaded = true;
+            // Before anything starts that mustn't on mobile data.
+            network(app.getSystemService(ConnectivityManager.class).isActiveNetworkMetered());
         }
         return start(app);
     }
@@ -41,6 +44,12 @@ final class Native {
 
     /** Tries again one that failed. */
     static native void again(String job);
+
+    /** Says whether the network is one that costs, as mobile data does. */
+    static native void network(boolean metered);
+
+    /** Has it start what's due by now. */
+    static native void look();
 
     /** Ends the sharing of a folder. */
     static native void unshare();

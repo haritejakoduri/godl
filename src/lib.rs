@@ -31,6 +31,7 @@ pub mod httpserve;
 pub mod httpx;
 pub mod jobreq;
 pub mod jsruntime;
+pub mod kinds;
 pub mod limiter;
 #[cfg(any(target_os = "android", test))]
 pub mod messages;
@@ -49,6 +50,7 @@ pub mod torbox;
 pub mod torrent;
 pub mod tray;
 pub mod tui;
+pub mod unpack;
 pub mod urlname;
 pub mod version;
 pub mod webcert;

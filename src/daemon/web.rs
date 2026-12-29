@@ -138,10 +138,22 @@ struct WebJob {
     /// The film last watched and not to its end.
     #[serde(skip_serializing_if = "Option::is_none")]
     watched: Option<Watched>,
+    /// When it's due, in Unix time, or -1 once there's Wi-Fi.
+    #[serde(skip_serializing_if = "naught")]
+    due: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    note: String,
+    /// It's in a folder, and its archive may be gone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unpacked: bool,
 }
 
 fn zero(n: &f64) -> bool {
     *n == 0.0
+}
+
+fn naught(n: &i64) -> bool {
+    *n == 0
 }
 
 fn none(n: &u64) -> bool {
@@ -266,6 +278,9 @@ impl Daemon {
             watched: v.job.options.watched.pop(),
             via: v.job.options.via,
             phase: v.phase,
+            due: v.due,
+            note: v.job.options.note,
+            unpacked: !v.job.options.unpacked.is_empty(),
         };
         let jobs: Vec<_> = self.snapshot().into_iter().map(job).collect();
         serde_json::json!({ "jobs": jobs, "share": self.share_state() }).to_string().into()

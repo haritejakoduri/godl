@@ -36,6 +36,9 @@ pub struct Status {
     pub sharing: bool,
     /// What's tried again next, if there's nothing else to do.
     pub again: Option<String>,
+    /// If all there is waits, when the first of it is due, in Unix time, or
+    /// -1 once there's Wi-Fi. Until then the phone may sleep. Otherwise 0.
+    pub waits: i64,
 }
 
 pub fn status(jobs: &[JobView], shared: Option<&Shared>) -> Status {
@@ -44,12 +47,18 @@ pub fn status(jobs: &[JobView], shared: Option<&Shared>) -> Status {
     let mut failed: Vec<_> = jobs.iter().filter(|j| j.retry_in > 0).collect();
     failed.sort_by_key(|j| j.retry_in);
     let next = failed.first().filter(|_| going == 0);
+    let idle = going == s.queued && failed.is_empty() && shared.is_none();
+    let queued = || jobs.iter().filter(|j| j.job.status == JobStatus::Queued);
+    // The earliest, and one that waits for Wi-Fi after all that have a time.
+    let first = queued().min_by_key(|j| if j.due < 0 { i64::MAX } else { j.due }).filter(|j| idle && j.due != 0);
 
     let (title, text) = if let Some(next) = next {
         let (name, more) = (next.job.name(), failed.len() - 1);
         (format!("Trying again in {}", wait(next.retry_in)), if more > 0 { format!("{name} and {more} more") } else { name })
     } else if let Some(f) = shared.filter(|_| going == 0) {
         (format!("Sharing {}", f.folder), f.address.clone())
+    } else if let Some(j) = first {
+        (s.headline(), capital(&j.phase))
     } else if going == 0 && s.paused > 0 {
         (s.headline(), if s.paused > 1 { format!("{} downloads", s.paused) } else { "1 download".into() })
     } else {
@@ -68,7 +77,13 @@ pub fn status(jobs: &[JobView], shared: Option<&Shared>) -> Status {
         can_resume: s.paused > 0,
         sharing: shared.is_some(),
         again: next.map(|j| j.job.id.clone()),
+        waits: first.map_or(0, |j| j.due),
     }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
 /// As the page says it of one in its list.
@@ -130,7 +145,16 @@ mod tests {
     }
 
     fn view(name: &str, status: JobStatus, retry_in: u64) -> JobView {
-        JobView { job: job(name, status), speed_bps: 0.0, eta_seconds: -1, upload_bps: 0.0, ratio: 0.0, phase: String::new(), retry_in }
+        JobView {
+            job: job(name, status),
+            speed_bps: 0.0,
+            eta_seconds: -1,
+            upload_bps: 0.0,
+            ratio: 0.0,
+            phase: String::new(),
+            retry_in,
+            due: 0,
+        }
     }
 
     #[test]
@@ -161,6 +185,16 @@ mod tests {
         let s = status(&[on, waits], None);
         assert_eq!((s.moving, s.part), (true, 250));
         assert_eq!(status(&[stopped], None).part, -1);
+
+        // The phone may sleep if all that's left waits for its time.
+        let held = |due, why: &str| JobView { due, phase: why.into(), ..view("h.iso", Queued, 0) };
+        let (wifi, night) = (held(-1, "waiting for Wi-Fi"), held(500, "starts at 11:00 PM"));
+        assert_eq!(says(&[&wifi], None), "1 | 1 waiting | Waiting for Wi-Fi | pause");
+        assert_eq!(says(&[&wifi, &night], None), "2 | 2 waiting | Starts at 11:00 PM | pause");
+        let waits = |jobs: &[&JobView], shared| status(&jobs.iter().map(|j| (*j).clone()).collect::<Vec<_>>(), shared).waits;
+        assert_eq!((waits(&[&wifi], None), waits(&[&wifi, &night], None)), (-1, 500));
+        assert_eq!((waits(&[&wifi, &tries], None), waits(&[&up, &night], None), waits(&[&night], Some(&films))), (0, 0, 0));
+        assert_eq!(waits(&[&night, &view("c.iso", Queued, 0)], None), 0, "one waits for a place alone");
     }
 
     #[test]

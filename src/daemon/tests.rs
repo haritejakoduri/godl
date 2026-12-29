@@ -693,3 +693,126 @@ fn speaks_the_go_releases_protocol() {
     assert_eq!(serde_json::to_string(&Request::new(Cmd::Ping)).unwrap(), r#"{"cmd":"ping"}"#);
     assert_eq!(serde_json::to_string(&Response::ok()).unwrap(), r#"{"type":"result","ok":true}"#);
 }
+
+/// On mobile data what's running goes back to waiting, and what waits says
+/// why and can be started anyway.
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_wait_for_wifi_and_their_time() {
+    let go = Arc::new(AtomicBool::new(false));
+    let (rig, srv) = (rig().await, stuck_server(go.clone(), body(10)).await);
+    tokio::spawn(rig.d.clone().keep_hours());
+    let add = async |name: &str, o: JobOptions| rig.add(Cmd::AddUrl, &srv.url("/f"), &rig.out(name), |r| r.options = o).await;
+    let any = add("any", JobOptions::default()).await;
+    let wifi = add("wifi", JobOptions { wifi: true, ..Default::default() }).await;
+    let later = add("later", JobOptions { start_at: chrono::Local::now().timestamp() + 5000, ..Default::default() }).await;
+    let is = |status| move |v: &JobView| v.job.status == status;
+    let v = rig.view(rig.store.job(&later).unwrap());
+    assert!(v.job.status == JobStatus::Queued && v.due > 0 && v.phase.starts_with("starts "), "{v:?}");
+
+    rig.network(true);
+    let v = rig.until(&wifi, "put back", is(JobStatus::Queued)).await;
+    assert_eq!((v.due, v.phase.as_str()), (-1, "waiting for Wi-Fi"));
+    assert_eq!(rig.store.job(&any).unwrap().status, JobStatus::Active);
+    rig.apply_settings(Settings { wifi_only: true, ..rig.settings() }).await.unwrap();
+    rig.until(&any, "put back", is(JobStatus::Queued)).await;
+    rig.until(&any, "stopped", |_| rig.runtime(&any).is_none()).await;
+
+    let r = rig.ask(Request::job(Cmd::Resume, &any)).await.job.unwrap().job;
+    assert!(r.status == JobStatus::Active && r.options.now);
+    rig.look_at_held();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(rig.store.job(&any).unwrap().status, JobStatus::Active, "it was asked for");
+    let r = rig.ask(Request::job(Cmd::Pause, &any)).await.job.unwrap().job;
+    assert!(r.status == JobStatus::Paused && !r.options.now);
+
+    go.store(true, Ordering::SeqCst);
+    rig.network(false);
+    rig.completed(&wifi).await;
+    assert_eq!(rig.store.job(&later).unwrap().status, JobStatus::Queued);
+    rig.ask(Request::job(Cmd::Resume, &later)).await;
+    rig.completed(&later).await;
+
+    let bad = |f: fn(&mut Settings)| {
+        let mut s = rig.settings();
+        f(&mut s);
+        s
+    };
+    for s in [
+        bad(|s| (s.hours_on, s.hours_to) = (true, s.hours_from)),
+        bad(|s| s.hours_from = 1440),
+        bad(|s| drop(s.sort_folders.insert("film".into(), "relative".into()))),
+        bad(|s| drop(s.sort_folders.insert("torrent".into(), "/x".into()))),
+    ] {
+        rig.apply_settings(s).await.unwrap_err();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archives_are_unpacked_once_theyre_here() {
+    let zip = crate::unpack::tests::a_zip(&[("one.txt", b"1"), ("in/two.txt", b"22")]);
+    let (rig, good, bad) = (rig().await, file_server(zip.clone().into()).await, file_server(body(500)).await);
+    let get = async |srv: &Server, name: &str| {
+        let id = rig.add(Cmd::AddUrl, &srv.url("/f"), &rig.out(name), |_| {}).await;
+        rig.completed(&id).await
+    };
+    let j = get(&good, "a.zip").await;
+    assert!(j.options.unpacked.is_empty() && !rig.out("a").exists(), "only if it's wanted");
+
+    rig.set(|s| s.unpack = true);
+    let j = get(&good, "b.zip").await;
+    assert_eq!((j.options.unpacked, j.options.note.as_str()), (vec![paths::to_string(&rig.out("b"))], ""));
+    assert_eq!(fs::read(rig.out("b/in/two.txt")).unwrap(), b"22");
+    let files = rig.ask(Request::job(Cmd::JobFiles, &j.id)).await.files;
+    assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["b.zip", "b/in/two.txt", "b/one.txt"]);
+
+    rig.set(|s| s.unpack_clean = true);
+    let c = get(&good, "c.zip").await;
+    assert!(rig.out("c/one.txt").exists() && !rig.out("c.zip").exists());
+    // What isn't one is here all the same, and stays.
+    let d = get(&bad, "d.zip").await;
+    assert!(d.options.note.starts_with("couldn’t unpack it: ") && d.options.unpacked.is_empty(), "{d:?}");
+    assert!(rig.out("d.zip").exists() && !rig.out("d").exists());
+
+    // A daemon that was stopped at it goes on with that alone.
+    fs::write(rig.out("e.zip"), &zip).unwrap();
+    let mut e = Job::new("e".into(), JobType::Url, "http://127.0.0.1:1/".into(), paths::to_string(&rig.out("e.zip")));
+    (e.status, e.bytes_done, e.options.unpacking) = (JobStatus::Active, zip.len() as i64, true);
+    rig.store.create_job(&mut e).unwrap();
+    rig.store.update_status("e", JobStatus::Active, "").unwrap();
+    rig.resume_interrupted();
+    assert_eq!(rig.completed("e").await.bytes_done, zip.len() as i64);
+    assert!(rig.out("e/one.txt").exists());
+
+    for id in [&j.id, &c.id] {
+        rig.ask(Request { purge: true, ..Request::job(Cmd::Remove, id) }).await;
+    }
+    assert!(!rig.out("b").exists() && !rig.out("b.zip").exists() && !rig.out("c").exists() && rig.out("e").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_kind_goes_in_its_folder() {
+    let seed = torrent::tests::seed().await;
+    let rig = rig_with(vec![seed.engine.listen_addr().await], Duration::from_millis(5)).await;
+    let share = dav(vec![("/pics/a.jpg", body(1000))]);
+    let (srv, nas) = (file_server(body(10)).await, serve(move |r| share(&r)).await);
+    connect_nas(&rig, &nas);
+    rig.downloads.set(rig.out("")).unwrap();
+    let home = rig.out("").components().collect::<PathBuf>();
+    rig.set(|s| {
+        s.sort = true;
+        s.sort_folders.insert("doc".into(), paths::to_string(&rig.out("papers")));
+    });
+    let get = async |cmd, source: &str, out: &Path| {
+        let id = rig.add(cmd, source, out, |_| {}).await;
+        rig.completed(&id).await.output
+    };
+    let url = srv.url("/f");
+    for (name, to) in [("a.mp4", "Videos/a.mp4"), ("b.pdf", "papers/b.pdf"), ("c.iso", "c.iso"), ("own/d.mp4", "own/d.mp4")] {
+        assert_eq!(Path::new(&get(Cmd::AddUrl, &url, &home.join(name)).await), rig.out(to));
+        assert!(rig.out(to).exists());
+    }
+    get(Cmd::AddTorrent, &seed.torrent, &home).await;
+    assert!(rig.out("Videos/Show/a-episode.mkv").exists() && !rig.out("Show").exists());
+    get(Cmd::AddWebDav, "nas:/pics", &home).await;
+    assert!(rig.out("Pictures/pics/a.jpg").exists());
+}

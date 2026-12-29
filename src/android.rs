@@ -8,7 +8,10 @@
 use std::{
     os::fd::AsRawFd,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -89,6 +92,30 @@ pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_again<'l>(mut e
         Ok(call(Request::job(messages::again(&job.job), &id))?)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Whether the network costs, also from before the daemon runs.
+static METERED: AtomicBool = AtomicBool::new(false);
+
+pub fn metered() -> bool {
+    METERED.load(Ordering::Relaxed)
+}
+
+/// `static native void network(boolean metered)`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_network<'l>(_: EnvUnowned<'l>, _: JClass<'l>, metered: jboolean) {
+    METERED.store(metered, Ordering::Relaxed);
+    if let Ok(d) = daemon() {
+        d.network(metered);
+    }
+}
+
+/// `static native void look()`: starts what's due by now.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_look<'l>(_: EnvUnowned<'l>, _: JClass<'l>) {
+    if let Ok(d) = daemon() {
+        d.look_at_held();
+    }
 }
 
 /// `static native void unshare()`: ends the sharing of a folder.

@@ -128,6 +128,10 @@ pub struct JobView {
     /// Seconds until a failed job is tried again, if it's going to be.
     #[serde(default, skip_serializing_if = "unset")]
     pub retry_in: u64,
+    /// When one that waits is due, in Unix time, or -1 if that's once there's
+    /// Wi-Fi. The phase says it in words.
+    #[serde(default)]
+    pub due: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

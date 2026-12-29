@@ -193,11 +193,15 @@ pub(super) fn walk(root: &Path, found: &mut Vec<(PathBuf, i64)>) {
 
 /// Where a job's downloaded files are.
 pub(super) fn roots(job: &Job) -> Vec<PathBuf> {
-    match job.kind {
+    let mut roots: Vec<PathBuf> = match job.kind {
         JobType::Url => vec![job.output.clone().into()],
         JobType::Torrent => job.resolved_paths.iter().map(|p| Path::new(&job.output).join(p)).collect(),
         JobType::Social | JobType::WebDav => job.resolved_paths.iter().map(PathBuf::from).collect(),
-    }
+    };
+    // Unless it's in one of those already.
+    let more: Vec<_> = job.options.unpacked.iter().map(PathBuf::from).filter(|u| !roots.iter().any(|r| u.starts_with(r))).collect();
+    roots.extend(more);
+    roots
 }
 
 /// A job's files as they are on disk now. A file not known to be whole
@@ -220,7 +224,9 @@ pub(super) fn on_disk(job: &Job) -> Vec<FileEntry> {
         if paths::to_string(&p).ends_with(SIDECAR_SUFFIX) || !seen.insert(p.clone()) {
             continue;
         }
-        let rel = p.strip_prefix(&job.output).ok().filter(|r| job.kind != JobType::Url && !r.as_os_str().is_empty());
+        let above = job.options.unpacked.iter().map(Path::new).find(|u| p.starts_with(u)).and_then(Path::parent);
+        let above = above.filter(|_| job.kind == JobType::Url).unwrap_or(Path::new(&job.output));
+        let rel = p.strip_prefix(above).ok().filter(|r| !r.as_os_str().is_empty());
         let path = rel.map_or_else(|| paths::base_name(&paths::to_string(&p)), slashed);
         let done = job.status.finished() || (job.kind == JobType::WebDav && whole.contains(p.as_path()));
         files.push(FileEntry { path, length: if done { size } else { 0 }, done: size, ..Default::default() });

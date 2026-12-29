@@ -161,7 +161,7 @@ body {
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
-[hidden], .app .not-app { display: none !important; }
+[hidden], .app .not-app, html:not(.app) .only-app { display: none !important; }
 h1, h2, p, ul, dl, dd, fieldset, legend { margin: 0; padding: 0; border: 0; }
 ul { list-style: none; }
 h1, h2:focus, h1:focus { outline: 0; }
@@ -642,6 +642,18 @@ button.x { text-align: left; }
 .slide label { display: flex; }
 .slide em { margin-right: 0; }
 .slide .tube { margin-top: 10px; }
+.hours { padding: 4px 18px 14px; }
+.day { height: 44px; border-radius: 22px; }
+.day i { width: 100%; transform-origin: 0 0; }
+.clock { display: flex; justify-content: space-between; margin: 6px 2px 0; font-size: 13px; color: var(--soft); }
+.two-up { display: flex; margin: 10px -5px 0; }
+.two-up > .field { flex: 1 1 0; min-width: 0; margin: 0 5px; }
+.two-up > .field + .field::before { display: none; }
+.two-up input { font-size: 19px; font-weight: 700; }
+/* All of it opens the clock, which leaves the time its room. */
+.two-up input::-webkit-calendar-picker-indicator { position: absolute; left: 0; top: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; }
+#start-pick { margin-top: 10px; }
+#kinds { padding: 6px 0; }
 .foot-note { max-width: 640px; margin: 20px auto 0; padding: 0 6px; font-size: 14px; color: #fff; }
 .foot-note a { color: inherit; }
 

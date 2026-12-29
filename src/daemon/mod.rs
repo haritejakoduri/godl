@@ -1,8 +1,10 @@
 //! The background process that owns every download. The command line,
 //! the dashboard, the tray and the web page are all clients of it.
 
+mod arrive;
 pub mod client;
 mod files;
+mod hold;
 mod ipc;
 mod jobs;
 mod parts;
@@ -22,14 +24,14 @@ mod webtests;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex, RwLock, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    sync::{OnceCell, broadcast},
+    sync::{Notify, OnceCell, broadcast},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -92,6 +94,11 @@ pub struct Daemon {
     /// place on a settings change, so running downloads feel it.
     global_limiter: Arc<Limiter>,
 
+    /// Whether the network is one that costs. Only a phone says so.
+    metered: AtomicBool,
+    /// Has [`Daemon::keep_hours`] look at what waits.
+    look_again: Notify,
+
     logs: broadcast::Sender<LogLine>,
     stream_server: OnceCell<StreamServer>,
     web: web::Web,
@@ -100,6 +107,8 @@ pub struct Daemon {
     stop: CancellationToken,
     #[cfg(test)]
     torbox_url: std::sync::OnceLock<String>,
+    #[cfg(test)]
+    downloads: std::sync::OnceLock<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -136,12 +145,16 @@ impl Daemon {
             retrying: Default::default(),
             global_limiter: Limiter::shared(0),
             settings: RwLock::new(Settings::default()),
+            metered: AtomicBool::new(false),
+            look_again: Notify::new(),
             logs: broadcast::channel(1024).0,
             stream_server: OnceCell::new(),
             web: Default::default(),
             stop: CancellationToken::new(),
             #[cfg(test)]
             torbox_url: Default::default(),
+            #[cfg(test)]
+            downloads: Default::default(),
         };
         d.adopt_settings(settings);
         Ok(Arc::new(d))
@@ -156,7 +169,10 @@ impl Daemon {
         }
         let _ = std::fs::remove_file(&sock); // left by a killed daemon
         let listener = ipc::Listener::bind(&sock).with_context(|| format!("listening on {}", sock.display()))?;
+        #[cfg(target_os = "android")]
+        self.network(crate::android::metered());
         self.resume_interrupted();
+        tokio::spawn(self.clone().keep_hours());
         if let Err(e) = self.sync_web(&self.settings()).await {
             crate::log!("{e:#}");
         }
@@ -333,6 +349,9 @@ impl Daemon {
     fn view(&self, job: Job) -> JobView {
         let rt = self.runtime(&job.id);
         let mut v = view(job, rt.as_deref());
+        if let Some((due, why)) = self.why_waiting(&v.job) {
+            (v.due, v.phase) = (due, why);
+        }
         if v.job.status == JobStatus::Seeding
             && let Some(s) = self.seeding.lock().unwrap().get(&v.job.id)
         {
@@ -390,7 +409,7 @@ fn view(mut job: Job, rt: Option<&Runtime>) -> JobView {
             eta_seconds = ((job.bytes_total - job.bytes_done) as f64 / speed_bps) as i64;
         }
     }
-    JobView { job, speed_bps, eta_seconds, upload_bps: 0.0, ratio: 0.0, phase, retry_in: 0 }
+    JobView { job, speed_bps, eta_seconds, upload_bps: 0.0, ratio: 0.0, phase, retry_in: 0, due: 0 }
 }
 
 fn encode(r: &Response) -> Result<Vec<u8>> {

@@ -394,7 +394,7 @@ mod tests {
     async fn nor_is_it_reached_by_a_redirect() {
         let srv = crate::testutil::serve(|r| match r.path.as_str() {
             "/away" => crate::testutil::Reply::status(302)
-                .with("Location", &format!("http://localhost:{}/", r.header("host").rsplit(':').next().unwrap())),
+                .with("Location", format!("http://localhost:{}/", r.header("host").rsplit(':').next().unwrap())),
             "/on" => crate::testutil::Reply::status(302).with("Location", "/"),
             _ => crate::testutil::Reply::ok("here"),
         })

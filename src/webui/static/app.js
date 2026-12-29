@@ -325,7 +325,17 @@ $('menu').addEventListener('keydown', (e) => {
 
 // ---------- where the page is ----------
 
-const VIEWS = { downloads: 'Downloads', new: 'Add a download', remote: 'Servers', share: 'Share', settings: 'Settings' };
+const VIEWS = { downloads: 'Downloads', new: 'Add a download', watch: 'Watch', devices: 'Devices', remote: 'Servers', share: 'Share', settings: 'Settings' };
+// These are opened from another one, and lead back there.
+const PARENT = { remote: 'devices', share: 'devices' };
+// These have further pages. '#watch/channels/x' is the page 'channels' of
+// "watch": it's all in the element 'watch-channels', and is opened with
+// ['x']. '' is the first, 'watch-home'. A page is {title, tools, open, close},
+// all of them optional: a title or a function of what it's opened with, a
+// function that makes the buttons in the header, and what to do when it's
+// come to and left. open is called again when what it's opened with changes.
+const PAGES = { watch: {}, devices: {}, settings: {} };
+const addPage = (view, name, how) => (PAGES[view][name] = how);
 // Wide enough to open a download beside the list, as in app.css.
 const beside = window.matchMedia('(min-width: 1240px)');
 
@@ -340,6 +350,10 @@ function route() {
   const [view, ...at] = location.hash.slice(1).split('/').filter(Boolean).map((s) => {
     try { return decodeURIComponent(s); } catch { return s; }
   });
+  if (PAGES[view]) {
+    const name = at.length && PAGES[view][at[0]] ? at[0] : '';
+    return { view, at: name ? at : [], hash: name ? location.hash : '#' + view, name, own: PAGES[view][name] || {} };
+  }
   return Object.keys(VIEWS).includes(view) ? { view, at, hash: location.hash } : { view: 'downloads', at: [], hash: '#downloads' };
 }
 function go(hash, replace) {
@@ -348,8 +362,7 @@ function go(hash, replace) {
   if (replace) location.replace(hash); else location.hash = hash;
 }
 // Up from a folder or an opened download, by way of Back if that leads there.
-function goUp() {
-  const up = address(here.view, ...here.at.slice(0, -1));
+function goUp(up = address(here.view, ...here.at.slice(0, -1))) {
   if (trail[trail.length - 2] === up) history.back(); else go(up, true);
 }
 // Out of the form for a new download, to where it was opened from.
@@ -372,18 +385,25 @@ function show() {
   // except for what led here.
   if (view !== from.view) for (const t of [...$('toasts').children]) if (Date.now() - t.at > 600) t.remove();
   document.querySelectorAll('.nav a[data-view]').forEach((a) => {
-    if (a.dataset.view === view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    if (a.dataset.view === (PARENT[view] || view)) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
   // Opening a download beside the list leaves the list where it is.
   const still = beside.matches && view === 'downloads' && from.view === 'downloads';
   if (!still) scrolls.set(from.hash, from.view === 'downloads' && from.at.length ? 0 : window.scrollY);
 
+  if (from.own && from.own.close && (from.view !== view || from.name !== here.name)) from.own.close();
+  if (here.own) {
+    for (const name of ['', ...Object.keys(PAGES[view])]) { const n = $(view + '-' + (name || 'home')); if (n) n.hidden = name !== here.name; }
+    if (here.own.open) here.own.open(at.slice(1));
+  }
   openDetail(view === 'downloads' ? at[0] || null : null);
   if (view === 'remote') openFolder(at);
   if (view === 'settings' && from.view !== view) fillSettings();
+  if (view === 'devices') renderDevices();
+  if (view === 'watch') renderGoing();
   if (view === 'share' && from.view !== view) openShare();
   if (view === 'new' && from.view !== view) openNew();
-  settle(view !== from.view);
+  settle(view !== from.view || here.name !== from.name);
   renderHead();
   if (!still) window.scrollTo(0, scrolls.get(here.hash) || 0);
 }
@@ -406,9 +426,20 @@ function settle(moved) {
   if (state.loaded && page.classList.contains('loading')) requestAnimationFrame(() => page.classList.remove('loading'));
 }
 
+function titleNow() {
+  const title = here.own && here.own.title;
+  return (typeof title === 'function' ? title(here.at.slice(1)) : title) || VIEWS[here.view];
+}
+$('h-back').addEventListener('click', () => goUp(address(PARENT[here.view] || here.view, ...(here.name ? here.at.slice(0, -1) : []))));
+
 function renderHead() {
   const { view, at } = here;
-  $('title').textContent = VIEWS[view];
+  const own = here.own || {};
+  $('title').textContent = titleNow();
+  $('h-back').hidden = !PARENT[view] && !here.name;
+  const tools = own.tools ? own.tools(at.slice(1)) : [];
+  $('own-tools').hidden = !tools.length;
+  $('own-tools').replaceChildren(...tools);
   $('job-tools').hidden = view !== 'downloads';
   $('browse-tools').hidden = view !== 'remote';
   $('browse-find').hidden = $('browse-more').hidden = !at.length;
@@ -423,7 +454,7 @@ function renderTitle() {
     if (j.status === 'active' && j.total > 0) { done += Math.min(j.done, j.total); total += j.total; }
   }
   const how = total ? percent(done, total) + ' · ' : '';
-  const text = how + (here.view === 'downloads' ? 'godl' : VIEWS[here.view] + ' – godl');
+  const text = how + (here.view === 'downloads' ? 'godl' : titleNow() + ' – godl');
   if (document.title !== text) document.title = text;
 }
 
@@ -458,6 +489,9 @@ for (const box of searches) {
 // ---------- live feed ----------
 
 let feed = null;
+// What the other scripts want to hear: all of what the feed says each time,
+// and what the page was told when it opened.
+const onFeed = [], onStart = [];
 function leaveFeed() {
   if (feed) feed.close();
   feed = null;
@@ -470,6 +504,7 @@ function connectFeed() {
     const data = JSON.parse(e.data);
     applyJobs(data.jobs || []);
     applyShare(data.share);
+    onFeed.forEach((hear) => hear(data));
   };
   feed.onerror = () => banner('Lost the connection to godl. Trying again…');
 }
@@ -2120,6 +2155,30 @@ $('new-watch').addEventListener('click', () => {
   openPlayer({ kind: 'link', link, quality, cookies: prefs.watchCookies }, (look.of && look.of.name) || link);
 });
 
+// ---------- devices, and what to go on watching ----------
+
+function renderDevices() {
+  const rows = state.info.connections.map((c) => el('li', { class: 'row' }, el('span', { class: 't', 'data-k': 'folder', 'aria-hidden': 'true' }, icon('server')),
+    el('a', { class: 'x', href: address('remote', c.name) }, el('b', { text: c.name }), el('span', { text: hostOf(c.url) || c.url })), el('span', { class: 'rb on-to', 'aria-hidden': 'true' }, icon('next'))));
+  rows.push(el('li', { class: 'row' }, el('span', { class: 't', 'data-k': 'file', 'aria-hidden': 'true' }, icon('plus')),
+    el('button', { type: 'button', class: 'x', onclick: () => { go('#remote'); setTimeout(addServer); } }, el('b', { text: 'Add a server' }), el('span', { text: 'A NAS, Nextcloud or another WebDAV server' }))));
+  $('servers').replaceChildren(...rows);
+}
+
+function renderGoing() {
+  const all = [...state.jobs.values()].filter((j) => unseen(j) && playable(j)).sort((a, b) => (b.watched.when || b.ended || b.created) - (a.watched.when || a.ended || a.created));
+  const key = JSON.stringify(all.map((j) => [j.id, unseen(j)]));
+  $('watch-going').hidden = !all.length;
+  if ($('going').key === key) return;
+  $('going').key = key;
+  $('going').replaceChildren(...all.slice(0, 12).map((j) => {
+    const far = el('i');
+    far.style.width = Math.round((1 - unseen(j) / j.watched.length) * 100) + '%';
+    return el('button', { type: 'button', class: 'film', onclick: () => play(j) },
+      el('span', { class: 'pic', 'data-k': jobKind(j) }, icon('play'), el('i', { class: 'begun' }, far)), el('b', { text: jobName(j) }), el('small', { text: unseenLine(j) }));
+  }));
+}
+
 // ---------- servers ----------
 
 const ENTRY_SORTS = { name: 'Name', size: 'Size', modified: 'Newest' };
@@ -3141,7 +3200,9 @@ async function init() {
   renderShareForm();
   renderNew();
   renderUpdate();
+  onStart.forEach((hear) => hear(state.info));
   show();
   connectFeed();
 }
-init();
+// Once the other scripts are there.
+document.addEventListener('DOMContentLoaded', init);

@@ -160,6 +160,14 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "index.html": "text/html; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "app.css": "text/css; charset=utf-8",
+    "follow.js": "text/javascript; charset=utf-8",
+    "follow.css": "text/css; charset=utf-8",
+    "tv.js": "text/javascript; charset=utf-8",
+    "tv.css": "text/css; charset=utf-8",
+    "cast.js": "text/javascript; charset=utf-8",
+    "cast.css": "text/css; charset=utf-8",
+    "devices.js": "text/javascript; charset=utf-8",
+    "devices.css": "text/css; charset=utf-8",
     // With "nosniff", a browser ignores one served as anything else.
     "manifest.webmanifest": "application/manifest+json",
     "font.woff2": "font/woff2",
@@ -172,6 +180,13 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "icon-512.png": "image/png",
     "icon-maskable-512.png": "image/png",
 };
+
+/// All the page says, and each of its scripts and styles together, for the tests.
+#[cfg(test)]
+pub fn all_of(end: &str) -> String {
+    let text = |(_, _, data): &(&str, &str, &[u8])| String::from_utf8_lossy(data).into_owned();
+    STATIC.iter().filter(|(n, ..)| n.ends_with(end)).map(text).collect()
+}
 
 /// What a browser fetches without credentials when it installs the page
 /// as an app. Refused, it would just never offer to.

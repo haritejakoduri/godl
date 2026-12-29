@@ -346,11 +346,34 @@ main { padding: 0 var(--side) var(--under); }
 @media (max-width: 339px) { .tabs a { font-size: 10.5px; } }
 .tabs .new { position: absolute; left: 50%; top: 9px; margin: 0 0 0 11px; }
 
+#h-back { margin-right: 10px; }
+
+/* ---------- watch, devices ---------- */
+
+/* A heading on the water, over what's its own piece of glass. */
+.over { display: flex; align-items: center; justify-content: space-between; margin: 24px 6px 10px; font-size: 20px; font-weight: 700; color: #fff; }
+.over a { font-size: 15px; font-weight: 640; color: #fff; }
+#watch-home > * + *, #devices-home > * + *, #settings-home > * + * { margin-top: 12px; }
+#watch-home > :empty, #devices-home > :empty { display: none; }
+/* Pictures side by side, that run out of the page. */
+.shelf { display: flex; margin: 0 calc(var(--side) * -1); padding: 0 var(--side) 6px; overflow-x: auto; scrollbar-width: none; }
+.shelf::-webkit-scrollbar { display: none; }
+.film { flex: none; width: 200px; text-align: left; color: #fff; }
+.film + .film { margin-left: 12px; }
+.pic { position: relative; display: block; overflow: hidden; border-radius: 22px; background: var(--c, #0b7f8f); box-shadow: var(--cast); }
+.film .pic { display: flex; align-items: center; justify-content: center; height: 112px; }
+.film .pic > .i { width: 44px; height: 44px; }
+.film b { display: block; margin: 9px 4px 0; overflow: hidden; font-weight: 650; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.film small { display: block; margin: 2px 4px 0; font-size: 14px; }
+.begun { position: absolute; left: 10px; right: 10px; bottom: 9px; height: 5px; overflow: hidden; border-radius: 3px; background: rgba(255, 255, 255, 0.45); }
+.begun > i { display: block; height: 100%; background: #fff; }
+
 /* ---------- downloads ---------- */
 
 .t { position: relative; display: flex; align-items: center; justify-content: center; flex: none; width: 50px; height: 50px; border-radius: 17px; color: #fff; background: var(--c); box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.55), inset 0 -6px 10px -4px rgba(0, 0, 0, 0.22), 0 4px 10px -4px rgba(3, 24, 74, 0.45); }
 .t .i { width: 26px; height: 26px; }
 .x { display: block; flex: 1; min-width: 0; margin: 0 8px 0 12px; }
+button.x { text-align: left; }
 .x > * { position: relative; }
 .x b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: 650; line-height: 1.22; overflow-wrap: anywhere; word-break: break-word; }
 .x span { display: block; margin-top: 3px; font-size: 14px; line-height: 1.3; color: var(--soft); }
@@ -737,7 +760,7 @@ body[data-view=downloads].calm { --level: calc(var(--top) + 16px); }
 body[data-view=downloads].calm .speed { display: none; }
 body[data-view=downloads].fresh-start { --level: calc(var(--top) + 336px); }
 body[data-view=remote] { --level: calc(var(--top) + 104px); }
-body[data-view=share], body[data-view=settings] { --level: calc(var(--top) + 12px); }
+body[data-view=share], body[data-view=settings], body[data-view=watch], body[data-view=devices] { --level: calc(var(--top) + 12px); }
 body[data-view=share].sharing { --level: calc(var(--top) + 172px); }
 body[data-view=new] { --level: calc(var(--top) - 12px); }
 body:not([data-view=downloads]) .speed, .fresh-start .head, .fresh-start .speed, body[data-view=new] .head { display: none; }

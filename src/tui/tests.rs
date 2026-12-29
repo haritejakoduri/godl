@@ -1270,7 +1270,7 @@ fn late_settings_are_ignored() {
 /// Whoever knows one of them knows the other.
 #[test]
 fn the_page_calls_things_the_same() {
-    let page = include_str!("../webui/static/index.html").to_string() + include_str!("../webui/static/app.js");
+    let page = crate::webui::all_of("index.html") + &crate::webui::all_of(".js");
     // These are only here: the page can't turn itself on.
     let own = ["The page in a browser", "Open it from my other devices"];
     for label in ALL.iter().map(|a| a.label).chain(super::page::SECTIONS).filter(|l| !own.contains(l)) {

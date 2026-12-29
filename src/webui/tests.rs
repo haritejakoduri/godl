@@ -179,8 +179,9 @@ fn the_page_is_self_contained() {
         r#" style=""#,
         r#" on[a-z]+=""#,
     ] {
-        for name in ["index.html", "app.css", "app.js", "manifest.webmanifest"] {
-            let found = Regex::new(bad).unwrap().find(asset(name)).map(|m| m.as_str());
+        for name in ["index.html", ".css", ".js", "manifest.webmanifest"] {
+            let text = all_of(name);
+            let found = Regex::new(bad).unwrap().find(&text).map(|m| m.as_str());
             assert_eq!(found, None, "{name}");
         }
     }
@@ -188,15 +189,13 @@ fn the_page_is_self_contained() {
 
 #[test]
 fn the_page_works_in_old_browsers() {
-    crate::testutil::works_in_old_browsers(asset("app.css"), asset("app.js"));
+    crate::testutil::works_in_old_browsers(&all_of(".css"), &all_of(".js"));
 }
 
 #[test]
 fn every_id_the_script_uses_is_in_the_page() {
-    let all = |re: &str, text: &'static str| -> HashSet<&str> {
-        Regex::new(re).unwrap().captures_iter(text).map(|c| c.get(1).unwrap().as_str()).collect()
-    };
-    let (used, there) = (all(r"\$\('([\w-]+)'\)", asset("app.js")), all(r#"id="([^"]+)""#, asset("index.html")));
+    let all = |re: &str, text: &str| -> HashSet<String> { Regex::new(re).unwrap().captures_iter(text).map(|c| c[1].to_string()).collect() };
+    let (used, there) = (all(r"\$\('([\w-]+)'\)", &all_of(".js")), all(r#"id="([^"]+)""#, asset("index.html")));
     assert!(used.len() > 50);
     let missing: Vec<_> = used.difference(&there).collect();
     assert!(missing.is_empty(), "{missing:?}");

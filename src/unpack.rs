@@ -388,13 +388,14 @@ pub mod tests {
     #[test]
     fn a_rar_in_parts() {
         let d = Dir::new();
-        let data: Vec<u8> = (0..60_000u32).map(|i| (i * i >> 7) as u8).collect();
+        let data: Vec<u8> = (0..60_000u32).map(|i| ((i * i) >> 7) as u8).collect();
         let parts = a_rar(ArchiveVersion::Rar50, &[("film.mkv", &data)], Some(20_000), None);
         assert!(parts.len() > 2);
         let put = |i: usize| d.put(&format!("film.part{}.rar", i + 1), &parts[i]);
         let first = put(0);
         assert!(now(&first).is_err(), "the others aren't here");
-        let last = (1..parts.len()).map(put).last().unwrap();
+        (1..parts.len() - 1).for_each(|i| drop(put(i)));
+        let last = put(parts.len() - 1);
         assert!(is_archive(&first) && !is_archive(&last));
         assert_eq!((super::first(&last), super::parts(&first).len()), (Some(first.clone()), parts.len()));
         assert!(same_set(&first, &last) && !same_set(&first, &first) && !same_set(&first, Path::new("other.part2.rar")));

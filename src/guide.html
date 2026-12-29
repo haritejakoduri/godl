@@ -284,6 +284,7 @@ footer a { text-decoration: underline; text-underline-offset: 3px; }
 <li><b>Quality</b> for a video, or <b>Pieces at once</b> for a file. More pieces can be faster.</li>
 <li><b>Save to</b>, with the folders you used before, and <b>Another folder</b> for any other.</li>
 <li><b>More options</b>: a speed limit, a checksum, signing in.</li>
+<li>When to <b>Start</b>: <b>Now</b>, <b>Tonight</b> at 11 PM, or <b>Pick a time</b>. The Android app also has <b>On Wi-Fi</b>.</li>
 </ul>
 <p>Then press <b>Download</b>. If it’s cut off on the way, it goes on from where it stopped.</p>
 </div>
@@ -363,6 +364,7 @@ godl torrent &lt;magnet&gt; --p2p <span class="c"># directly, even if TorBox is 
 <ul>
 <li><b>Pause all</b> stops everything at once, when you need the connection for something else. <b>Resume all</b> goes on.</li>
 <li>If only a few may run at the same time, the others wait. <b>Start now</b> lets one go right away.</li>
+<li>One that waits for Wi-Fi or a time says so. <b>Start now anyway</b> doesn’t wait for it.</li>
 <li>One that failed says why. <b>Try again</b> goes on with what’s already here.</li>
 <li>A dot marks what you haven’t opened yet.</li>
 </ul>
@@ -388,7 +390,7 @@ godl remove &lt;job-id&gt; <span class="c"># off the list; the files stay</span>
 godl remove &lt;job-id&gt; --purge <span class="c"># and the files go, too</span></pre></div>
 <p>What <code>godl list</code> calls them:</p>
 <dl class="short">
-<div><dt>queued</dt><dd>Waiting for its turn.</dd></div>
+<div><dt>queued</dt><dd>Waiting for its turn, its time or Wi-Fi.</dd></div>
 <div><dt>active</dt><dd>On the way.</dd></div>
 <div><dt>paused</dt><dd>Stopped, until you let it go on.</dd></div>
 <div><dt>completed</dt><dd>Ready to open.</dd></div>
@@ -527,6 +529,10 @@ godl web --off</pre></div>
 <div><dt><b>Try again when one fails</b></dt><dd>By itself, after a wait that grows each time. <b>How many times</b> says when it gives up.</dd></div>
 <div><dt><b>Tell me when one is ready</b></dt><dd>With a message, on a computer and on the phone. It also tells you when one has failed.</dd></div>
 <div><dt><b>Show godl beside the clock</b></dt><dd>An icon in the tray, or the menu bar of a Mac, with a menu to pause everything or open godl.</dd></div>
+<div><dt><b>Only over Wi-Fi</b></dt><dd>In the Android app: on mobile data, downloads wait. One you start by hand goes on all the same.</dd></div>
+<div><dt><b>Only at set times</b></dt><dd>Downloads run between the two times you choose, such as 11 PM and 7 AM, and wait for the rest of the day. The computer or phone has to be on.</dd></div>
+<div><dt><b>Unpack ZIP, RAR and 7z</b></dt><dd>Into a folder beside the archive. One that needs a password is left as it is, and says so. With <b>Delete the archive afterwards</b> only what was in it stays.</dd></div>
+<div><dt><b>Sort into folders</b></dt><dd>Videos, music, pictures, documents, apps and archives each go in their own. <b>Choose the folders</b> says which. A folder you pick for a download goes before that.</dd></div>
 <div><dt><b>Update godl automatically</b></dt><dd>In the Android app: see <a href="#update">Stay up to date</a>.</dd></div>
 <div><dt><b>Open this from my other devices</b></dt><dd>For <a href="#phone">phones and other computers</a>.</dd></div>
 <div><dt><b>Turn this page off</b></dt><dd><code>godl web</code> turns it on again.</dd></div>

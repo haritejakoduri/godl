@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/haritejakoduri/godl/actions/workflows/ci.yml/badge.svg)](https://github.com/haritejakoduri/godl/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/haritejakoduri/godl)](https://github.com/haritejakoduri/godl/releases/latest)
-[![Rust version](https://img.shields.io/badge/rust-1.89%2B-orange)](Cargo.toml)
+[![Rust version](https://img.shields.io/badge/rust-1.93%2B-orange)](Cargo.toml)
 [![License: MIT](https://img.shields.io/github/license/haritejakoduri/godl)](LICENSE)
 
 A download manager for direct HTTP(S) links, BitTorrent,
@@ -126,7 +126,7 @@ cd godl
 ./scripts/install.sh
 ```
 
-Builds from source (requires Rust 1.89+ and a C compiler, see
+Builds from source (requires Rust 1.93+ and a C compiler, see
 [below](#building-from-source)) and installs to `~/.local/bin`
 (override with `GODL_INSTALL_DIR`). Re-run anytime to update.
 
@@ -636,6 +636,11 @@ fills up as it comes in.
   length, and for a torrent its files, to choose from.
 - **Pausing.** The button beside the speed pauses everything and resumes
   it. A download that waits for its turn can be started right away.
+- **When.** *Only at set times* and, on a phone, *Only over Wi-Fi* keep
+  downloads waiting until then; each new one can have a time of its own.
+  What waits says why, and can be started anyway.
+- **Once it's here.** ZIP, RAR and 7z files can be unpacked, and each kind
+  of file put in a folder of its own. Both are off until you turn them on.
 - **What's new.** A dot marks what has arrived and hasn't been opened yet.
 - **Films** go on where you stopped, on whichever device you open them.
 - **Sharing.** A shared folder comes with a code: another phone only has to
@@ -907,7 +912,7 @@ cargo build --release      # target/release/godl
 cargo test
 ```
 
-Requires [Rust](https://rustup.rs) 1.89+ and a C compiler, for sqlite
+Requires [Rust](https://rustup.rs) 1.93+ and a C compiler, for sqlite
 and the TLS library.
 
 To build every release artifact (binaries for each platform, the

@@ -33,4 +33,6 @@ Apple's [limits for a free account](https://developer.apple.com/support/compare-
 
 ## Not checked yet
 
+In a simulator with iOS 26.5 the app starts, shows its page by day and by night, downloads a file into its folder, and is still there after it was left for a while: that's what `test.sh` looks at. The keyboard and swiping back aren't in it.
+
 None of this has been tried on a real iPhone: the signing and installing (the steps above are from those programs' guides and Apple's pages), sound that goes on with the screen off, the lock screen's buttons, the small window, AirPlay, the going on from iOS 26 on (it may be refused if the signing program changes the app's identifier), and Shortcuts.

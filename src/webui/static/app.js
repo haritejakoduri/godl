@@ -2794,6 +2794,8 @@ function endPlayer() {
 
 // Taking the address away drops the connection, which stops godl's ffmpeg.
 function reset() {
+  // The app's web view keeps the connection, so godl is told.
+  if (P.id) api('DELETE', 'api/play/' + P.id).catch(() => {});
   Object.assign(P, { id: null, info: null, plays: false, direct: false, offset: 0, audio: 0, subs: -1, cues: null, seeking: false, told: 0 });
   halt();
   video.removeAttribute('src');

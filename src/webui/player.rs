@@ -16,11 +16,12 @@ use axum::{
     Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use futures_util::future::BoxFuture;
+use http_body_util::BodyExt;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -42,7 +43,7 @@ use super::{
 use crate::{
     ffmpeg,
     ghrelease::exe_name,
-    httpserve::{self, random_token, text},
+    httpserve::{self, Hangup, random_token, text},
     httpx::{self, Transfer},
     jsruntime,
     store::nullable,
@@ -131,6 +132,39 @@ struct Session {
     relayed: OnceCell<Source>,
     /// For handing on a source that lives elsewhere.
     client: Transfer,
+    /// What the page is being sent of it.
+    sent: Sent,
+}
+
+/// The answers a player still gets. Android's web view keeps those it's done
+/// with, without taking any more of them, and so ffmpeg would stay.
+#[derive(Default)]
+struct Sent(Mutex<Vec<(std::sync::Weak<()>, Hangup)>>);
+
+impl Sent {
+    /// Ends them, for a new one or because the player was closed.
+    fn end(&self) {
+        for (going, connection) in self.0.lock().unwrap().drain(..) {
+            // By now it may be used for something else.
+            if going.strong_count() > 0 {
+                connection.0.cancel();
+            }
+        }
+    }
+
+    fn add(&self, r: Response, connection: Option<Hangup>) -> Response {
+        let Some(connection) = connection else { return r };
+        let going = Arc::new(());
+        let mut all = self.0.lock().unwrap();
+        all.retain(|(g, _)| g.strong_count() > 0);
+        all.push((Arc::downgrade(&going), connection));
+        r.map(|body| {
+            Body::new(body.map_frame(move |f| {
+                let _ = &going;
+                f
+            }))
+        })
+    }
 }
 
 impl Open {
@@ -181,6 +215,7 @@ impl Player {
     pub fn routes(self: Arc<Self>) -> Router {
         Router::new()
             .route("/api/play/open", post(open))
+            .route("/api/play/{id}", delete(close))
             .route("/api/play/{id}/stream", get(stream))
             .route("/api/play/{id}/file", get(file))
             .route("/api/play/{id}/seek", get(seek))
@@ -388,7 +423,7 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
 
     let client = Transfer::new(src.insecure).or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
     let (file, at) = src.place.as_ref().map_or_else(Default::default, |p| (p.file.clone(), p.at));
-    let session = Session { src, info: info.clone(), relayed: OnceCell::new(), client };
+    let session = Session { src, info: info.clone(), relayed: OnceCell::new(), client, sent: Default::default() };
     // Told only where it's what was asked for and it can be had.
     let hls = match session.src.channel.as_ref().and_then(|c| c.relay.as_ref()) {
         Some(relay) => hls && relay.is_hls().await.unwrap_or(false),
@@ -439,13 +474,24 @@ fn seconds(q: &HashMap<String, String>) -> f64 {
     Some(number(q, "t")).filter(|t: &f64| t.is_finite()).unwrap_or(0.0).max(0.0)
 }
 
-async fn stream(State(p): This, Path(id): Path<String>, Query(q): Params) -> Reply {
+async fn stream(State(p): This, Path(id): Path<String>, Query(q): Params, on: Extensions) -> Reply {
     let s = p.session(&id)?;
+    // A player shows one at a time.
+    s.sent.end();
     let args = media::stream_args(p.input(&s).await?, &s.info, number(&q, "audio"), seconds(&q));
-    if s.src.channel.is_some() {
-        return p.pipe_channel(&s.src, "video/mp4", args).await;
+    let r = match s.src.channel {
+        Some(_) => p.pipe_channel(&s.src, "video/mp4", args).await,
+        None => p.pipe("video/mp4", args).await,
+    }?;
+    Ok(s.sent.add(r, on.get().cloned()))
+}
+
+/// The page has closed it. What was opened stays known, for the TV say.
+async fn close(State(p): This, Path(id): Path<String>) -> Reply {
+    if let Ok(s) = p.session(&id) {
+        s.sent.end();
     }
-    p.pipe("video/mp4", args).await
+    Ok(json(serde_json::json!({ "ok": true })))
 }
 
 /// A channel's own playlist and what it names.
@@ -456,8 +502,10 @@ async fn hls(State(p): This, Path((id, name)): Path<(String, String)>, method: M
 }
 
 /// The source as it is, for what the browser can play directly.
-async fn file(State(p): This, Path(id): Path<String>, method: Method, headers: HeaderMap) -> Reply {
-    p.session(&id)?.original(method, headers).await
+async fn file(State(p): This, Path(id): Path<String>, method: Method, headers: HeaderMap, on: Extensions) -> Reply {
+    let s = p.session(&id)?;
+    let r = s.original(method, headers).await?;
+    Ok(s.sent.add(r, on.get().cloned()))
 }
 
 /// Where a stream asked to start at `t` really starts, which the page
@@ -757,12 +805,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_viewer_who_leaves_ends_ffmpeg() {
         let r = rig(r#"echo $$ >> "$(dirname "$0")/pids"; echo start; exec sleep 60"#).await;
-        let id = r.open("/x").await;
-        let url = format!("/api/play/{id}/stream");
+        let viewer = async || format!("/api/play/{}/stream", r.open("/x").await);
         let mut held = vec![];
         for _ in 0..MAX_STREAMS {
-            held.push(r.get(&url).await);
+            held.push(r.get(&viewer().await).await);
         }
+        let url = viewer().await;
         assert_eq!(r.get(&url).await.status(), 503);
         drop(held);
         assert_eq!(r.get(&url).await.status(), 200, "a slot is free again");
@@ -775,6 +823,38 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_viewer_who_holds_on_gets_one_stream() {
+        // More than fits in between, so that ffmpeg waits for whoever reads.
+        let r = rig(r#"echo $$ >> "$(dirname "$0")/pids"; exec cat /dev/zero"#).await;
+        let id = r.open("/x").await;
+        let url = format!("/api/play/{id}/stream");
+        let mut held = vec![];
+        for _ in 0..MAX_STREAMS + 2 {
+            let got = r.get(&url).await;
+            assert_eq!(got.status(), 200);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            held.push(got);
+        }
+        let running = || {
+            let pids = std::fs::read_to_string(r.dir.path().join("pids")).unwrap();
+            // SAFETY: signal 0 only asks whether the process exists.
+            pids.lines().filter(|p| unsafe { libc::kill(p.parse().unwrap(), 0) } == 0).count()
+        };
+        let until = async |n: usize| {
+            let start = Instant::now();
+            while running() != n {
+                assert!(start.elapsed() < Duration::from_secs(5), "{} of ffmpeg, not {n}", running());
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        until(1).await;
+        let closed = reqwest::Client::new().delete(format!("{}/api/play/{id}", r.base)).send().await.unwrap();
+        assert_eq!(closed.status(), 200);
+        until(0).await;
+        assert_eq!(r.get(&url).await.status(), 200, "it can be gone on with");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -823,7 +903,13 @@ mod tests {
         let mut o = Open::default();
         let add = |o: &mut Open| {
             let src = Source::file("a".into(), "/a".into());
-            o.add(Session { src, info: Info::default(), relayed: OnceCell::new(), client: Transfer::new(false).unwrap() })
+            o.add(Session {
+                src,
+                info: Info::default(),
+                relayed: OnceCell::new(),
+                client: Transfer::new(false).unwrap(),
+                sent: Default::default(),
+            })
         };
         let first = add(&mut o);
         let second = add(&mut o);

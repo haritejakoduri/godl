@@ -834,7 +834,9 @@ impl Devices {
             if let Some(dir) = to.parent() {
                 fs::create_dir_all(dir)?;
             }
-            let f = fs::OpenOptions::new().read(true).append(true).create(true).open(to)?;
+            // Not to append: Windows doesn't let one empty a file it has open for that.
+            // What's there is read first, and so it's written on from its end.
+            let f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(to)?;
             let mut have = f.metadata()?.len();
             if have > len {
                 f.set_len(0)?;

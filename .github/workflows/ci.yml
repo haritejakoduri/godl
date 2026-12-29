@@ -133,21 +133,3 @@ jobs:
           echo | dist/godl-setup-*.exe
           "$LOCALAPPDATA/Programs/godl/godl.exe" list
           "$LOCALAPPDATA/Programs/godl/godl.exe" desktop status
-
-  # macOS links against Apple's SDK, so its release is built on a Mac too.
-  macos:
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-      - uses: Swatinem/rust-cache@v2
-
-      - name: build
-        run: scripts/build-darwin.sh
-
-      - name: clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: test
-        run: cargo test --locked

@@ -997,7 +997,12 @@ them takes Apple's SDK:
 
 CI builds both halves on every PR, and runs the tests on Linux, macOS
 and Windows. The version is the one in `Cargo.toml`; raising it on
-master is what publishes a release.
+master is what publishes a release. That doesn't wait for a Mac, as
+GitHub sometimes has none free: the macOS binaries are added to the
+release once they're built and tested there. If they weren't, *Re-run
+failed jobs* on the release workflow tries again, or build them on your
+own Mac with the script above and add them with
+`gh release upload v<version> dist/godl-*-darwin-*`.
 
 ### Building the Android app
 

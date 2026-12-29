@@ -3414,12 +3414,31 @@ $('p-ext').addEventListener('click', () => {
   showFallback('Play it in another app', '', true);
 });
 
-// What's being played as a file on this phone, or "" if it's on its way or
+// What's being played as a file where godl is, or "" if it's on its way or
 // somewhere else.
 function playedFile() {
   if (P.info && P.info.path) return P.info.path;
   const j = P.req && P.req.job && state.jobs.get(P.req.job), file = P.info && P.info.file;
-  return !j || !ready(j) || !file || j.unpacked ? '' : j.type === 'url' ? j.output : j.output + '/' + file;
+  if (!j || !ready(j) || !file || j.unpacked) return '';
+  // Windows' own dialogs take only its own strokes.
+  return j.type === 'url' ? j.output : /^([a-z]:)?\\/i.test(j.output) ? j.output + '\\' + file.replace(/\//g, '\\') : j.output + '/' + file;
+}
+// The file itself, for another app on this device. That app can go anywhere
+// in it at once, finds the subtitles beside it, and needs no godl.
+function fileWays(path) {
+  const back = P.plays ? el('div', { class: 'acts' }, button('Back to the video', 'back', closeLayer)) : null;
+  return (inApp() ? [el('div', { class: 'acts' }, button('Choose an app', 'open', () => openFile(path), 'cta')), el('p', { text: 'It gets the file itself, so it plays without godl too.' }), back]
+    : [el('p', { text: 'It’s on this computer. In VLC, choose Open File and paste this:' }), copyWell(path, 'Where the file is'), back]).filter(Boolean);
+}
+// Something to be copied, with the button for it.
+function copyWell(text, label) {
+  const box = el('input', { type: 'text', readonly: true, value: text, 'aria-label': label });
+  const copy = button('Copy', '', async () => {
+    if (await copyText(text)) copy.textContent = 'Copied';
+    else { box.focus(); box.setSelectionRange(0, text.length); copy.textContent = 'Press Copy'; }
+    setTimeout(() => (copy.textContent = 'Copy'), 1800);
+  });
+  return el('div', { class: 'well p-link' }, box, copy);
 }
 // iOS stops godl once another app is in front, so nothing can play from it
 // there: the other app has to be given the file.
@@ -3451,6 +3470,9 @@ async function showFallback(title, why, links) {
   $('player').classList.remove('hushed');
   if (!links) return;
   if (onIphone()) { $('p-links').replaceChildren(...iphoneWays()); return; }
+  // Not for a page that's open on another device.
+  const path = /^(localhost|127\.[\d.]+|\[::1\])$/i.test(location.hostname) ? playedFile() : '';
+  if (path) { $('p-links').replaceChildren(...fileWays(path)); return; }
   let r;
   try {
     r = await api('POST', 'api/play/' + id + '/link');
@@ -3460,12 +3482,6 @@ async function showFallback(title, why, links) {
   }
   if (P.id !== id) return;
   const url = location.origin + r.stream;
-  const address = el('input', { type: 'text', readonly: true, value: url, 'aria-label': 'Address for other apps' });
-  const copy = button('Copy', '', async () => {
-    if (await copyText(url)) copy.textContent = 'Copied';
-    else { address.focus(); address.setSelectionRange(0, url.length); copy.textContent = 'Press Copy'; }
-    setTimeout(() => (copy.textContent = 'Copy'), 1800);
-  });
   // On a phone it goes straight to an app. VLC's link does nothing if VLC
   // isn't installed, so it's offered beside the address, never instead.
   const first = android ? button('Choose an app', 'open', () => openFile(url), 'cta')
@@ -3478,7 +3494,7 @@ async function showFallback(title, why, links) {
   $('p-links').replaceChildren(...[
     first && el('div', { class: 'acts' }, first),
     el('p', { text: 'This address plays it in any app that opens one. In VLC, that’s Open Network Stream.' }),
-    el('div', { class: 'well p-link' }, address, copy),
+    copyWell(url, 'Address for other apps'),
     el('p', { class: 'hint', text: (r.remote ? 'It has every audio language, and works' : 'It works') + ' for 12 hours, on any device that can reach this page.' }),
     rest.length && el('div', { class: 'acts' }, ...rest),
   ].filter(Boolean));

@@ -392,6 +392,53 @@ mod tests {
         assert_eq!(parse_range(Some("bytes=0-"), 0), Unsatisfiable);
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn listens_again_on_the_same_port() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = l.local_addr().unwrap();
+        let s = Server::start(l, None, Router::new().route("/", axum::routing::get(|| async { "here" })));
+        let get = async || reqwest::get(format!("http://{at}/")).await?.text().await;
+        assert_eq!(get().await.unwrap(), "here");
+        for _ in 0..2 {
+            crate::testutil::cut_off(at.port());
+            wake().await;
+            assert!(!is_shut(at).await);
+            assert_eq!(get().await.unwrap(), "here");
+        }
+        // By itself too, if it's told.
+        crate::testutil::cut_off(at.port());
+        let start = std::time::Instant::now();
+        while is_shut(at).await {
+            assert!(start.elapsed() < Duration::from_secs(10), "it stays closed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        s.close(Duration::ZERO).await;
+        assert!(is_shut(at).await, "but not once it's to be closed");
+    }
+
+    /// While somebody else has the port it neither ends nor holds anyone up.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waits_for_its_port() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = l.local_addr().unwrap();
+        let mut door = Door::new(l).unwrap();
+        door.listener = None;
+        let other = std::net::TcpListener::bind(at).unwrap();
+        let came = tokio::spawn(async move { door.accept().await });
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        timeout(Duration::from_secs(5), wake()).await.unwrap();
+        assert!(!came.is_finished());
+        drop(other);
+        let start = std::time::Instant::now();
+        while !came.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(15), "it never came back");
+            let _ = TcpStream::connect(at).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     #[tokio::test]
     async fn serves_parts_of_a_file() {
         let d = tempfile::tempdir().unwrap();

@@ -122,7 +122,7 @@ fn as_the_iphone_app() {
     let refused = |(status, v): (u16, Value)| assert!(status >= 400 && v["error"] == cannot, "{status} {v}");
     refused(page.ask("POST", "/api/preview", video.clone()));
     refused(page.ask("POST", "/api/play/open", json!({ "kind": "link", "link": "https://video.example/watch" })));
-    refused(page.ask("POST", "/api/follows", json!({ "link": "https://video.example/@a" })));
+    refused(page.ask("POST", "/api/follows", json!({ "links": ["https://video.example/@a"] })));
     refused(page.ask("POST", "/api/tv/record", json!({ "channel": 1 })));
     let (_, v) = page.ask("POST", "/api/jobs", video);
     assert!(v.to_string().contains(cannot), "{v}");
@@ -132,8 +132,7 @@ fn as_the_iphone_app() {
     let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let link = format!("http://{}/film.mp4", web.local_addr().unwrap());
     std::thread::spawn(move || {
-        for c in web.incoming() {
-            let Ok(mut c) = c else { return };
+        while let Ok((mut c, _)) = web.accept() {
             let _ = c.read(&mut [0; 4096]);
             let _ = c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nmoves");
         }
@@ -162,8 +161,9 @@ fn as_the_iphone_app() {
     assert_eq!(page.ask("PUT", "/api/devices", json!({ "on": true })).0, 200);
     let feed = page.ask("GET", "/api/state", Value::Null).1;
     let share: SocketAddr = feed["share"]["urls"][0].as_str().unwrap().trim_start_matches("http://").trim_end_matches('/').parse().unwrap();
-    for _ in 0..2 {
-        assert_eq!(close_listeners(), 3, "the page, the share and the devices");
+    // The server above is the fourth, and isn't godl's to open again.
+    for n in [4, 3] {
+        assert_eq!(close_listeners(), n, "the page, the share and the devices: what else listens?");
         assert!(TcpStream::connect(share).is_err());
         assert_eq!(address(godl_wake()).0, at, "on the same port");
         assert_eq!(page.ask("GET", "/api/state", Value::Null).0, 200);

@@ -110,7 +110,6 @@ impl Daemon {
 
     /// Records a channel until `until` in Unix time, or until it's stopped.
     fn record(self: &Arc<Self>, id: i64, until: i64, title: &str, dir: &str) -> Result<Job> {
-        crate::process::possible()?;
         if let Some(j) = self.recordings()?.into_iter().find(|j| j.options.channel == id) {
             return Ok(j);
         }
@@ -426,6 +425,7 @@ struct Record {
 }
 
 async fn record(State(d): This, Input(r): Input<Record>) -> Reply {
+    crate::process::possible().or_status(BAD_REQUEST)?;
     let start = || {
         let on = d.tv.list.channel(r.channel)?.shows.into_iter().next().filter(|s| s.start <= now());
         let until = on.as_ref().filter(|_| r.programme).map_or(0, |s| s.end + EXTRA);

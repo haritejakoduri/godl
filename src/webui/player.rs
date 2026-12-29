@@ -723,6 +723,10 @@ mod tests {
     }
 
     async fn rig_with(ffmpeg: &str, app: bool) -> Rig {
+        rig_as(ffmpeg, app, false).await
+    }
+
+    async fn rig_as(ffmpeg: &str, app: bool, bare: bool) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let probe = r#"case "$*" in
             */broken*) echo '/broken: Invalid data' >&2; exit 1 ;;
@@ -749,7 +753,7 @@ mod tests {
             move |p, at, length| l.lock().unwrap().push(format!("{} {} {at} {length}", p.job, p.file)),
         );
         p.tools = Some(dir.path().into());
-        p.app = app;
+        (p.app, p.bare) = (app, bare);
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         Rig { base, dir, left, _server: httpserve::Server::start(l, None, Arc::new(p).routes()) }
@@ -830,6 +834,16 @@ mod tests {
         assert_eq!(got.text().await.unwrap(), "moving");
         assert_eq!(r.post("/api/play/open", json!({ "kind": "link", "link": "https://a.test/" })).await.0, 501);
         assert!(Info::unseen("a.OGG").video.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_iphone_app_asks_no_ffprobe() {
+        let r = rig_as("exit 1", true, true).await;
+        let (_, info) = r.post("/api/play/open", json!({ "kind": "job", "path": "/broken.mp4" })).await;
+        assert_eq!((&info["direct"], &info["path"], &info["duration"]), (&json!(true), &json!("/broken.mp4"), &json!(0.0)), "{info}");
+        assert_eq!((&info["audio"], &info["subs"]), (&json!([]), &json!([])));
+        let (_, info) = r.post("/api/play/open", json!({ "kind": "webdav", "path": "http://127.0.0.1:1/a" })).await;
+        assert!(info["direct"] == true && info.get("path").is_none(), "{info}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

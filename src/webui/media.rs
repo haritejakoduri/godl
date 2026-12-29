@@ -11,6 +11,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use super::live::Channel;
 use crate::store::nullable;
 
 #[derive(Clone, Debug)]
@@ -33,6 +34,8 @@ pub struct Source {
     pub link: Option<Link>,
     /// Set for a job's file.
     pub place: Option<Place>,
+    /// Set for a TV channel, which has no length and can't be wound.
+    pub channel: Option<Channel>,
 }
 
 /// Which file of which job something is, and where it was left.
@@ -67,11 +70,11 @@ pub struct AudioInput {
 
 impl Source {
     pub fn file(name: String, path: PathBuf) -> Self {
-        Self { name, input: Input::File(path), auth: String::new(), insecure: false, link: None, place: None }
+        Self { name, input: Input::File(path), auth: String::new(), insecure: false, link: None, place: None, channel: None }
     }
 
     pub fn url(name: String, url: String) -> Self {
-        Self { name, input: Input::Url(url), auth: String::new(), insecure: false, link: None, place: None }
+        Self { name, input: Input::Url(url), auth: String::new(), insecure: false, link: None, place: None, channel: None }
     }
 
     /// Its path or URL.
@@ -117,6 +120,9 @@ pub struct Info {
     pub subs: Vec<Track>,
     /// Whether the browser can be handed the file as it is.
     pub direct: bool,
+    /// It's a TV channel.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -205,7 +211,13 @@ impl Info {
         info
     }
 
-    /// What its name says, for want of an ffprobe. Whether the browser
+    /// Of a channel there's no file to hand over, and its subtitles are
+    /// pictures or have yet to come.
+    pub fn of_channel(self) -> Self {
+        Info { live: true, direct: false, duration: 0.0, subs: vec![], ..self }
+    }
+
+    /// What its name says, where ffprobe can't read it. Whether the browser
     /// can play it only shows when it tries.
     pub fn unseen(name: &str) -> Self {
         let sound = SOUND.contains(&extension(name).as_str());
@@ -281,6 +293,15 @@ impl Args {
         if !src.auth.is_empty() {
             self.add(["-headers", &format!("Authorization: {}\r\n", src.auth)]);
         }
+        if let Some(c) = &src.channel {
+            // One read through godl says no more than its own playlists
+            // do, and mustn't lead anywhere else.
+            let own = "http,tcp,crypto";
+            let any = "rtmp,rtmps,rtsp,rtsps,rtp,udp,tcp,tls,crypto";
+            self.add(["-protocol_whitelist", if c.relay.is_some() { own } else { any }]);
+            let listen = if c.slow { "12000000" } else { "1500000" };
+            return self.add(["-analyzeduration", listen, "-fflags", "+genpts+discardcorrupt"]);
+        }
         // A connection dropped halfway shouldn't end the film.
         self.add(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"])
     }
@@ -342,14 +363,7 @@ pub fn keyframe_args(src: &Source, t: f64) -> Vec<String> {
 /// that isn't AAC is converted, which is cheap; the AC-3 and DTS that
 /// films come with play in no browser.
 pub fn stream_args(src: &Source, info: &Info, audio: usize, seek: f64) -> Vec<String> {
-    let mut a = ffmpeg(src, seek);
-    // Out of range falls back to the first.
-    let sound = if let Some(t) = src.audio().get(audio).or(src.audio().first()) {
-        a.open(src, &t.url, seek);
-        Some(("1:a:0".into(), &t.codec))
-    } else {
-        info.audio.get(audio).or(info.audio.first()).map(|t| (format!("0:a:{}", t.index), &t.codec))
-    };
+    let (mut a, sound) = inputs(src, info, audio, seek);
     if let Some(v) = &info.video {
         a.add(["-map", "0:v:0", "-c:v", "copy"]);
         if v.codec == "hevc" {
@@ -361,17 +375,141 @@ pub fn stream_args(src: &Source, info: &Info, audio: usize, seek: f64) -> Vec<St
         a.add(["-map", &map, "-c:a"]);
         if is_aac(codec) {
             a.add(["copy"]);
+            if in_transport(src) {
+                a.add(["-bsf:a", "aac_adtstoasc"]);
+            }
         } else {
             a.add(["aac", "-b:a", "160k", "-ac", "2"]);
         }
     }
-    a.add(["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]).add([
-        "-movflags",
-        "frag_keyframe+empty_moov+default_base_moof",
-        "-f",
-        "mp4",
-        "pipe:1",
-    ]);
+    a.add(["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]);
+    fragments(&mut a, src);
+    a.add(["pipe:1"]);
+    a.0
+}
+
+/// Whether it's a transport stream. Those tell what their sound is in every
+/// packet, and not up front, which is where an MP4 has it.
+fn in_transport(src: &Source) -> bool {
+    src.channel.is_some() || ["ts", "m2ts", "mts"].contains(&extension(&src.name).as_str())
+}
+
+/// An MP4 that can be played while it's made.
+fn fragments(a: &mut Args, src: &Source) {
+    if src.channel.is_some() {
+        // Sent on every second, however far apart its keyframes are.
+        a.add(["-frag_duration", "1000000", "-max_muxing_queue_size", "4096"]);
+    }
+    let start = if in_transport(src) { "delay_moov" } else { "empty_moov" };
+    a.add(["-movflags", &format!("frag_keyframe+{start}+default_base_moof"), "-f", "mp4"]);
+}
+
+/// Opens a source, and says where in it the sound asked for is, and what
+/// that's in.
+fn inputs<'a>(src: &'a Source, info: &'a Info, audio: usize, seek: f64) -> (Args, Option<(String, &'a String)>) {
+    // There's only now in a channel.
+    let seek = if src.channel.is_some() { 0.0 } else { seek };
+    let mut a = ffmpeg(src, seek);
+    // Out of range falls back to the first.
+    let sound = if let Some(t) = src.audio().get(audio).or(src.audio().first()) {
+        a.open(src, &t.url, seek);
+        Some(("1:a:0".into(), &t.codec))
+    } else {
+        info.audio.get(audio).or(info.audio.first()).map(|t| (format!("0:a:{}", t.index), &t.codec))
+    };
+    (a, sound)
+}
+
+/// What a TV is sent when it doesn't take the file as it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pack {
+    Mp4,
+    /// For TVs that aren't Chromecasts, which know it from broadcasts.
+    Ts,
+    Mp3,
+    Aac,
+}
+
+impl Pack {
+    /// The sound it can hold that a TV plays.
+    fn holds(self, codec: &str) -> bool {
+        match self {
+            Pack::Ts => is_aac(codec) || ["mp2", "mp3", "ac3", "eac3"].contains(&codec),
+            Pack::Mp4 | Pack::Aac => is_aac(codec),
+            Pack::Mp3 => codec == "mp3",
+        }
+    }
+
+    /// Whether its sound can go in without being converted.
+    pub fn takes_sound(self, src: &Source, info: &Info, audio: usize) -> bool {
+        inputs(src, info, audio, 0.0).1.is_none_or(|(_, codec)| self.holds(codec))
+    }
+}
+
+/// The stream a TV plays, from `seek` seconds in. The picture is copied,
+/// unless the TV has turned that down: then it's converted to what they all
+/// play. Only then can subtitles be drawn on it, from the WebVTT file `burn`
+/// where ffmpeg is run.
+pub fn tv_args(src: &Source, info: &Info, audio: usize, seek: f64, pack: Pack, convert: bool, burn: Option<&str>) -> Vec<String> {
+    let (mut a, sound) = inputs(src, info, audio, seek);
+    if let Some(v) = &info.video {
+        a.add(["-map", "0:v:0"]);
+        if convert {
+            let mut filter =
+                "scale=w=min(1920\\,iw):h=min(1080\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2".to_string();
+            if let Some(file) = burn {
+                // Its times are those of the whole film.
+                filter += &format!(",setpts=PTS+{seek:.3}/TB,subtitles={file},setpts=PTS-{seek:.3}/TB");
+            }
+            a.add(["-vf", &format!("{filter},format=yuv420p"), "-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]).add([
+                "-maxrate",
+                "10M",
+                "-bufsize",
+                "20M",
+                "-profile:v",
+                "high",
+                "-level:v",
+                "4.1",
+                "-g",
+                "120",
+            ]);
+        } else {
+            a.add(["-c:v", "copy"]);
+            if v.codec == "hevc" && pack == Pack::Mp4 {
+                a.add(["-tag:v", "hvc1"]);
+            }
+        }
+    }
+    if let Some((map, codec)) = sound {
+        a.add(["-map", &map, "-c:a"]);
+        match pack {
+            // Beside a converted picture it would begin earlier than that:
+            // what's copied can't be cut anywhere.
+            _ if pack.holds(codec) && !(convert && info.video.is_some()) => {
+                a.add(["copy"]);
+                if pack == Pack::Mp4 && in_transport(src) {
+                    a.add(["-bsf:a", "aac_adtstoasc"]);
+                }
+                &mut a
+            }
+            Pack::Mp3 => a.add(["libmp3lame", "-b:a", "256k"]),
+            _ => a.add(["aac", "-b:a", "192k", "-ac", "2"]),
+        };
+    }
+    a.add(["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]);
+    match pack {
+        Pack::Mp4 => fragments(&mut a, src),
+        Pack::Ts => {
+            a.add(["-f", "mpegts"]);
+        }
+        Pack::Mp3 => {
+            a.add(["-f", "mp3"]);
+        }
+        Pack::Aac => {
+            a.add(["-f", "adts"]);
+        }
+    };
+    a.add(["pipe:1"]);
     a.0
 }
 
@@ -393,6 +531,30 @@ pub fn remux_args(src: &Source) -> Vec<String> {
         }
     }
     a.add(["-c", "copy", "-f", "matroska", "pipe:1"]);
+    a.0
+}
+
+/// A channel as one stream that begins anywhere, for another player or to
+/// keep. `at` is how many seconds after others of the same it begins.
+pub fn channel_args(src: &Source, at: f64) -> Vec<String> {
+    let mut a = ffmpeg(src, 0.0);
+    a.add(["-map", "0:v:0?", "-map", "0:a?", "-c", "copy", "-max_muxing_queue_size", "4096"]);
+    if at > 0.0 {
+        a.add(["-output_ts_offset", &format!("{at:.3}")]);
+    }
+    a.add(["-f", "mpegts", "pipe:1"]);
+    a.0
+}
+
+/// Makes what was kept of a channel into a file that every player can wind.
+pub fn keep_args(from: &Path, to: &Path, hevc: bool) -> Vec<String> {
+    let mut a = Args::default();
+    a.add(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-fflags", "+genpts+discardcorrupt"]);
+    a.add(["-i", &from.to_string_lossy(), "-map", "0:v:0?", "-map", "0:a?", "-c", "copy"]);
+    if hevc {
+        a.add(["-tag:v", "hvc1"]);
+    }
+    a.add(["-movflags", "+faststart", "-f", "mp4", &to.to_string_lossy()]);
     a.0
 }
 
@@ -452,6 +614,34 @@ mod tests {
         assert!(args(&info, 9, 0.0).contains("-map 0:a:0"));
         info.video.as_mut().unwrap().codec = "hevc".into();
         assert!(args(&info, 0, 0.0).contains("-tag:v hvc1"));
+    }
+
+    #[test]
+    fn a_channel_on_the_tv() {
+        let info =
+            Info { video: Some(Video { codec: "h264".into(), ..Default::default() }), audio: vec![track("aac")], ..Default::default() };
+        let film = Source::file("film.mkv".into(), "/films/film.mkv".into());
+        let src = Source { channel: Some(Channel { id: 1, relay: None, slow: false }), ..film };
+        let a = tv_args(&src, &info, 0, 30.0, Pack::Mp4, false, None).join(" ");
+        assert!(a.contains("-c:a copy -bsf:a aac_adtstoasc") && a.contains("+delay_moov+"), "{a}");
+        assert!(!a.contains("-ss"), "there's only now: {a}");
+        assert!(!tv_args(&src, &info, 0, 0.0, Pack::Ts, false, None).join(" ").contains("-bsf"));
+    }
+
+    #[test]
+    fn what_a_tv_is_sent() {
+        let video = Some(Video { codec: "hevc".into(), ..Default::default() });
+        let info = Info { video, audio: vec![track("dts"), Track { index: 1, ..track("ac3") }], ..Default::default() };
+        let src = Source::file("film.mkv".into(), "/f.mkv".into());
+        let args = |audio, pack, convert, burn| tv_args(&src, &info, audio, 5.0, pack, convert, burn).join(" ");
+        let a = args(1, Pack::Ts, false, None);
+        assert!(a.contains("-c:v copy -map 0:a:1 -c:a copy") && a.ends_with("-f mpegts pipe:1"), "{a}");
+        let a = args(0, Pack::Mp4, false, None);
+        assert!(a.contains("-c:v copy -tag:v hvc1 -map 0:a:0 -c:a aac") && a.contains("empty_moov"), "{a}");
+        let a = args(1, Pack::Ts, true, Some("s.vtt"));
+        assert!(a.contains("setpts=PTS+5.000/TB,subtitles=s.vtt,setpts=PTS-5.000/TB") && a.contains("libx264"), "{a}");
+        assert!(a.contains("-c:a aac"), "{a}");
+        assert!(Pack::Ts.takes_sound(&src, &info, 1) && !Pack::Mp4.takes_sound(&src, &info, 1));
     }
 
     #[test]

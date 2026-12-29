@@ -20,7 +20,7 @@ use jni::{
     EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
     objects::{JClass, JObject, JString},
-    sys::jboolean,
+    sys::{jboolean, jlong},
 };
 use tokio::runtime::Runtime;
 
@@ -69,7 +69,16 @@ pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_start<'l>(
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_status<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) -> JString<'l> {
     env.with_env(|env| -> Result<_, Failure> {
-        let status = daemon().map(|d| messages::status(&d.snapshot(), d.shared().as_ref()));
+        let status = daemon().map(|d| messages::status(&d.snapshot(), d.shared().as_ref()).with_tv(d.cast.showed()));
+        // What goes to another device or comes from one keeps the app going too.
+        let moving = daemon().is_ok_and(|d| d.devices.busy());
+        let status = status.map(|s| {
+            if moving {
+                messages::Status { busy: s.busy + 1, title: if s.busy == 0 { "Files between your devices".into() } else { s.title }, ..s }
+            } else {
+                s
+            }
+        });
         Ok(env.new_string(status.map(|s| serde_json::to_string(&s).unwrap_or_default()).unwrap_or_default())?)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
@@ -129,6 +138,30 @@ static ENDED: Mutex<Vec<messages::Ended>> = Mutex::new(vec![]);
 
 pub fn ended(job: &Job, files: &[(PathBuf, i64)], tell: bool) {
     ENDED.lock().unwrap().push(messages::ended(job, files, tell));
+}
+
+/// New videos of a channel that aren't downloaded by themselves.
+pub fn news(id: &str, title: String, text: String) {
+    ENDED.lock().unwrap().push(messages::listed(id, title, text));
+}
+
+/// `static native long followDue()`: when to look for new videos next, in
+/// Unix time, or 0.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_followDue<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) -> jlong {
+    env.with_env(|_| -> Result<_, Failure> { Ok(daemon().map_or(0, |d| d.follow_due())) }).resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `static native void follow()`: looks for them if it's time to, and
+/// returns once that's done.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_follow<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) {
+    env.with_env(|_| -> Result<_, Failure> {
+        let d = daemon()?;
+        RUNTIME.get().context("godl isn't running")?.block_on(d.follow_now());
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// `static native String ended()`: a list of [`messages::Ended`], those since

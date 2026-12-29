@@ -111,6 +111,7 @@ impl Daemon {
             }
         });
         let Ok(job) = stored else { return };
+        let tell = self.followed(&job).unwrap_or(settings.notify_on_complete);
         let here = job.status == JobStatus::Completed;
         // One that's tried again by itself is no news yet.
         let over = here || (job.status == JobStatus::Failed && retry.is_none());
@@ -120,10 +121,10 @@ impl Daemon {
             if here {
                 disk::wait(|| super::files::roots(&job).iter().for_each(|r| super::files::walk(r, &mut files)));
             }
-            crate::android::ended(&job, &files, settings.notify_on_complete);
+            crate::android::ended(&job, &files, tell);
         }
         #[cfg(not(target_os = "android"))]
-        if over && settings.notify_on_complete {
+        if over && tell {
             let (title, mut text) = if here { summary::is_here(&job) } else { summary::isnt_here(&job) };
             if !here {
                 text += ". Open godl to try again.";
@@ -215,6 +216,7 @@ impl Daemon {
     /// Notes that the user has opened what a job downloaded.
     pub(super) fn seen(&self, id: &str) -> Result<Job> {
         let job = self.job(id)?;
+        self.follower.changed();
         if job.options.fresh { self.store.modify_job(id, |j| j.options.fresh = false) } else { Ok(job) }
     }
 
@@ -237,6 +239,9 @@ impl Daemon {
         let job = self.job(id)?;
         if matches!(job.status, JobStatus::Active | JobStatus::Queued) {
             bail!("job {id} is already {}", job.status);
+        }
+        if job.options.channel != 0 && job.status == JobStatus::Completed {
+            bail!("what was recorded can’t be recorded again");
         }
         // In case what went wrong was TorBox's copy. Waited for, or it
         // could take the copy about to be added with it.
@@ -286,6 +291,7 @@ impl Daemon {
             tokio::spawn(forget);
         }
         self.store.delete_job(id)?;
+        self.follower.changed();
         Ok(job)
     }
 }
@@ -320,6 +326,9 @@ pub(super) fn delete_files(job: &Job) {
         JobType::Url => {
             delete(Path::new(&job.output));
             delete(&downloader::sidecar_path(Path::new(&job.output)));
+            if job.options.channel != 0 {
+                delete(&super::tv::unfinished(job));
+            }
         }
         // The output directory is shared; only what the torrent added to
         // it may go. Nothing recorded means it never got that far.

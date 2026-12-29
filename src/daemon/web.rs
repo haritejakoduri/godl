@@ -34,6 +34,8 @@ pub(super) struct Web {
 struct WebServer {
     key: Key,
     server: httpserve::Server,
+    /// For the browser button, once the page is open to others too.
+    button: Option<httpserve::Server>,
 }
 
 /// All that a server is started with. A settings change that leaves this
@@ -138,6 +140,9 @@ struct WebJob {
     /// The film last watched and not to its end.
     #[serde(skip_serializing_if = "Option::is_none")]
     watched: Option<Watched>,
+    /// The channel it's a new video of.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    from: String,
     /// When it's due, in Unix time, or -1 once there's Wi-Fi.
     #[serde(skip_serializing_if = "naught")]
     due: i64,
@@ -179,6 +184,7 @@ impl Daemon {
             }
             // The old one is in the way of the new.
             Some(old) if old.key.port == key.port => {
+                drop(old.button);
                 old.server.close(GRACE).await;
                 let new = self.start_web(key).await;
                 if new.is_err() {
@@ -216,18 +222,30 @@ impl Daemon {
         let this = Arc::downgrade(self);
         let events = Broadcaster::new(SNAPSHOT_INTERVAL, move || this.upgrade().map(|d| d.web_payload()).unwrap_or_default().into());
         let (this, keep) = (self.clone(), self.clone());
-        let player = Player::new(
+        let player = Arc::new(Player::new(
             move |req| {
                 let d = this.clone();
                 async move { d.resolve_media(req).await }
             },
             // The job may have been removed meanwhile, which is no matter.
             move |p, at, length| drop(keep.store.modify_job(&p.job, |j| j.options.leave(&p.file, at, length))),
-        );
-        let mut app: Router = webapi::routes(self.clone(), events, key.network).merge(player.routes()).route("/guide", get(guide::page));
+        ));
+        let mut app: Router = webapi::routes(self.clone(), events, key.network)
+            .merge(super::tv::routes(self.clone()))
+            .merge(super::casting::routes(self.clone(), player.clone()))
+            .merge(super::devices::routes(self.clone()))
+            .merge(player.routes())
+            .route("/guide", get(guide::page));
 
         let mut open = webui::PUBLIC_PATHS.to_vec();
         open.push(webui::LINK_PREFIX);
+        let mut button = None;
+        if key.network {
+            button = self.start_button(key.port).await;
+        } else {
+            open.push(webui::BUTTON_PREFIX);
+            app = app.merge(super::devices::button_routes(self.clone()));
+        }
         let mut tls = None;
         if key.https {
             let id = webcert::load(&self.data_dir).context("making its certificate")?;
@@ -241,7 +259,7 @@ impl Daemon {
         }
         let app = webui::guard(auth, open, app.fallback(webui::static_files));
         crate::log!("web interface listening on {addr} ({})", if key.https { "https" } else { "http" });
-        Ok(WebServer { key, server: httpserve::Server::start(listener, tls, app) })
+        Ok(WebServer { key, server: httpserve::Server::start(listener, tls, app), button })
     }
 
     pub(super) async fn close_web(&self) {
@@ -278,12 +296,17 @@ impl Daemon {
             watched: v.job.options.watched.pop(),
             via: v.job.options.via,
             phase: v.phase,
+            from: v.job.options.from,
             due: v.due,
             note: v.job.options.note,
             unpacked: !v.job.options.unpacked.is_empty(),
         };
         let jobs: Vec<_> = self.snapshot().into_iter().map(job).collect();
-        serde_json::json!({ "jobs": jobs, "share": self.share_state() }).to_string().into()
+        serde_json::json!({
+            "jobs": jobs, "share": self.share_state(), "follow": self.follower.mark(), "cast": self.cast.showed(), "devices": self.devices.view(),
+        })
+        .to_string()
+        .into()
     }
 
     pub(super) fn share_state(&self) -> Option<ShareState> {

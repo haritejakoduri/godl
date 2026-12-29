@@ -109,7 +109,7 @@ pub(super) async fn file_server(data: Bytes) -> Server {
 
 /// Answers nothing until told to, or for so long that the test has failed:
 /// it couldn't end while this waits.
-async fn stuck_server(go: Arc<AtomicBool>, data: Bytes) -> Server {
+pub(super) async fn stuck_server(go: Arc<AtomicBool>, data: Bytes) -> Server {
     serve(move |r| {
         let start = Instant::now();
         while !go.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(30) {

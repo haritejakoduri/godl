@@ -75,6 +75,7 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .route("/api/share", post(share).put(change_share).delete(unshare))
         .route("/api/share/qr", get(share_code))
         .route("/api/share/password", get(share_password))
+        .merge(super::follow::routes(d.clone()))
         .with_state(Arc::new(Web { d, events, network }))
 }
 
@@ -214,7 +215,7 @@ fn connections(d: &Daemon) -> Vec<WebConnection> {
 /// All that the page needs once, on loading. What changes after that
 /// comes over /api/events.
 async fn state(State(w): This) -> HttpResponse {
-    let presets = social::PRESETS.iter().map(|p| json!({ "name": p.name, "description": p.description }));
+    let presets = social::PRESETS.iter().map(|p| json!({ "name": p.name, "description": p.description, "format": p.format }));
     let home = w.d.downloads().unwrap_or_default();
     json(json!({
         "version": VERSION,
@@ -556,6 +557,7 @@ impl Daemon {
                 let url = client.url_for(&req.path).to_string();
                 Ok(Source { auth: client.auth_header(), insecure: conn.insecure, ..Source::url(base(&req.path), url) })
             }
+            "channel" => self.tv.source(req.channel, req.hls),
             other => bail!("unknown thing to play: {other:?}"),
         }
     }

@@ -4,7 +4,8 @@
 
 mod events;
 mod link;
-mod media;
+pub mod live;
+pub mod media;
 mod player;
 mod preview;
 mod relay;
@@ -22,11 +23,14 @@ use axum::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
+#[cfg(all(test, unix))]
+pub use self::player::try_out;
 pub use self::{
     events::Broadcaster,
-    media::{Place, Source, is_media, is_sound},
-    player::{OpenRequest, Player},
-    preview::{Preview, preview},
+    media::run as run_tool,
+    media::{Info, Pack, Place, Source, is_media, is_sound},
+    player::{OpenRequest, Player, Showing},
+    preview::{Preview, fetch as fetch_picture, preview},
 };
 use crate::{
     httpserve::{self, random_token, same, text},
@@ -38,6 +42,10 @@ pub const CERT_PATH: &str = "/godl.crt";
 
 /// Links for other apps, which carry their own credential.
 pub const LINK_PREFIX: &str = "/s/";
+
+/// What the browser button asks for, with a credential of its own. The only
+/// place where an extension's Origin isn't refused.
+pub const BUTTON_PREFIX: &str = "/button/";
 
 /// The credential for local mode, made on first use. It outlives the
 /// daemon so that a bookmarked page's cookie keeps working.
@@ -66,6 +74,8 @@ pub enum Auth {
     Token(String),
     /// Network mode: HTTP Basic.
     Password { username: String, password: String },
+    /// Nobody, but to what's open.
+    Closed,
 }
 
 struct Gate {
@@ -104,7 +114,10 @@ impl Gate {
         // Browsers put an Origin on everything another site makes them
         // send. Without one it isn't a browser, and still has to log in.
         let reading = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+        let button = req.uri().path().starts_with(BUTTON_PREFIX)
+            && headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()).is_some_and(crate::devices::button::is_extension);
         if !reading
+            && !button
             && headers.get(header::ORIGIN).is_some_and(|o| o.to_str().ok().and_then(|o| o.split_once("://")).is_none_or(|(_, o)| o != host))
         {
             return Some(text(StatusCode::FORBIDDEN, "godl: cross-site request refused"));
@@ -122,6 +135,7 @@ impl Gate {
                 r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"godl\""));
                 Some(r)
             }
+            Auth::Closed => Some(text(StatusCode::NOT_FOUND, "not found")),
             Auth::Token(token) => {
                 if httpserve::cookie(headers, COOKIE).is_some_and(|c| same(c, token)) {
                     return None;
@@ -160,6 +174,7 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "index.html": "text/html; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "app.css": "text/css; charset=utf-8",
+    "play.js": "text/javascript; charset=utf-8",
     "follow.js": "text/javascript; charset=utf-8",
     "follow.css": "text/css; charset=utf-8",
     "tv.js": "text/javascript; charset=utf-8",

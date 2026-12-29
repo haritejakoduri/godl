@@ -245,6 +245,24 @@ Windows installer does the Start Menu shortcut. Use this when godl came
 from a raw binary, or to point an existing entry at a binary you have
 since moved."#;
 
+pub const FOLLOW: &str = r#"Follows channels and playlists: godl looks for new videos every few
+hours, for as long as its background daemon runs, and downloads them
+like any other. Videos from before you followed are left alone.
+
+  godl follow add https://www.youtube.com/@name -p 1080p
+  godl follow add <link> --keep 10      # older ones are deleted by themselves
+  godl follow list                      # who you follow, and what's new
+  godl follow check                     # look now
+  godl follow set <name> --download no  # only list what's new
+  godl follow remove <name>             # its videos stay"#;
+
+pub const FOLLOW_ADD: &str = r#"Follows the channel or playlist a link is to. With the link of a video
+it's the channel that has it. What's there already is left alone; to
+have that too, download the link with "godl social".
+
+--keep only ever deletes videos that godl downloaded for this channel:
+never one you've moved, taken off the list, or are half-way through."#;
+
 pub const CONNECTION_ADD: &str = r#"Saves a named WebDAV connection so "godl webdav <name> <remote-path>"
 can download from it without re-entering credentials every time.
 

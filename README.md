@@ -342,6 +342,23 @@ becomes occasional lines instead of carriage returns.
 
 `godl url`, `godl torrent`, and job management all work without either.
 
+### `godl follow` — new videos by themselves
+
+```sh
+godl follow add https://www.youtube.com/@name -p 1080p   # a channel, or a video of it
+godl follow add <playlist> --keep 10                     # older ones are deleted by themselves
+godl follow list                                         # who you follow, and what's new
+godl follow check                                        # look now
+godl follow set <name> --download no                     # only list what's new
+godl follow remove <name>                                # its videos stay
+```
+
+The daemon looks for new videos every four to five hours and downloads
+them as ordinary jobs; what was there before you followed is left alone.
+Streams and premieres come once they can be watched. `--keep` only
+deletes what godl downloaded for that channel: never a video you've
+moved, taken off the list, or are half-way through.
+
 ### `godl torrent` — BitTorrent downloads
 
 Takes a magnet link, a `.torrent` file or a link to one.
@@ -620,7 +637,7 @@ change them:
 ### `godl web` — the web interface
 
 Everything the terminal does, in a window of its own and in the same four
-sections: Downloads, Servers, Share and Settings — plus a video player
+sections: Downloads, Watch, Devices and Settings — plus a video player
 built into the page.
 
 It's one page for every screen, and also what the Android app shows. On a
@@ -643,6 +660,19 @@ fills up as it comes in.
   of file put in a folder of its own. Both are off until you turn them on.
 - **What's new.** A dot marks what has arrived and hasn't been opened yet.
 - **Films** go on where you stopped, on whichever device you open them.
+- **On the TV.** The player hands what it plays to a smart TV or a
+  Chromecast on the same network, and is its remote then. What the TV
+  can't play is converted by ffmpeg on the way (in the Android app only
+  the sound is, as its ffmpeg has no encoder for pictures).
+- **Live TV.** Channels from your own provider's M3U playlist or Xtream
+  login, with an XMLTV programme guide, favourites and recording. godl
+  comes without any channels.
+- **Your other devices.** Two godls on one network, connected once by
+  comparing a number on both, send each other files and links directly,
+  over TLS with each other's keys pinned. It's off until you turn it on.
+- **The browser button.** An extension for Chrome, Edge and Firefox
+  ([`extension/`](extension)) that adds downloads from any page. The page
+  hands it out under *Devices*, with the steps to install it.
 - **Sharing.** A shared folder comes with a code: another phone only has to
   point its camera at it (see [`godl serve`](#godl-serve--share-a-local-folder-over-httpswebdav)).
 - **Keys.** `/` searches, and the player takes the usual ones (space,
@@ -736,6 +766,12 @@ says so and offers an **address** to paste into VLC or another app (the
 original file, with every language and subtitle in it; for a web link, a
 Matroska stream carrying every audio language) and a **download**
 button. Those links work for 12 hours.
+
+A film goes on in a **small window** (picture-in-picture) while you do
+something else, and as sound alone in the background, with the title and
+buttons wherever your system has them for what's playing: the lock
+screen, a headset, the keyboard's media keys. In the Android app the
+small window comes by itself when you leave a film that's playing.
 
 It's a control panel, not part of the download path: with nobody
 looking at the page it does no work at all, one shared feed serves
@@ -880,6 +916,11 @@ src/
                    finds installed where it has none to manage
   android          what the Android app (android/) calls
   messages         what that app's notifications say
+  cast/            finding TVs and playing on them: UPnP and Chromecast
+  iptv/            TV channels: playlists, logins, the programme guide
+  devices/         sending to one's other devices, and the browser button
+  follow           channels and playlists that are followed
+  unpack kinds     ZIP, RAR and 7z, and which folder a file belongs in
   webdav/          WebDAV client: PROPFIND, recursive walk, download
   fileserver       `godl serve` — the other direction: serve a local
                    directory over HTTP(S) and WebDAV, with a page for it
@@ -892,6 +933,7 @@ src/
   selfupdate ghrelease   `godl update`
   format social urlname paths limiter mpv notify …
 installer/         godl-setup.exe
+extension/         the browser button
 build.rs           the icon and version inside the Windows programs
 vendor/            two dependencies with changes they need; see their GODL.md
 tests/             the built binary, end to end
@@ -948,8 +990,9 @@ ANDROID_HOME=… ANDROID_NDK_HOME=… ./scripts/build-android.sh
 
 The app is `android/`: a window (`MainActivity`) on the web interface, a
 service (`DaemonService`) that keeps the process alive while there are
-downloads, and shows the notifications, and what gets the app's own new
-versions from the Releases page (`Updates`). godl itself is a library in it,
+downloads, and shows the notifications, one that does so for what's playing
+(`PlayService`), and what gets the app's own new versions from the Releases
+page (`Updates`). godl itself is a library in it,
 entered through `src/android.rs`. It's built with the SDK's own tools,
 without Gradle.
 

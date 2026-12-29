@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "godl"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "async-io",
@@ -1796,6 +1796,7 @@ dependencies = [
  "clap_complete",
  "crossterm",
  "dav-server",
+ "flate2",
  "futures-util",
  "hex",
  "http",
@@ -1828,6 +1829,7 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "sha2 0.10.9",
+ "socket2",
  "subtle",
  "tao",
  "tar",

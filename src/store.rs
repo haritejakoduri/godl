@@ -17,6 +17,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::paths;
 
+pub mod follow;
+
 macro_rules! string_enum {
     ($(#[$m:meta])* $name:ident { $($var:ident = $s:literal),* $(,)? }) => {
         $(#[$m])*
@@ -126,6 +128,17 @@ pub struct JobOptions {
     /// Where each film of its was left, the latest last.
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
     pub watched: Vec<Watched>,
+    /// The TV channel it records, and until when in Unix time, 0 being
+    /// until it's stopped (url).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub channel: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub until: i64,
+    /// The ID of the channel or playlist it's a new video of, and its name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub follow: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub from: String,
     /// Not before this, in Unix time.
     #[serde(skip_serializing_if = "is_zero")]
     pub start_at: i64,
@@ -713,6 +726,7 @@ fn migrate(db: &Connection) -> Result<()> {
         );
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     )?;
+    crate::devices::tables(db)?;
     // Columns added after jobs first shipped without them.
     let have: Vec<String> =
         db.prepare("SELECT name FROM pragma_table_info('jobs')")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
@@ -731,7 +745,7 @@ fn migrate(db: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs(created_at);
          CREATE INDEX IF NOT EXISTS jobs_status_created_at ON jobs(status, created_at);",
     )?;
-    Ok(())
+    follow::migrate(db)
 }
 
 fn job_from_row(r: &Row) -> rusqlite::Result<Job> {

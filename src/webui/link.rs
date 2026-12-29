@@ -38,6 +38,15 @@ pub(super) struct Page {
     pub entries: Vec<Page>,
     #[serde(deserialize_with = "nullable")]
     pub playlist_count: usize,
+    /// Whose it is.
+    #[serde(deserialize_with = "nullable")]
+    pub channel: String,
+    #[serde(deserialize_with = "nullable")]
+    pub channel_url: String,
+    #[serde(deserialize_with = "nullable")]
+    pub uploader: String,
+    #[serde(deserialize_with = "nullable")]
+    pub uploader_url: String,
 }
 
 #[derive(Clone, Default, Deserialize)]

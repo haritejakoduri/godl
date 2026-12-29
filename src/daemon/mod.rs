@@ -2,8 +2,11 @@
 //! the dashboard, the tray and the web page are all clients of it.
 
 mod arrive;
+mod casting;
 pub mod client;
+mod devices;
 mod files;
+mod follow;
 mod hold;
 mod ipc;
 mod jobs;
@@ -16,6 +19,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 mod torbox;
+mod tv;
 mod web;
 mod webapi;
 #[cfg(test)]
@@ -102,6 +106,11 @@ pub struct Daemon {
     logs: broadcast::Sender<LogLine>,
     stream_server: OnceCell<StreamServer>,
     web: web::Web,
+    tv: tv::Tv,
+    pub(crate) follower: follow::Follower,
+    /// What's playing on the TV.
+    pub cast: crate::cast::Caster,
+    pub(crate) devices: Arc<crate::devices::Devices>,
     /// Ends [`Daemon::serve`]. Jobs cut off by it stay "active" in the
     /// store, which is how the next daemon knows to resume them.
     stop: CancellationToken,
@@ -132,10 +141,12 @@ impl Daemon {
 
     fn build(data_dir: PathBuf, db: &Path, connections: Book, torrents: Engine, timing: Timing) -> Result<Arc<Self>> {
         let store = Store::open(db)?;
+        let devices = crate::devices::Devices::open(&data_dir, db)?;
         let settings = store.settings()?;
         let d = Self {
             store,
             torrents,
+            tv: tv::Tv::new(&data_dir),
             data_dir,
             connections,
             timing,
@@ -150,6 +161,9 @@ impl Daemon {
             logs: broadcast::channel(1024).0,
             stream_server: OnceCell::new(),
             web: Default::default(),
+            follower: Default::default(),
+            cast: Default::default(),
+            devices,
             stop: CancellationToken::new(),
             #[cfg(test)]
             torbox_url: Default::default(),
@@ -172,10 +186,12 @@ impl Daemon {
         #[cfg(target_os = "android")]
         self.network(crate::android::metered());
         self.resume_interrupted();
+        tokio::spawn(self.clone().follow_all());
         tokio::spawn(self.clone().keep_hours());
         if let Err(e) = self.sync_web(&self.settings()).await {
             crate::log!("{e:#}");
         }
+        self.start_devices().await;
         loop {
             let conn = tokio::select! {
                 c = listener.accept() => c,
@@ -194,7 +210,9 @@ impl Daemon {
             }
         }
         let _ = std::fs::remove_file(&sock);
+        self.cast.stop().await;
         self.close_web().await;
+        self.devices.stop();
         self.torrents.close().await;
         Ok(())
     }
@@ -325,6 +343,7 @@ impl Daemon {
                 let s = self.apply_settings(req.settings.context("settings is required")?).await?;
                 Response { settings: Some(s), ..Response::ok() }
             }
+            Cmd::Follow => Response { follows: self.follow(req.follow.context("what about them?")?).await?, ..Response::ok() },
             Cmd::Subscribe => bail!("subscribe needs a connection of its own"),
         })
     }

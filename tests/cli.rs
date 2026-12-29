@@ -254,6 +254,74 @@ fn a_recording_ends_when_paused_and_goes_when_removed() {
     assert_eq!(names(rig.path("videos")), ["Live [x].webm"]);
 }
 
+/// Stands in for yt-dlp on a channel: its videos are the lines of a file,
+/// and each that's downloaded is a file with its name in it.
+const CHANNEL: &str = r#"#!/bin/sh
+PATH=/usr/bin:/bin
+for link; do :; done
+case " $* " in
+*" -J "*)
+	printf '{"channel": "Kitchen Diaries", "entries": ['
+	sep=
+	while read -r id; do
+		printf '%s{"id": "%s", "url": "https://video.example/%s", "title": "Video %s"}' "$sep" "$id" "$id" "$id"
+		sep=,
+	done <"$HOME/channel"
+	echo ']}' ;;
+*)
+	while [ "$1" != -P ]; do shift; done
+	file="$2/${link##*/}.mp4"
+	if [ -e "$file" ]; then echo "[download] $file has already been downloaded"
+	else echo "[download] Destination: $file"; echo "$link" >"$file"; fi
+	echo "GODLFILE MoveFiles $file" ;;
+esac
+"#;
+
+#[test]
+fn following_a_channel() {
+    let rig = Rig::new();
+    stand_in(&rig, CHANNEL);
+    let has = |videos: &str| fs::write(rig.path("channel"), videos.replace(' ', "\n") + "\n").unwrap();
+    let there = |want: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut all = names(rig.path("videos"));
+            all.sort();
+            if all.join(" ") == want && !rig.ok(&["list"]).contains("active") {
+                return;
+            }
+            assert!(Instant::now() < end, "{all:?}, not {want:?}\n{}\n{}", rig.ok(&["list"]), rig.log());
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    };
+    assert!(rig.ok(&["follow", "list"]).starts_with("You don't follow anyone yet."));
+    has("b a");
+    let link = "https://video.example/playlist/k";
+    let said = rig.ok(&["follow", "add", link, "--keep", "2", "-o", "videos", "-p", "720p"]);
+    assert!(said.starts_with("Following Kitchen Diaries. "), "{said}");
+    assert_eq!(rig.ok(&["follow", "check"]), "Kitchen Diaries: nothing new\n");
+
+    // One of them the user has already, and that isn't godl's to delete.
+    fs::create_dir_all(rig.path("videos")).unwrap();
+    fs::write(rig.path("videos/c.mp4"), "mine").unwrap();
+    has("d c b a");
+    assert_eq!(rig.ok(&["follow", "check", "kitchen"]), "Kitchen Diaries: 2 new videos\n");
+    there("c.mp4 d.mp4");
+    has("f e d c b a");
+    rig.ok(&["follow", "check"]);
+    there("c.mp4 e.mp4 f.mp4");
+    assert_eq!(fs::read_to_string(rig.path("videos/c.mp4")).unwrap(), "mine");
+
+    let set = rig.ok(&["follow", "set", "kitchen", "--download", "no"]);
+    assert!(set.contains("only listed") && set.contains("last 2"), "{set}");
+    has("g f e d c b a");
+    rig.ok(&["follow", "check"]);
+    assert_eq!(rig.ok(&["list"]).matches("video.example/g").count(), 0);
+    assert!(rig.fails(&["follow", "remove", "cooks"]).contains("don't follow"));
+    assert!(rig.ok(&["follow", "remove", "kitchen"]).contains("its videos are kept"));
+    there("c.mp4 e.mp4 f.mp4");
+}
+
 /// Stands in for yt-dlp on a site that has no sound without the picture.
 const ONE_PIECE: &str = r#"#!/bin/sh
 PATH=/usr/bin:/bin

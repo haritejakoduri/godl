@@ -3,6 +3,7 @@ package io.github.haritejakoduri.godl;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.PictureInPictureParams;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -15,6 +16,7 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.media.AudioManager;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.net.http.SslError;
@@ -24,6 +26,7 @@ import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Base64;
+import android.util.Rational;
 import android.view.DisplayCutout;
 import android.view.View;
 import android.view.ViewGroup;
@@ -47,6 +50,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /** A window on godl's web interface, from edge to edge: the page's sky is behind the clock and its sea behind the phone's buttons. */
@@ -77,11 +81,15 @@ public final class MainActivity extends Activity {
     /** Whether the page is dark even by day, as it is around a film. */
     private boolean dark;
     private boolean asked;
+    /** What the page's player is at, or null if there's nothing playing. */
+    private JSONObject playing;
+    private boolean onScreen;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         root = new FrameLayout(this);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         root.setOnApplyWindowInsetsListener((v, in) -> {
             measure(in);
             fit();
@@ -233,18 +241,23 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        DaemonService.seen(this, this);
+        onScreen = true;
+        if (!isInPictureInPictureMode()) {
+            DaemonService.seen(this, this);
+        }
         Updates.opened(getApplicationContext());
     }
 
     @Override
     protected void onStop() {
+        onScreen = false;
         DaemonService.seen(this, null);
         super.onStop();
     }
 
     @Override
     protected void onDestroy() {
+        PlayService.over(this);
         root.removeAllViews();
         if (web != null) {
             web.destroy();
@@ -401,6 +414,16 @@ public final class MainActivity extends Activity {
             case "godl-open":
                 openElsewhere(Uri.decode(with));
                 break;
+            case "godl-small":
+                shrink();
+                break;
+            case "godl-playing":
+                try {
+                    plays(new JSONObject(Uri.decode(with)));
+                } catch (JSONException e) {
+                    plays(null);
+                }
+                break;
             case "godl-update":
                 Updates.wish(this, with);
                 break;
@@ -419,6 +442,86 @@ public final class MainActivity extends Activity {
                 }
                 break;
             default:
+        }
+    }
+
+    /** Hears from the page how it stands with what it plays. */
+    private void plays(JSONObject what) {
+        playing = what == null || what.length() == 0 ? null : what;
+        PlayService.tell(this, playing);
+        if (shrinks()) {
+            try {
+                setPictureInPictureParams(small());
+            } catch (IllegalStateException e) {
+                // This phone has none after all.
+            }
+        }
+    }
+
+    /** Has the page's player do something. */
+    void play(String what, double at) {
+        if (web != null && main && ready) {
+            web.evaluateJavascript("godlPlay(" + JSONObject.quote(what) + "," + at + ")", null);
+        }
+    }
+
+    private boolean shrinks() {
+        return getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private boolean filmRuns() {
+        return playing != null && playing.optBoolean("film") && !playing.optBoolean("paused");
+    }
+
+    /** What the small window is like: as wide as the film, as far as Android goes along with that. */
+    private PictureInPictureParams small() {
+        PictureInPictureParams.Builder b = new PictureInPictureParams.Builder();
+        int wide = playing == null ? 0 : playing.optInt("wide"), high = playing == null ? 0 : playing.optInt("high");
+        if (wide > 0 && high > 0) {
+            double shape = Math.max(1 / 2.35, Math.min(2.35, (double) wide / high));
+            b.setAspectRatio(new Rational((int) (shape * 1000), 1000));
+        }
+        b.setActions(PlayService.buttons(this, playing != null && playing.optBoolean("paused")));
+        if (Build.VERSION.SDK_INT >= 31) {
+            b.setAutoEnterEnabled(filmRuns());
+        }
+        return b.build();
+    }
+
+    /** Goes on in a small window over whatever else the user does. */
+    private void shrink() {
+        boolean done = false;
+        try {
+            done = shrinks() && enterPictureInPictureMode(small());
+        } catch (IllegalStateException e) {
+            // As below.
+        }
+        if (!done) {
+            say("This phone doesn’t let godl have a small window");
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // Later versions do it by themselves.
+        if (Build.VERSION.SDK_INT < 31 && filmRuns() && shrinks()) {
+            try {
+                enterPictureInPictureMode(small());
+            } catch (IllegalStateException e) {
+                // It's heard all the same.
+            }
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean in, Configuration c) {
+        super.onPictureInPictureModeChanged(in, c);
+        web.evaluateJavascript("window.godlSmall&&godlSmall(" + in + ")", null);
+        // It shows a film then, and not how the downloads are.
+        DaemonService.seen(this, in || !onScreen ? null : this);
+        if (!in && !onScreen) {
+            play("pause", 0);   // The small window was closed.
         }
     }
 
@@ -486,7 +589,12 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == PICK_FILE && picking != null) {
-            picking.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            ClipData several = result == RESULT_OK && data != null ? data.getClipData() : null;
+            Uri[] all = several == null ? WebChromeClient.FileChooserParams.parseResult(result, data) : new Uri[several.getItemCount()];
+            for (int i = 0; several != null && i < all.length; i++) {
+                all[i] = several.getItemAt(i).getUri();
+            }
+            picking.onReceiveValue(all);
             picking = null;
         } else if (request == ALLOW_AND_UPDATE && Updates.allowed(this)) {
             Updates.wanted(getApplicationContext());
@@ -523,6 +631,7 @@ public final class MainActivity extends Activity {
             Uri u = Uri.parse(url);
             main = isOurs(u) && "/".equals(u.getPath());
             ready = false;
+            plays(null);
             fit();
         }
 
@@ -532,6 +641,9 @@ public final class MainActivity extends Activity {
             ready = isOurs(Uri.parse(url));
             fit();
             version();
+            if (main) {
+                v.evaluateJavascript("window.godlShrinks&&godlShrinks(" + shrinks() + ")", null);
+            }
             hand();
         }
 
@@ -580,6 +692,7 @@ public final class MainActivity extends Activity {
                 fullscreen = null;
                 main = true;
                 ready = dark = false;
+                plays(null);
                 v.destroy();
                 addPage();
                 dress();
@@ -604,6 +717,7 @@ public final class MainActivity extends Activity {
             picking = done;
             // By type, .torrent files are often not recognised.
             Intent i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
             try {
                 startActivityForResult(i, PICK_FILE);
             } catch (ActivityNotFoundException e) {

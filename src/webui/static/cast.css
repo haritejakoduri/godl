@@ -1,1 +1,88 @@
 /* Playing on a TV. */
+
+/* The button for it is there whenever the one beside it is. */
+#p-ext[hidden] + #p-cast { display: none; }
+@media (max-width: 430px) {
+  .p-head > * + * { margin-left: 6px; }
+  .p-head .p-name { padding: 11px 14px; }
+}
+
+/* ---------- choosing one ---------- */
+
+.ask .tvs { padding: 4px 0; max-height: 46vh; overflow-y: auto; }
+.tvs .row { min-height: 76px; }
+.tvs .x { text-align: left; }
+.ask .tvs-hint { margin: 14px 6px 0; }
+
+/* ---------- the way back to it ---------- */
+
+.onbar { margin-bottom: 12px; padding: 4px 0; }
+.onbar .x { text-align: left; }
+[data-view=new] .onbar { display: none; }
+
+/* ---------- what's on, with its buttons ---------- */
+
+.onair { --set: min(310px, 78vw, 46vh); position: fixed; z-index: 50; left: 0; top: 0; right: 0; bottom: 0; overflow-x: hidden; overflow-y: auto; background: var(--sky); }
+.oa-page { position: relative; z-index: 0; display: flex; flex-direction: column; min-height: 100%; padding: var(--top) calc(16px + var(--safe-r)) calc(20px + var(--safe-b)) calc(16px + var(--safe-l)); overflow: hidden; }
+.oa-sea { position: absolute; z-index: -1; left: 0; right: 0; bottom: 0; top: calc(var(--top) + 78px + var(--set) * 0.62); }
+.oa-sea svg { display: block; width: 100%; height: 96px; }
+.oa-sea i { position: absolute; left: 0; right: 0; top: 95px; bottom: 0; background: var(--sea); }
+.oa-sea .back { fill: var(--far); opacity: 0.85; }
+.oa-sea .body { fill: var(--w1); }
+.oa-sea .line { fill: none; stroke: var(--crest); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.oa-page header { display: flex; align-items: center; }
+.oa-page h1 { flex: 1; min-width: 0; margin-left: 10px; padding-bottom: 4px; overflow: hidden; font-size: 26px; text-overflow: ellipsis; white-space: nowrap; }
+
+.oa-set { width: var(--set); margin: 24px auto 0; }
+.oa-set::after { content: ""; display: block; width: 31%; height: 14px; margin: 0 auto; border-radius: 0 0 10px 10px; background: #17233f; }
+.oa-frame { position: relative; padding: 9px; border-radius: 20px; background: linear-gradient(160deg, #2b3a5c, #0d1730); box-shadow: var(--cast); }
+.oa-film, .oa-song { width: 100%; height: calc(var(--set) * 0.53); border-radius: 12px; }
+.oa-film { display: block; transition: opacity 0.6s; }
+.oa-song { display: none; align-items: center; justify-content: center; color: #6cb8ff; background: linear-gradient(180deg, #17407f, #071833); }
+.oa-song .i { width: 84px; height: 84px; }
+.song .oa-film { display: none; }
+.song .oa-song { display: flex; }
+.dark .oa-film, .dark .oa-song { opacity: 0.25; }
+
+.oa-what { width: 100%; max-width: 520px; margin: auto; padding: 92px 0 24px; text-align: center; }
+.oa-what h2 { display: -webkit-box; overflow: hidden; font-size: 24px; line-height: 1.2; font-weight: 700; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.oa-what p { margin-top: 4px; }
+.oa-what p.err { font-weight: 600; }
+.oa-time { display: flex; align-items: center; margin-top: 16px; }
+.oa-time .tube { flex: 1; margin: 0 12px; }
+.oa-keys { display: flex; align-items: center; justify-content: center; margin-top: 22px; }
+.oa-keys .rb { width: 68px; height: 68px; }
+.oa-keys .rb .i { width: 36px; height: 36px; }
+.oa-keys #oa-play { width: 100px; height: 100px; margin: 0 22px; }
+.oa-keys #oa-play .i { width: 56px; height: 56px; }
+
+.oa-foot { width: 100%; max-width: 520px; margin: 0 auto; }
+.oa-vol { display: flex; align-items: center; height: 62px; padding: 0 18px; border-radius: 31px; }
+.oa-vol .tube { flex: 1; margin-left: 12px; }
+.oa-ways { display: flex; margin-top: 14px; }
+.oa-ways .chip { flex: 1; min-height: 62px; border-radius: 31px; font-size: 16px; }
+.oa-ways .chip + .chip { margin-left: 10px; }
+
+@media (min-width: 700px) and (min-height: 700px) {
+  .onair { --set: min(480px, 40vh); }
+  .oa-page { padding-left: 28px; padding-right: 28px; }
+}
+
+/* A phone on its side: the TV beside its buttons. */
+@media (max-height: 520px) and (min-width: 560px) {
+  .onair { --set: 34vw; }
+  .oa-page { display: grid; grid-template-columns: 38vw minmax(0, 1fr); grid-template-rows: auto 1fr auto; column-gap: 20px; padding-bottom: calc(12px + var(--safe-b)); }
+  .oa-page header { grid-column: 1; }
+  .oa-set { grid-column: 1; grid-row: 2 / span 2; align-self: start; margin-top: 16px; }
+  .oa-what { grid-column: 2; grid-row: 1 / span 2; padding: 0 0 10px; }
+  .oa-what h2 { font-size: 20px; -webkit-line-clamp: 1; }
+  .oa-foot { grid-column: 2; grid-row: 3; }
+  .oa-time { margin-top: 8px; }
+  .oa-keys { margin-top: 10px; }
+  .oa-keys .rb { width: 56px; height: 56px; }
+  .oa-keys #oa-play { width: 72px; height: 72px; }
+  .oa-vol { height: 50px; }
+  .oa-ways { margin-top: 8px; }
+  .oa-ways .chip { min-height: 48px; }
+  .oa-sea { top: calc(100% - 130px); }
+}

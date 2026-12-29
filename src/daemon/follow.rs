@@ -1,0 +1,780 @@
+//! Looks for new videos of the channels and playlists that are followed,
+//! and has them downloaded like any others.
+
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use axum::{
+    Router,
+    extract::{self, State},
+    http::{StatusCode, header},
+    response::IntoResponse,
+    routing::{get, post},
+};
+use base64::{Engine as _, prelude::BASE64_STANDARD};
+use chrono::Local;
+use rand::Rng;
+use serde::Deserialize;
+use tokio::sync::{Mutex, Notify};
+use url::Url;
+
+use super::{
+    Cmd, Daemon, Request,
+    run::{ytdlp_auth_args, ytdlp_error},
+};
+use crate::{
+    disk,
+    follow::{self, Add, Ask, Change, Listing, VideoView, View},
+    jobreq, social,
+    store::{
+        Job, JobOptions, JobStatus, JobType,
+        follow::{Follow, Seen, Video},
+    },
+    webui::{Input, OrStatus, Reply, fetch_picture, json},
+};
+
+const HOUR: i64 = 3600;
+/// Between two looks, and up to how much longer, so that they spread out.
+const EVERY: i64 = 4 * HOUR;
+const SPREAD: i64 = HOUR;
+/// How long the daemon does other things first.
+const AT_FIRST: Duration = Duration::from_secs(45);
+/// How often it sees whether it's time. A timer doesn't go on while the
+/// machine sleeps, but the clock does.
+const TICK: Duration = Duration::from_secs(60);
+/// A long playlist on a phone takes a while.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(150);
+/// So many of its videos are shown.
+const SHOWN: usize = 60;
+const MOST_FOLLOWED: usize = 200;
+
+#[derive(Default)]
+pub(crate) struct Follower {
+    /// Held while asking a site: one at a time, and nothing twice.
+    looking: Mutex<()>,
+    /// Something was changed that says when to look.
+    wake: Notify,
+    /// Goes up with each change that a client may want to show.
+    changes: AtomicU64,
+    /// When to look next, in Unix time, or 0.
+    due: AtomicI64,
+    #[cfg(test)]
+    pub exe: std::sync::OnceLock<PathBuf>,
+}
+
+impl Follower {
+    pub(super) fn changed(&self) {
+        self.changes.fetch_add(1, Relaxed);
+    }
+
+    /// Differs from the last one if there's something else to show.
+    pub(super) fn mark(&self) -> u64 {
+        self.changes.load(Relaxed)
+    }
+
+    async fn ytdlp(&self) -> Result<PathBuf> {
+        #[cfg(test)]
+        return Ok(self.exe.get().context("no stand-in for yt-dlp")?.clone());
+        #[cfg(not(test))]
+        crate::ytdlp::ensure(&|_| {}).await.context("getting yt-dlp")
+    }
+}
+
+fn now() -> i64 {
+    Local::now().timestamp()
+}
+
+/// When to look again, after `fails` times that it didn't work.
+fn next(now: i64, fails: i64) -> i64 {
+    let wait = match fails {
+        0 => EVERY,
+        n => (HOUR / 4).saturating_mul(3i64.saturating_pow((n - 1).min(9) as u32)).min(2 * EVERY),
+    };
+    now + wait + rand::rng().random_range(0..=SPREAD * wait / EVERY)
+}
+
+fn is_due(f: &Follow, now: i64) -> bool {
+    // Further off than ever set: the clock was wrong then, or is now.
+    f.due <= now || f.due > now + 3 * EVERY
+}
+
+/// The site's own reason, as a download that failed gives it.
+fn plain(e: anyhow::Error) -> anyhow::Error {
+    let said = format!("{e:#}");
+    match ytdlp_error(&said) {
+        // "[youtube:tab] @k: This channel…"
+        Some(why) => anyhow!("{}", why.split_once(": ").filter(|(at, _)| at.starts_with('[')).map_or(why, |(_, why)| why)),
+        None => e,
+    }
+}
+
+fn check(format: &str, keep: i64) -> Result<()> {
+    if !(0..=1000).contains(&keep) {
+        bail!("it can keep up to 1000 videos, or all of them with 0");
+    }
+    if format.starts_with('-') && social::order(format).is_none() {
+        bail!("{format:?} isn't a quality");
+    }
+    Ok(())
+}
+
+/// Whether a video turned out not to be one yet.
+fn too_early(j: &Job) -> bool {
+    let why = j.error_msg.to_lowercase();
+    ["premieres in", "premiere will begin", "live event will begin", "will begin in"].iter().any(|w| why.contains(w))
+}
+
+impl Daemon {
+    pub(super) async fn follow(self: &Arc<Self>, ask: Ask) -> Result<Vec<View>> {
+        let id = match ask {
+            Ask::List => return self.store.follows()?.into_iter().map(|f| self.follow_view(f)).collect(),
+            Ask::Add(a) => self.follow_new(*a).await?,
+            Ask::Change { id, to } => self.follow_change(id, to).await?,
+            Ask::Remove { id } => {
+                let was = self.follow_view(self.store.follow(&id)?)?;
+                self.store.delete_follow(&id)?;
+                self.follower.changed();
+                return Ok(vec![was]);
+            }
+            Ask::Check { id } if id.is_empty() => {
+                let mut all = vec![];
+                for f in self.store.follows()? {
+                    let _ = self.look(&f.id, false).await;
+                    // It may have been given up meanwhile.
+                    all.extend(self.store.follow(&f.id).and_then(|f| self.follow_view(f)));
+                }
+                return Ok(all);
+            }
+            Ask::Check { id } => {
+                self.look(&id, false).await?;
+                id
+            }
+            Ask::Seen { id } => {
+                self.store.saw_videos(&id)?;
+                id
+            }
+            Ask::Download { id, video } => {
+                let f = self.store.follow(&id)?;
+                let all = self.store.follow_videos(&id, SHOWN)?;
+                let v = all.iter().find(|v| v.id == video).context("that video isn't in the list any more")?;
+                if v.job.is_empty() || self.store.job(&v.job).is_err() {
+                    self.download_video(&f, v)?;
+                }
+                id
+            }
+            Ask::Keep { id, video, on } => {
+                self.store.keep_video(&id, &video, on)?;
+                id
+            }
+        };
+        self.follower.changed();
+        Ok(vec![self.follow_view(self.store.follow(&id)?)?])
+    }
+
+    fn follow_view(&self, f: Follow) -> Result<View> {
+        let mut videos = vec![];
+        for v in self.store.follow_videos(&f.id, SHOWN)? {
+            if v.seen == Seen::Before && v.job.is_empty() {
+                continue;
+            }
+            let job = if v.job.is_empty() { None } else { self.store.job(&v.job).ok() };
+            // Opened from the list of downloads, or taken off it.
+            let done_with = !v.job.is_empty() && job.as_ref().is_none_or(|j| j.status == JobStatus::Completed && !j.options.fresh);
+            videos.push(VideoView {
+                new: v.seen == Seen::New && !done_with,
+                job: job.map(|j| j.id).unwrap_or_default(),
+                id: v.id,
+                link: v.link,
+                title: v.title,
+                duration: v.duration,
+                found: v.found,
+                kept: v.kept,
+            });
+        }
+        let preset = social::PRESETS.iter().find(|p| p.format == f.format);
+        Ok(View {
+            quality: preset.map(|p| p.name.into()).unwrap_or_default(),
+            new: videos.iter().filter(|v| v.new).count(),
+            videos,
+            picture: !f.picture.is_empty(),
+            id: f.id,
+            name: f.name,
+            link: f.link,
+            playlist: f.playlist,
+            auto: f.auto,
+            format: f.format,
+            keep: f.keep,
+            tell: f.tell,
+            checked: f.checked,
+            due: f.due,
+            error: f.error,
+        })
+    }
+
+    async fn follow_new(self: &Arc<Self>, a: Add) -> Result<String> {
+        let link = a.link.trim();
+        if !jobreq::is_web(link) {
+            bail!("{link:?} isn't a link; those start with https:// or http://");
+        }
+        check(&a.format, a.keep)?;
+        let _one = self.follower.looking.lock().await;
+        let args = ytdlp_auth_args(&a.options);
+        let exe = self.follower.ytdlp().await?;
+        let found = tokio::time::timeout(LOOK_TIMEOUT, follow::find(&exe, link, a.options.single, &args)).await;
+        let l = found.context("the site didn't answer")?.map_err(plain)?;
+        let all = self.store.follows()?;
+        if let Some(f) = all.iter().find(|f| f.link == l.link) {
+            bail!("you follow {} already", f.name);
+        }
+        if all.len() >= MOST_FOLLOWED {
+            bail!("that's more than godl can follow; stop following one first");
+        }
+        let JobOptions { headers, cookies_file, cookies_from_browser, .. } = a.options;
+        let f = Follow {
+            id: self.store.new_id()?,
+            picture: picture(&l).await,
+            link: l.link,
+            name: l.name,
+            playlist: l.playlist,
+            auto: a.auto,
+            format: a.format,
+            keep: a.keep,
+            tell: a.tell,
+            output: a.output,
+            options: JobOptions { headers, cookies_file, cookies_from_browser, ..Default::default() },
+            created: now(),
+            checked: now(),
+            due: next(now(), 0),
+            ..Default::default()
+        };
+        // Those there already are left alone.
+        self.store.add_videos(&f.id, &l.videos.into_iter().rev().collect::<Vec<_>>())?;
+        self.store.save_follow(&f)?;
+        self.follower.wake.notify_one();
+        Ok(f.id)
+    }
+
+    async fn follow_change(self: &Arc<Self>, id: String, to: Change) -> Result<String> {
+        check(to.format.as_deref().unwrap_or_default(), to.keep.unwrap_or(0))?;
+        self.store.modify_follow(&id, |f| {
+            f.auto = to.auto.unwrap_or(f.auto);
+            f.keep = to.keep.unwrap_or(f.keep);
+            f.tell = to.tell.unwrap_or(f.tell);
+            if let Some(format) = to.format {
+                f.format = format;
+            }
+        })?;
+        if to.keep.is_some() {
+            self.make_room(&id).await?;
+        }
+        Ok(id)
+    }
+
+    /// Looks whenever it's time to, for as long as the daemon runs.
+    pub(super) async fn follow_all(self: Arc<Self>) {
+        let look = async {
+            tokio::time::sleep(AT_FIRST).await;
+            loop {
+                let wait = match self.next_follow() {
+                    Ok(Some((id, true))) => {
+                        // What went wrong is kept with it.
+                        let _ = self.look(&id, true).await;
+                        Duration::from_millis(rand::rng().random_range(3000..10_000))
+                    }
+                    Ok(None) => Duration::MAX,
+                    _ => TICK,
+                };
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = self.follower.wake.notified() => {}
+                }
+            }
+        };
+        self.stop.run_until_cancelled(look).await;
+    }
+
+    /// The one to look at next, and whether it's time to.
+    fn next_follow(&self) -> Result<Option<(String, bool)>> {
+        let (all, now) = (self.store.follows()?, now());
+        let next = all.iter().min_by_key(|f| (!is_due(f, now), f.due));
+        self.follower.due.store(next.map_or(0, |f| f.due), Relaxed);
+        Ok(next.map(|f| (f.id.clone(), is_due(f, now))))
+    }
+
+    /// When there's something to look at next, in Unix time, or 0.
+    #[cfg(target_os = "android")]
+    pub fn follow_due(&self) -> i64 {
+        // Before the first look at them that isn't known.
+        if self.follower.due.load(Relaxed) == 0 {
+            let _ = self.next_follow();
+        }
+        self.follower.due.load(Relaxed)
+    }
+
+    /// Looks at all whose time has come, one after another.
+    #[cfg(any(target_os = "android", test))]
+    pub async fn follow_now(self: &Arc<Self>) {
+        while let Ok(Some((id, true))) = self.next_follow() {
+            let _ = self.look(&id, true).await;
+        }
+    }
+
+    /// Looks for new videos of one: if it's `due` only, unless that has
+    /// happened while waiting for others.
+    async fn look(self: &Arc<Self>, id: &str, due: bool) -> Result<()> {
+        let _one = self.follower.looking.lock().await;
+        let f = self.store.follow(id)?;
+        if due && !is_due(&f, now()) {
+            return Ok(());
+        }
+        let args = ytdlp_auth_args(&f.options);
+        let list = async {
+            let exe = self.follower.ytdlp().await?;
+            let found = tokio::time::timeout(LOOK_TIMEOUT, follow::list(&exe, &f.link, &args)).await;
+            found.context("the site didn't answer")?.map_err(plain)
+        };
+        let done = match list.await {
+            Ok(l) => {
+                let picture = if f.picture.is_empty() { picture(&l).await } else { String::new() };
+                self.found(id, l, picture).await
+            }
+            Err(e) => Err(e),
+        };
+        self.store.modify_follow(id, |f| {
+            f.checked = now();
+            (f.fails, f.error) = match &done {
+                Ok(()) => (0, String::new()),
+                Err(e) => (f.fails + 1, format!("{e:#}")),
+            };
+            f.due = next(f.checked, f.fails);
+        })?;
+        let _ = self.next_follow();
+        self.follower.changed();
+        done
+    }
+
+    /// What there is now of one: downloads what's new, or tells of it.
+    async fn found(self: &Arc<Self>, id: &str, l: Listing, picture: String) -> Result<()> {
+        // It may have been changed since, or given up.
+        let f = self.store.modify_follow(id, |f| {
+            if !picture.is_empty() {
+                f.picture = picture;
+            }
+        })?;
+        let mut found = follow::unseen(l, &self.store.known_videos(id)?);
+        if f.auto && f.keep > 0 {
+            // No use in downloading what'd be deleted at once.
+            let new = found.iter_mut().rev().filter(|v| v.seen == Seen::New);
+            new.skip(f.keep as usize).for_each(|v| v.seen = Seen::Seen);
+        }
+        self.store.add_videos(id, &found)?;
+        found.retain(|v| v.seen == Seen::New);
+        if f.auto {
+            for v in &found {
+                self.download_video(&f, v)?;
+            }
+        } else if f.tell && !found.is_empty() {
+            self.tell_of(&f, &found);
+        }
+        self.make_room(id).await
+    }
+
+    fn download_video(self: &Arc<Self>, f: &Follow, v: &Video) -> Result<()> {
+        let output = jobreq::output_path(&f.output, "")?;
+        disk::wait(|| std::fs::create_dir_all(&output)).with_context(|| format!("creating {output}"))?;
+        let options = JobOptions { title: v.title.clone(), single: true, follow: f.id.clone(), from: f.name.clone(), ..f.options.clone() };
+        let req = Request { source: v.link.clone(), output, format: f.format.clone(), options, ..Request::new(Cmd::AddSocial) };
+        let job = self.create_job(JobType::Social, req)?;
+        // Before it can come to an end.
+        self.store.set_video_job(&f.id, &v.id, &job.id)?;
+        self.start_queued();
+        Ok(())
+    }
+
+    fn tell_of(&self, f: &Follow, new: &[Video]) {
+        let title = if new.len() == 1 { format!("New from {}", f.name) } else { format!("{} new from {}", new.len(), f.name) };
+        let text = new.iter().rev().take(3).map(|v| v.title.as_str()).collect::<Vec<_>>().join(", ");
+        #[cfg(target_os = "android")]
+        crate::android::news(&f.id, title, text);
+        #[cfg(not(target_os = "android"))]
+        if !cfg!(test) {
+            tokio::spawn(async move { crate::notify::send(&title, &text).await });
+        }
+    }
+
+    /// A download has come to an end. If it was a new video of one that's
+    /// followed, answers with whether to tell the user.
+    pub(super) fn followed(self: &Arc<Self>, j: &Job) -> Option<bool> {
+        if j.options.follow.is_empty() {
+            return None;
+        }
+        self.follower.changed();
+        let f = self.store.follow(&j.options.follow).ok()?;
+        let early = j.status == JobStatus::Failed && too_early(j);
+        if early || (j.status == JobStatus::Completed && f.keep > 0) {
+            let (d, j, id) = (self.clone(), j.id.clone(), f.id.clone());
+            tokio::spawn(async move {
+                if !early {
+                    let _ = d.make_room(&id).await;
+                } else if let Some(v) = d.video_of(&id, &j)
+                    && d.remove(&j, true).await.is_ok()
+                {
+                    // It's found again once it can be watched.
+                    let _ = d.store.forget_video(&id, &v.id);
+                }
+            });
+        }
+        Some(f.tell && !early)
+    }
+
+    fn video_of(&self, follow: &str, job: &str) -> Option<Video> {
+        self.store.follow_videos(follow, usize::MAX >> 1).ok()?.into_iter().find(|v| v.job == job)
+    }
+
+    /// What the user had before is theirs to delete.
+    pub(super) fn keep_followed(&self, j: &Job) {
+        if let Some(v) = self.video_of(&j.options.follow, &j.id) {
+            let _ = self.store.keep_video(&j.options.follow, &v.id, true);
+        }
+    }
+
+    /// Deletes the oldest videos of one that are more than it's to keep:
+    /// only those that godl downloaded for it, and that are still where it
+    /// put them and in its list.
+    async fn make_room(self: &Arc<Self>, id: &str) -> Result<()> {
+        let f = self.store.follow(id)?;
+        if f.keep <= 0 {
+            return Ok(());
+        }
+        let videos = self.store.follow_videos(id, usize::MAX >> 1)?;
+        let its = |v: &Video| self.store.job(&v.job).ok().filter(|j| j.status == JobStatus::Completed && j.options.follow == id);
+        let there: Vec<Job> = videos.iter().filter(|v| !v.kept && !v.job.is_empty()).filter_map(its).collect();
+        let old = there.get(f.keep as usize..).unwrap_or_default();
+        if old.is_empty() {
+            return Ok(());
+        }
+        let all = self.store.jobs()?;
+        for j in old {
+            let paths: HashSet<_> = j.resolved_paths.iter().collect();
+            let shared = all.iter().any(|o| o.id != j.id && o.resolved_paths.iter().any(|p| paths.contains(p)));
+            let moved = !disk::wait(|| paths.iter().any(|p| Path::new(p).is_file()));
+            if !(shared || moved || being_watched(j)) {
+                crate::log!("{}: deleting {} to keep {}", f.name, j.name(), f.keep);
+                self.remove(&j.id, true).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Left half-way, or opened and still in use a moment ago: the player says
+/// how far it is every few seconds.
+fn being_watched(j: &Job) -> bool {
+    !j.options.watched.is_empty() || (!j.options.fresh && now() - j.updated_at.timestamp() < 15 * 60)
+}
+
+async fn picture(l: &Listing) -> String {
+    let Ok(near) = Url::parse(&l.link) else { return String::new() };
+    // It's shown small, and YouTube has them in any size.
+    let url = l.picture.replace("=s900-", "=s176-");
+    if url.is_empty() { url } else { fetch_picture(&url, &near).await.unwrap_or_default() }
+}
+
+type This = State<Arc<Daemon>>;
+
+/// What the page asks for.
+pub(super) fn routes<S>(d: Arc<Daemon>) -> Router<S> {
+    Router::new()
+        .route("/api/follows", get(async |State(d): This| answer(&d, Ask::List).await).post(add))
+        .route("/api/follows/do", post(async |State(d): This, Input(ask): Input<Ask>| answer(&d, ask).await))
+        .route("/api/follows/{id}/picture", get(show_picture))
+        .with_state(d)
+}
+
+async fn answer(d: &Arc<Daemon>, ask: Ask) -> Reply {
+    let r = d.handle(Request { follow: Some(ask), ..Request::new(Cmd::Follow) }).await;
+    if r.ok { Ok(json(r.follows)) } else { Err(anyhow!("{}", r.error)).or_status(StatusCode::BAD_REQUEST) }
+}
+
+/// The form for a video, as far as it says how to follow.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Form {
+    #[serde(flatten)]
+    form: super::webapi::AddForm,
+    auto: Option<bool>,
+    keep: i64,
+    tell: Option<bool>,
+}
+
+async fn add(State(d): This, Input(f): Input<Form>) -> Reply {
+    let output = f.form.output.trim().to_string();
+    let reqs = super::webapi::AddForm { kind: "social".into(), ..f.form }.requests().await.or_status(StatusCode::BAD_REQUEST)?;
+    let Some(r) = reqs.into_iter().next() else { return Err(anyhow!("paste a link")).or_status(StatusCode::BAD_REQUEST) };
+    let output = if output.is_empty() { output } else { r.output };
+    let (auto, tell) = (f.auto.unwrap_or(true), f.tell.unwrap_or(true));
+    let add = Add { link: r.source, auto, format: r.format, keep: f.keep, tell, output, options: r.options };
+    answer(&d, Ask::Add(Box::new(add))).await
+}
+
+async fn show_picture(State(d): This, extract::Path(id): extract::Path<String>) -> Reply {
+    let f = d.store.follow(&id).or_status(StatusCode::NOT_FOUND)?;
+    let data = || {
+        let (kind, data) = f.picture.strip_prefix("data:")?.split_once(";base64,")?;
+        Some((kind.to_string(), BASE64_STANDARD.decode(data).ok()?))
+    };
+    let (kind, data) = data().context("it has none").or_status(StatusCode::NOT_FOUND)?;
+    Ok(([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "private, max-age=86400".into())], data).into_response())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{fs, os::unix::fs::PermissionsExt, sync::atomic::AtomicBool};
+
+    use super::{
+        super::tests::{Rig, body, rig, stuck_server},
+        *,
+    };
+
+    /// Stands in for yt-dlp: a channel's videos are the lines of a file.
+    const CHANNEL: &str = r#"#!/bin/sh
+dir=${0%/*}
+for link; do :; done
+echo "$*" >>"$dir/asked"
+if [ -e "$dir/down" ]; then echo 'ERROR: [site] K: The site is down; please report this issue on x' >&2; exit 1; fi
+printf '{"title": "K", "channel": "Kitchen Diaries", "entries": ['
+sep=
+while read -r id rest; do
+    printf '%s{"id": "%s", "url": "https://x.example/%s", "title": "Video %s" %s}' "$sep" "$id" "$id" "$id" "$rest"
+    sep=,
+done <"$dir/videos"
+echo ']}'
+"#;
+
+    struct Channel {
+        rig: Rig,
+        /// Holds the only place there is, so that nothing else starts.
+        _busy: crate::testutil::Server,
+        go: Arc<AtomicBool>,
+    }
+
+    impl Drop for Channel {
+        fn drop(&mut self) {
+            self.rig.stop.cancel();
+            self.go.store(true, Relaxed);
+        }
+    }
+
+    impl std::ops::Deref for Channel {
+        type Target = Rig;
+        fn deref(&self) -> &Rig {
+            &self.rig
+        }
+    }
+
+    impl Channel {
+        async fn new() -> Self {
+            let rig = rig().await;
+            let exe = rig.dir.path().join("yt-dlp");
+            fs::write(&exe, CHANNEL).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+            rig.follower.exe.set(exe).unwrap();
+            rig.set(|s| s.max_concurrent = 1);
+            let go = Arc::new(AtomicBool::new(false));
+            let busy = stuck_server(go.clone(), body(9)).await;
+            let first = Request { source: busy.url("/a"), output: rig.out("a").display().to_string(), ..Request::new(Cmd::AddUrl) };
+            assert!(rig.handle(first).await.ok);
+            Self { rig, _busy: busy, go }
+        }
+
+        fn has(&self, videos: &str) {
+            fs::write(self.dir.path().join("videos"), videos.replace(' ', "\n") + "\n").unwrap();
+        }
+
+        async fn start(&self, f: impl FnOnce(&mut Add)) -> View {
+            let output = self.out("").display().to_string();
+            let mut add = Add { link: "https://x.example/playlist/K".into(), output, ..Default::default() };
+            f(&mut add);
+            self.follow(Ask::Add(Box::new(add))).await.unwrap().remove(0)
+        }
+
+        async fn check(&self, id: &str) -> View {
+            self.follow(Ask::Check { id: id.into() }).await.unwrap().remove(0)
+        }
+
+        async fn change(&self, id: &str, to: Change) -> View {
+            self.follow(Ask::Change { id: id.into(), to }).await.unwrap().remove(0)
+        }
+
+        /// The videos that are waiting to be downloaded, oldest first.
+        fn queued(&self) -> Vec<String> {
+            let jobs = self.store.queued_jobs().unwrap();
+            jobs.iter().map(|j| j.source.rsplit('/').next().unwrap().to_string()).collect()
+        }
+
+        /// Has a video's download come to its end.
+        fn arrives(&self, video: &str) -> Job {
+            let all = self.store.jobs().unwrap();
+            let j = all.into_iter().find(|j| j.source.ends_with(&format!("/{video}")) && !j.options.follow.is_empty()).unwrap();
+            let path = self.out(&format!("{video}.mp4"));
+            fs::write(&path, video).unwrap();
+            let done = |j: &mut Job| {
+                j.status = JobStatus::Completed;
+                j.options.fresh = true;
+                j.resolved_paths = vec![path.display().to_string()];
+            };
+            self.store.modify_job(&j.id, done).unwrap()
+        }
+
+        fn files(&self) -> String {
+            ('1'..='6').filter(|v| self.out(&format!("{v}.mp4")).exists()).collect()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn new_videos_are_downloaded_and_older_ones_left_alone() {
+        let c = Channel::new().await;
+        c.has("2 1");
+        let f = c.start(|a| (a.format, a.options.cookies_from_browser) = ("-S res:720".into(), "firefox".into())).await;
+        assert_eq!((f.new, f.videos.len(), f.quality.as_str(), f.auto), (0, 0, "720p", true));
+        assert!(c.queued().is_empty(), "from before it was followed");
+        let again = c.follow(Ask::Add(Box::new(Add { link: f.link.clone(), ..Default::default() }))).await;
+        assert!(again.unwrap_err().to_string().contains("already"));
+
+        fs::write(c.dir.path().join("videos"), "5 , \"live_status\": \"is_upcoming\"\n4\n3\n2\n1\n").unwrap();
+        let mark = c.follower.mark();
+        let v = c.check(&f.id).await;
+        assert_eq!((v.new, c.queued()), (2, vec!["3".to_string(), "4".into()]), "the oldest first");
+        assert_ne!(c.follower.mark(), mark);
+        let j = &c.store.queued_jobs().unwrap()[0];
+        assert_eq!((j.format.as_str(), j.options.from.as_str(), j.name().as_str()), ("-S res:720", "K", "Video 3"));
+        assert_eq!((j.options.cookies_from_browser.as_str(), j.options.single), ("firefox", true));
+        assert_eq!(j.output, c.out("").display().to_string().trim_end_matches('/'));
+
+        // The premiere can be watched now. Nothing comes twice, not even
+        // what was taken off the list.
+        c.remove(&j.id, false).await.unwrap();
+        c.has("5 4 3 2 1");
+        assert_eq!((c.check(&f.id).await.new, c.queued()), (2, vec!["4".to_string(), "5".into()]));
+        let j = c.arrives("4");
+        c.seen(&j.id).unwrap();
+        let v = c.follow(Ask::List).await.unwrap().remove(0);
+        assert_eq!(
+            v.videos.iter().map(|v| (v.id.as_str(), v.new, v.job.is_empty())).collect::<Vec<_>>(),
+            [("5", true, false), ("4", false, false), ("3", false, true)]
+        );
+        let gone = c.follow(Ask::Remove { id: f.id.clone() }).await.unwrap();
+        assert_eq!((gone[0].name.as_str(), c.files().as_str(), c.store.follows().unwrap().len()), ("K", "4", 0));
+        assert!(c.follow(Ask::Check { id: f.id }).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_listed_until_asked_for() {
+        let c = Channel::new().await;
+        c.has("1");
+        let f = c.start(|a| a.auto = false).await;
+        c.has("3 2 1");
+        assert_eq!((c.check(&f.id).await.new, c.queued().len()), (2, 0));
+        let v = c.follow(Ask::Download { id: f.id.clone(), video: "2".into() }).await.unwrap().remove(0);
+        assert_eq!((v.new, c.queued()), (2, vec!["2".to_string()]));
+        c.follow(Ask::Download { id: f.id.clone(), video: "2".into() }).await.unwrap();
+        assert_eq!(c.queued().len(), 1, "twice");
+        assert_eq!(c.follow(Ask::Seen { id: f.id.clone() }).await.unwrap()[0].new, 0);
+        assert!(c.follow(Ask::Download { id: f.id, video: "1".into() }).await.is_ok(), "one from before");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn makes_room_by_deleting_only_its_own() {
+        let c = Channel::new().await;
+        c.has("0");
+        let f = c.start(|_| ()).await;
+        c.has("6 5 4 3 2 1 0");
+        c.check(&f.id).await;
+        let jobs: Vec<Job> = ["1", "2", "3", "4", "5", "6"].iter().map(|v| c.arrives(v)).collect();
+        // Another download has the first's file, the second is half
+        // watched, and the third is to be kept.
+        let mut other = Job::new("other".into(), JobType::Social, "https://x.example/1".into(), "/o".into());
+        other.resolved_paths = jobs[0].resolved_paths.clone();
+        other.status = JobStatus::Paused;
+        c.store.create_job(&mut other).unwrap();
+        c.store.modify_job(&jobs[1].id, |j| j.options.leave("2.mp4", 600.0, 1500.0)).unwrap();
+        c.follow(Ask::Keep { id: f.id.clone(), video: "3".into(), on: true }).await.unwrap();
+        c.change(&f.id, Change { keep: Some(1), ..Default::default() }).await;
+        assert_eq!(c.files(), "1236", "4 and 5 went");
+        assert!(c.store.job(&jobs[4].id).is_err() && c.store.job(&jobs[1].id).is_ok());
+
+        // Watched to its end just now, and a while ago.
+        c.store.modify_job(&jobs[1].id, |j| (j.options.watched, j.options.fresh) = (vec![], false)).unwrap();
+        c.check(&f.id).await;
+        assert_eq!(c.files(), "1236");
+        c.store.exec("UPDATE jobs SET updated_at = updated_at - 3600");
+        c.follow(Ask::Keep { id: f.id.clone(), video: "3".into(), on: false }).await.unwrap();
+        fs::rename(c.out("3.mp4"), c.out("mine.mp4")).unwrap();
+        c.check(&f.id).await;
+        assert_eq!((c.files().as_str(), c.out("mine.mp4").exists()), ("16", true));
+
+        // Only what's to be kept is downloaded at all.
+        c.has("9 8 7 6 5 4 3 2 1 0");
+        c.follow(Ask::Seen { id: f.id.clone() }).await.unwrap();
+        assert_eq!((c.check(&f.id).await.new, c.queued()), (1, vec!["9".to_string()]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn looks_when_its_time_and_less_often_when_it_fails() {
+        let c = Channel::new().await;
+        c.has("1");
+        let f = c.start(|_| ()).await;
+        let asked = || fs::read_to_string(c.dir.path().join("asked")).unwrap().lines().count();
+        let before = asked();
+        assert!((now() + EVERY..=now() + EVERY + SPREAD).contains(&f.due), "{}", f.due - now());
+        c.follow_now().await;
+        assert_eq!(asked(), before, "too soon");
+
+        fs::write(c.dir.path().join("down"), "").unwrap();
+        let due = |at: i64| drop(c.store.modify_follow(&f.id, |f| f.due = at).unwrap());
+        due(now() - 1);
+        c.follow_now().await;
+        let v = c.follow(Ask::List).await.unwrap().remove(0);
+        assert_eq!((asked(), v.error.as_str()), (before + 1, "The site is down"));
+        assert!(v.due - now() <= HOUR / 2, "{}", v.due - now());
+        due(now() + 400 * 24 * HOUR);
+        fs::remove_file(c.dir.path().join("down")).unwrap();
+        c.follow_now().await;
+        assert_eq!((asked(), c.follow(Ask::List).await.unwrap()[0].error.as_str()), (before + 2, ""), "the clock was wrong");
+
+        let waits: Vec<i64> = (1..9).map(|n| next(0, n)).collect();
+        assert!(waits[0] >= HOUR / 4 && waits[1] > waits[0] && *waits.iter().max().unwrap() <= 2 * EVERY + 2 * SPREAD, "{waits:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_premiere_is_found_again_later() {
+        let c = Channel::new().await;
+        c.has("1");
+        let f = c.start(|_| ()).await;
+        c.has("2 1");
+        c.check(&f.id).await;
+        let id = c.store.queued_jobs().unwrap()[0].id.clone();
+        let j = c
+            .store
+            .modify_job(&id, |j| (j.status, j.error_msg) = (JobStatus::Failed, "yt-dlp: [youtube] 2: Premieres in 3 hours".into()))
+            .unwrap();
+        assert_eq!(c.followed(&j), Some(false));
+        for _ in 0..400 {
+            if c.store.known_videos(&f.id).unwrap().len() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(c.queued().is_empty());
+        c.check(&f.id).await;
+        assert_eq!(c.queued(), ["2"]);
+    }
+}

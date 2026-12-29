@@ -2,7 +2,7 @@
 //! right for a release manifest and catastrophic for a 40GB file, so the
 //! two are built separately.
 
-use std::{error::Error, time::Duration};
+use std::{error::Error, net::IpAddr, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::{Bytes, BytesMut};
@@ -142,6 +142,52 @@ fn refused_http1(e: &reqwest::Error) -> bool {
 /// For a short, bounded exchange.
 pub fn client(timeout: Duration) -> Result<Client> {
     builder(false).timeout(timeout).build().context("building an HTTP client")
+}
+
+/// Whether an address is out on the internet, and not on this machine or
+/// the network it's in.
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => {
+            let [first, second, ..] = a.octets();
+            let carrier = first == 100 && second & 0xc0 == 64;
+            !(a.is_private() || a.is_loopback() || a.is_link_local() || a.is_multicast() || a.is_broadcast() || first == 0 || carrier)
+        }
+        IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(a) => is_public(a.into()),
+            None => !(a.is_loopback() || a.is_unspecified() || a.is_multicast() || a.is_unique_local() || a.is_unicast_link_local()),
+        },
+    }
+}
+
+fn literal(url: &Url) -> Option<IpAddr> {
+    url.host_str()?.trim_matches(['[', ']']).parse().ok()
+}
+
+/// Finds addresses, leaving out those at home.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let all = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let found: Vec<_> = all.filter(|a| is_public(a.ip())).collect();
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// Fetches something small from an address that came with someone else's
+/// file, which mustn't be used to reach what's on the user's own network.
+pub async fn get_public(url: &str, timeout: Duration) -> Result<Response> {
+    let url = Url::parse(url).context("invalid URL")?;
+    let refused = |u: &Url| !matches!(u.scheme(), "http" | "https") || literal(u).is_some_and(|ip| !is_public(ip));
+    if refused(&url) {
+        bail!("that address isn't on the internet");
+    }
+    let follow = Policy::custom(move |a| if a.previous().len() > 4 || refused(a.url()) { a.stop() } else { a.follow() });
+    let client = builder(false).timeout(timeout).redirect(follow).dns_resolver(std::sync::Arc::new(PublicOnly)).build()?;
+    client.get(url).send().await.map_err(plain)
 }
 
 /// Sends a request, failing if the headers don't arrive in time.
@@ -286,6 +332,28 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    #[tokio::test]
+    async fn what_is_at_home_is_left_alone() {
+        for home in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(!is_public(home.parse().unwrap()), "{home}");
+        }
+        assert!(is_public("93.184.216.34".parse().unwrap()) && is_public("2606:2800::1".parse().unwrap()));
+        for url in ["http://127.0.0.1:1/", "http://[::1]/", "file:///etc/passwd", "http://localhost:1/", "http://2130706433/"] {
+            assert!(get_public(url, Duration::from_secs(5)).await.is_err(), "{url}");
+        }
+    }
 
     #[test]
     fn cheapest_cipher_first() {

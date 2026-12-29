@@ -182,8 +182,9 @@ quietly "$CC" "${CFLAGS[@]}" -O2 -D_GNU_SOURCE -o "$LIB/libqjs.so" qjs.c engine.
 cd "$OUT/work"
 
 echo "ffmpeg..."
-# It never converts anything here. It joins streams and repairs what's
-# around them, for which it has to know what's in them.
+# It joins streams and repairs what's around them, for which it has to know
+# what's in them, and makes AAC of sound that Android can't play. Pictures
+# are never converted.
 archive="$(part ffmpeg.tar.xz)"
 tar -xJf "$archive"
 licence FFmpeg ffmpeg-*/LICENSE.md ffmpeg-*/COPYING.LGPLv2.1
@@ -195,12 +196,12 @@ ln -s "$LIB/libcrypto_python.so" openssl/libcrypto.so
 	--extra-cflags="-I$OUT/work/python/include" --extra-ldflags="-L$OUT/work/openssl -Wl,-z,max-page-size=16384" \
 	--enable-shared --disable-static --disable-autodetect --disable-debug --disable-doc --disable-ffplay --disable-avdevice \
 	--disable-everything --enable-openssl --enable-zlib \
-	--enable-protocol=concat,crypto,data,file,http,https,pipe,tcp,tls \
-	--enable-demuxer=aac,ac3,asf,ass,avi,concat,eac3,flac,flv,h264,hevc,hls,image2,matroska,mov,mp3,mpegps,mpegts,ogg,srt,wav,webvtt \
+	--enable-protocol=concat,crypto,data,file,http,https,pipe,rtmp,rtmps,rtp,tcp,tls,udp \
+	--enable-demuxer=aac,ac3,asf,ass,avi,concat,eac3,flac,flv,h264,hevc,hls,image2,matroska,mov,mp3,mpegps,mpegts,ogg,rtp,rtsp,srt,wav,webvtt \
 	--enable-muxer=aac,ac3,adts,ass,flac,flv,hls,image2,ipod,matroska,mov,mp3,mp4,mpegts,null,ogg,opus,srt,wav,webm,webvtt \
 	--enable-parsers --enable-bsfs \
-	--enable-decoder=aac,aac_latm,ac3,alac,ass,av1,eac3,flac,h264,hevc,mjpeg,movtext,mp3,opus,pcm_s16le,png,srt,ssa,subrip,vorbis,vp8,vp9,webp,webvtt \
-	--enable-encoder=ass,movtext,srt,ssa,subrip,webvtt &&
+	--enable-decoder=aac,aac_latm,ac3,alac,ass,av1,dca,eac3,flac,h264,hevc,mjpeg,mlp,movtext,mp1,mp2,mp3,mp3float,opus,pcm_bluray,pcm_dvd,pcm_s16be,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8,png,srt,ssa,subrip,truehd,vorbis,vp8,vp9,webp,webvtt,wmapro,wmav1,wmav2 \
+	--enable-filter=aformat,anull,aresample,atrim,null --enable-encoder=aac,ass,movtext,srt,ssa,subrip,webvtt &&
 	quietly make -j"$JOBS" ffmpeg ffprobe)
 cp ffmpeg-*/lib*/lib*.so "$LIB/"
 cp ffmpeg-*/ffmpeg "$LIB/libffmpeg.so"

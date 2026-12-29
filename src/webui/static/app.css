@@ -729,7 +729,10 @@ body[data-view=new] .toasts { top: calc(8px + var(--safe-t)); bottom: auto; }
 .p-head .gap { flex: 1 0 0; margin-left: 0; }
 .p-name { flex: 0 1 auto; min-width: 0; padding: 11px 20px; border-radius: 22px; overflow: hidden; font-weight: 660; line-height: 22px; text-overflow: ellipsis; white-space: nowrap; }
 .p-note { flex: none; padding: 11px 18px; border-radius: 22px; font-size: 15px; font-weight: 600; line-height: 22px; }
-@media (max-width: 699px) { .p-head > .p-note { position: absolute; left: 0; top: 54px; margin: 0; } }
+@media (max-width: 699px) {
+  .p-head > .p-note { position: absolute; left: 0; top: 54px; margin: 0; }
+  #p-mute { display: none; }   /* a phone has buttons for that */
+}
 .p-keys { position: absolute; left: 50%; top: 50%; display: flex; align-items: center; transform: translate(-50%, -50%); }
 .p-keys .rb { width: 68px; height: 68px; }
 .p-keys .rb .i { width: 36px; height: 36px; }
@@ -749,6 +752,13 @@ body[data-view=new] .toasts { top: calc(8px + var(--safe-t)); bottom: auto; }
 .p-bar .tube input::-webkit-slider-thumb { width: 30px; height: 30px; }
 .p-bar .tube input::-moz-range-thumb { width: 30px; height: 30px; }
 .hushed { cursor: none; }
+.p-small-says { display: none; }
+.elsewhere .p-stage video { opacity: 0; }   /* a browser says so as well, under the title */
+.elsewhere .p-small-says { position: absolute; z-index: 1; left: 0; right: 0; bottom: calc(110px + var(--safe-b)); display: block; font-weight: 600; text-align: center; }
+/* The app itself in a small window: the picture is all there is room for. */
+.player.small .p-head, .player.small .p-keys, .player.small .p-bar, .player.small .toast { display: none; }
+.player.small .p-cues { bottom: 6px; font-size: 13px; }
+.player.small .p-cover .i { width: 60%; height: 60%; }
 .player.hushed .p-head, .player.hushed .p-keys, .player.hushed .p-bar { opacity: 0; pointer-events: none; }
 .p-cues { position: absolute; left: 6%; right: 6%; bottom: calc(100px + var(--safe-b)); font-size: 22px; font-size: max(18px, min(4.6vmin, 38px)); font-weight: 600; line-height: 1.35; text-align: center; pointer-events: none; }
 .p-cues, .p-head { z-index: 2; }

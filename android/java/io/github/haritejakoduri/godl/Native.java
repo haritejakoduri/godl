@@ -56,4 +56,10 @@ final class Native {
 
     /** The downloads that have come to an end since the last call, as JSON. */
     static native String ended();
+
+    /** When to look for new videos of those that are followed, in Unix time, or 0. */
+    static native long followDue();
+
+    /** Looks for them if it's time to. Takes as long as that takes. */
+    static native void follow();
 }

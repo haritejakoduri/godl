@@ -491,7 +491,8 @@ for (const box of searches) {
 let feed = null;
 // What the other scripts want to hear: all of what the feed says each time,
 // and what the page was told when it opened.
-const onFeed = [], onStart = [];
+// `onNew` comes after the form for a new download was drawn.
+const onFeed = [], onStart = [], onNew = [];
 function leaveFeed() {
   if (feed) feed.close();
   feed = null;
@@ -862,7 +863,7 @@ function jobLine(j, wide) {
     case 'failed': return whyFailed(j, true);
     case 'seeding': return joined([sizeIs(j), j.upload > 0 ? 'uploading ' + rate(j.upload) : 'uploading']);
     case 'canceled': return sofar(j) || jobFrom(j);
-    default: return unseen(j) ? unseenLine(j) : joined([sortedTo(j), sizeIs(j), (j.note && j.note[0].toUpperCase() + j.note.slice(1).replace(/: .*/, '')) || ((j.fresh || !sizeIs(j)) && ago(j.ended || j.created))]);
+    default: return unseen(j) ? unseenLine(j) : joined([j.from ? 'from ' + j.from : sortedTo(j), sizeIs(j), (j.note && j.note[0].toUpperCase() + j.note.slice(1).replace(/: .*/, '')) || ((j.fresh || !sizeIs(j)) && ago(j.ended || j.created))]);
   }
 }
 const unseenLine = (j) => left(unseen(j)).replace(/ left$/, ' left to ') + (typeOf(jobName(j)) === 'note' ? 'hear' : 'watch');
@@ -874,7 +875,7 @@ const resumable = (j) => j.status === 'paused' || (j.status === 'failed' && j.do
 // The thing most likely wanted of a download: [action, label, pictogram].
 function nextStep(j) {
   switch (j.status) {
-    case 'active': return unpacking(j) ? ['pause', 'Stop unpacking', 'close'] : ['pause', 'Pause', 'pause'];
+    case 'active': return unpacking(j) ? ['pause', 'Stop unpacking', 'close'] : j.source.startsWith('tv:') ? ['pause', 'Stop recording', 'stop'] : ['pause', 'Pause', 'pause'];
     case 'queued': return ['resume', j.due ? 'Start now anyway' : 'Start now', 'play'];
     case 'seeding': return ['cancel', 'Stop uploading', 'stop'];
     case 'paused': return ['resume', 'Resume', 'play'];
@@ -1415,13 +1416,14 @@ function renderDetail() {
   set(D, 'error', j.status === 'failed' ? whyFailed(j) : '', (v) => { $('d-error').textContent = v; $('d-error').hidden = !v; });
 
   const step = nextStep(j), opens = phoneFile(j), shares = phoneFiles(j).length > 0, plays = playable(j, D.data && D.data.files);
-  set(D, 'acts', [j.status, step && step.join(), opens, shares, plays, unseen(j) > 0].join('|'), () => {
+  set(D, 'acts', [j.status, step && step.join(), opens, shares, plays, unseen(j) > 0, mine.list.length > 0].join('|'), () => {
     const acts = [];
     if (plays) acts.push(act(unseen(j) ? 'Go on' : kind === 'note' ? 'Play' : ready(j) ? 'Watch' : 'Watch now', 'play', () => play(now())));
     if (opens) acts.push(act('Open', 'open', () => openFile(phoneFile(now()))));
     if (shares) acts.push(act('Share', 'share', () => shareFiles(phoneFiles(now()))));
     if (step && j.status !== 'canceled') acts.push(act(step[1], step[2] === 'play' && plays ? 'download' : step[2], () => jobAction([id], step[0])));
     if (j.status === 'canceled' || (j.status === 'completed' && acts.length < 2)) acts.push(act('Download again', 'retry', () => jobAction([id], 'retry')));
+    if (mine.list.length && sendable(j)) { const b = act('Send', 'send', () => sendJob(now())); b.classList.add('to-device'); acts.push(b); }
     acts.push(act('Remove', 'trash', () => jobAction([id], 'remove')));
     $('d-acts').replaceChildren(...acts);
   });
@@ -1959,6 +1961,7 @@ function renderNew() {
   $('new-does').textContent = 'Download' + ({ wifi: ' on Wi-Fi', tonight: evening ? ' tonight' : ' at ' + clockTime(startTime('tonight')), time: at ? ' ' + says : ' later' }[start] || '') + what + (size > 0 && start !== 'time' ? ' · ' + bytes(size) : '');
   $('new-submit').disabled = !!on && !on.length;
   $('new-watch').hidden = !(kind === 'social' && one && !(of && of.count > 1));
+  onNew.forEach((hear) => hear());
 }
 
 document.querySelectorAll('#new-kind button').forEach((b) => b.addEventListener('click', () => {
@@ -2792,13 +2795,13 @@ function endPlayer() {
 // Taking the address away drops the connection, which stops godl's ffmpeg.
 function reset() {
   Object.assign(P, { id: null, info: null, plays: false, direct: false, offset: 0, audio: 0, subs: -1, cues: null, seeking: false, told: 0 });
-  video.pause();
+  halt();
   video.removeAttribute('src');
   video.load();
   applyCues();
   showTime();
   playerWait('');
-  $('player').className = 'player';
+  $('player').className = 'player' + (P.req && P.req.kind === 'channel' ? ' live' : '');
   $('p-fallback').hidden = $('p-ext').hidden = $('p-audio-wrap').hidden = $('p-subs-wrap').hidden = $('p-note').hidden = true;
 }
 
@@ -2857,15 +2860,18 @@ async function startSession() {
   $('p-subs-wrap').hidden = r.subs.length === 0;
   showTime();
   showArriving();
+  if (r.live) { tuneIn(); return; }
 
   const v = r.video;
   // Of a file as it is, the browser says itself if it can't.
-  P.plays = !v || (v.mime ? video.canPlayType(v.mime) !== '' || !!(window.MediaSource && MediaSource.isTypeSupported(v.mime)) : r.direct);
+  P.plays = !v || (v.mime ? video.canPlayType(v.mime) !== '' || !!(window.MediaSource && MediaSource.isTypeSupported(v.mime)) || (r.direct && !!state.info.android) : r.direct);
   if (!P.plays) {
     showFallback(browserName() + ' can’t show ' + v.codec.toUpperCase() + ' video', 'godl doesn’t convert video, but another app can play it as it is.', true);
     return;
   }
-  const at = r.at || keptPlace();
+  // Back from the TV, it goes on from there.
+  const at = req.from || r.at || keptPlace();
+  delete req.from;
   P.told = at;
   if (at) toast('Going on from ' + clock(at));
   load(at);
@@ -2879,6 +2885,7 @@ function trackLabel(t, fallback) {
 
 async function load(t) {
   const id = P.id;
+  if (P.info.live) { tuneIn(); return; }
   if (P.direct) {
     P.offset = 0;
     video.src = 'api/play/' + id + '/file';
@@ -2934,7 +2941,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) keepP
 // ---------- its controls ----------
 
 const now = () => P.offset + (video.currentTime || 0);
-const duration = () => (P.info && P.info.duration) || (isFinite(video.duration) ? video.duration : 0);
+const duration = () => (P.info && P.info.duration) || (isFinite(video.duration) && !(P.info && P.info.live) ? video.duration : 0);
 
 function showTime(t = now()) {
   const d = duration(), bar = $('p-seek');
@@ -2968,6 +2975,7 @@ video.addEventListener('timeupdate', () => { if (!P.seeking) showTime(); });
 video.addEventListener('error', async () => {
   const src = video.getAttribute('src');
   if (!src || $('player').hidden) return;
+  if (P.info && P.info.live) { fellOff(); return; }
   P.plays = false;
   // The browser doesn't say why, but asking for it again may.
   let why = '';
@@ -2983,6 +2991,7 @@ video.addEventListener('error', async () => {
 const browserName = () => (state.info.android ? 'This app' : 'This browser');
 // An album plays through.
 video.addEventListener('ended', () => {
+  if (P.info && P.info.live) { fellOff(); return; }
   keepPlace();
   const next = P.files[P.files.indexOf(thisFile()) + 1];
   if (P.info && !P.info.video && next) playFile(next.file);
@@ -2993,7 +3002,7 @@ $('p-seek').addEventListener('input', () => { P.seeking = true; showTime(dragged
 $('p-seek').addEventListener('change', () => { P.seeking = false; seekTo(dragged()); });
 
 function seekTo(t) {
-  if (!P.plays) return;
+  if (!P.plays || P.info.live) return;
   const d = duration();
   t = Math.max(0, d ? Math.min(t, d - 0.5) : t);
   if (P.direct) { video.currentTime = t; return; }
@@ -3009,10 +3018,18 @@ const skip = (s) => seekTo(now() + s);
 $('p-rew').addEventListener('click', () => skip(-10));
 $('p-fwd').addEventListener('click', () => skip(10));
 
+// Has it pause, which the browser may also do by itself.
+let halted = 0;
+function halt() {
+  halted = performance.now();
+  video.pause();
+}
 function playPause() {
   if (!P.plays) return;
+  // Live goes on from now, and not from where it was left.
+  if (P.info.live && video.paused) { tuneIn(); return; }
   if (video.ended) seekTo(0);
-  if (video.paused) video.play().catch(() => {}); else video.pause();
+  if (video.paused) video.play().catch(() => {}); else halt();
 }
 $('p-play').addEventListener('click', playPause);
 $('p-audio').addEventListener('change', (e) => { P.audio = +e.target.value; load(now()); });
@@ -3195,7 +3212,7 @@ $('p-ext').addEventListener('click', () => {
 // what else can be done if it did open.
 async function showFallback(title, why, links) {
   const id = P.id, android = state.info.android;
-  video.pause();
+  halt();
   playerWait('');
   $('p-reason').textContent = title;
   $('p-why').textContent = why;
@@ -3224,7 +3241,7 @@ async function showFallback(title, why, links) {
   const first = android ? button('Choose an app', 'open', () => openFile(url), 'cta')
     : isPhone() ? el('a', { class: 'cta', href: 'vlc://' + url }, icon('open'), 'Open in VLC') : null;
   const rest = [
-    !r.download ? button('Download it with godl', 'download', saveLink)
+    r.live ? null : !r.download ? button('Download it with godl', 'download', saveLink)
       : !android ? el('a', { class: 'chip', href: r.download, download: '' }, icon('download'), 'Save it on this device') : null,
     P.plays ? button('Back to the video', 'back', closeLayer) : null,
   ].filter(Boolean);

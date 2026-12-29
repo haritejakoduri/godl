@@ -329,3 +329,187 @@ async fn the_new_download_form() {
         assert!(bad.requests().await.is_err(), "{why}");
     }
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn following_from_the_page() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let rig = rig().await;
+    let b = web(&rig).await;
+    let face = testutil::serve(|r| Reply::file(&r, &b"face"[..].into())).await;
+    let exe = rig.dir.path().join("yt-dlp");
+    let list = json!({ "title": "K - Videos", "channel": "K", "thumbnails": [{ "url": face.url("/k.png"), "id": "avatar" }],
+        "entries": [{ "id": "1", "url": "https://x.example/1", "title": "One" }] });
+    fs::write(&exe, format!("#!/bin/sh\necho '{list}'\n")).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    rig.follower.exe.set(exe).unwrap();
+
+    let link = face.url("/playlist/k");
+    let (status, f) = b.call("POST", "/api/follows", json!({ "links": [link], "preset": "720p", "keep": 10 })).await;
+    assert!(status == 200 && f[0]["quality"] == "720p" && f[0]["keep"] == 10 && f[0]["auto"] == true && f[0]["tell"] == true, "{f}");
+    let (status, again) = b.call("POST", "/api/follows", json!({ "links": [link] })).await;
+    assert!(status == 400 && again["error"].as_str().unwrap().contains("already"), "{again}");
+    assert_eq!(b.call("POST", "/api/follows", json!({ "links": [] })).await.0, 400);
+
+    let id = &f[0]["id"];
+    let (_, f) = b.call("POST", "/api/follows/do", json!({ "do": "change", "id": id, "auto": false, "format": "" })).await;
+    assert!(f[0]["auto"] == false && f[0]["quality"] == "best" && f[0]["keep"] == 10, "{f}");
+    assert_eq!(b.call("GET", "/api/follows/nobody/picture", Value::Null).await.0, 404);
+    assert_eq!(b.call("POST", "/api/follows/do", json!({ "do": "change", "id": id, "keep": -1 })).await.0, 400);
+    assert_eq!(b.call("POST", "/api/follows/do", json!({ "do": "remove", "id": id })).await.0, 200);
+    assert_eq!(b.call("GET", "/api/follows", Value::Null).await.1, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_on_the_tv() {
+    let rig = rig().await;
+    let w = web(&rig).await;
+    assert_eq!(w.call("DELETE", "/api/cast", Value::Null).await, (200, json!({ "was": null })));
+    let (status, r) = w.call("POST", "/api/cast/do", json!({ "do": "seek", "to": 12 })).await;
+    assert_eq!((status, r["error"].as_str().unwrap()), (502, "nothing is on the TV"));
+    assert_eq!(w.call("POST", "/api/cast/do", json!({ "do": "explode" })).await.0, 400);
+    assert_eq!(w.call("POST", "/api/cast", json!({ "tv": "x" })).await.0, 409);
+    assert_eq!(
+        w.call("POST", "/api/cast", json!({ "tv": "x", "session": "gone", "at": 3.5, "subs": null, "title": "t", "play": {} })).await.0,
+        404
+    );
+    let feed: Value = serde_json::from_slice(&rig.web_payload()).unwrap();
+    assert_eq!(feed["cast"], Value::Null);
+    let r = reqwest::Client::new().get(format!("{}/api/cast/tvs", w.base)).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_daemons_connect_and_send_from_the_page() {
+    let (a, b) = (rig().await, rig().await);
+    for r in [&a, &b] {
+        r.start_devices().await;
+    }
+    let (pa, pb) = (web(&a).await, web(&b).await);
+    let post = async |p: &Browser, path: &str, body: Value| {
+        let (status, v) = p.call("POST", path, body).await;
+        assert_eq!(status, 200, "{path}: {v}");
+        v
+    };
+    assert_eq!(pa.call("PUT", "/api/devices", json!({ "name": "Phone" })).await.0, 200);
+    assert_eq!(pb.call("PUT", "/api/devices", json!({ "name": "Laptop", "on": true })).await.0, 200);
+    let port = b.devices.view().port;
+    post(&pa, "/api/devices/pair", json!({ "address": format!("127.0.0.1:{port}") })).await;
+    let start = Instant::now();
+    while b.devices.view().pairing.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    for p in [&pa, &pb] {
+        post(p, "/api/devices/same", json!({ "yes": true })).await;
+    }
+    while a.devices.view().list.is_empty() || b.devices.view().list.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let to = a.devices.view().list[0].id.clone();
+
+    // A photo from the browser, and a finished download.
+    let up = reqwest::Client::new().post(format!("{}/api/devices/{to}/upload?name=..%2FIMG%201.jpg", pa.base));
+    let r = up.header("cookie", &pa.cookie).body("pixels").send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let srv = file_server(body(1000)).await;
+    let added = post(&pa, "/api/jobs", json!({ "type": "url", "links": [srv.url("/f.bin")], "output": a.out("f.bin") })).await;
+    let id = added["started"][0].as_str().unwrap().to_string();
+    a.completed(&id).await;
+    post(&pa, &format!("/api/devices/{to}/send"), json!({ "jobs": [id], "links": [{ "url": srv.url("/linked.bin") }] })).await;
+    let here = |n: &str| b.out(n).exists();
+    while !(here("IMG 1.jpg") && here("f.bin") && here("linked.bin")) || b.snapshot().iter().any(|v| !v.job.status.finished()) {
+        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", b.devices.view().moves);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let jobs = b.snapshot();
+    let photo = jobs.iter().find(|v| v.job.source == "Phone:/IMG 1.jpg").expect("listed like a download");
+    assert_eq!((photo.job.status, photo.job.bytes_done, photo.job.options.fresh), (JobStatus::Completed, 6, true));
+    let feed: Value = serde_json::from_slice(&b.web_payload()).unwrap();
+    assert_eq!(feed["devices"]["list"][0]["name"], "Phone");
+    assert!(feed["devices"]["moves"].as_array().unwrap().len() >= 3);
+    // Playing, opening and removing go by where it is.
+    let r = b.handle(Request { purge: true, ..Request::job(Cmd::Remove, &photo.job.id) }).await;
+    assert!(r.ok && !here("IMG 1.jpg"), "{}", r.error);
+
+    let (status, _) = pa.call("DELETE", &format!("/api/devices/{to}"), Value::Null).await;
+    assert_eq!((status, a.devices.view().list.len()), (200, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_button_can_add_downloads_and_no_more() {
+    let rig = rig().await;
+    rig.start_devices().await;
+    let page = web(&rig).await;
+    const EXT: &str = "chrome-extension://abcdefghijklmnop";
+    let ask = async |path: &str, origin: &str, token: &str, body: Value| {
+        let mut r = reqwest::Client::new().post(format!("{}{path}", page.base)).json(&body);
+        if !origin.is_empty() {
+            r = r.header("origin", origin);
+        }
+        if !token.is_empty() {
+            r = r.bearer_auth(token);
+        }
+        let r = r.send().await.unwrap();
+        (r.status().as_u16(), r.json::<Value>().await.unwrap_or_default())
+    };
+    let name = json!({ "name": "Chrome" });
+    // Nobody else gets in here, and it gets in nowhere else.
+    for origin in ["", "https://evil.example", "null", &page.base] {
+        assert_eq!(ask("/button/connect", origin, "", name.clone()).await.0, 403, "{origin:?}");
+    }
+    assert_eq!(ask("/api/jobs", EXT, "", json!({})).await.0, 403);
+    assert_eq!(ask("/button/state", EXT, "", json!({})).await.0, 401);
+
+    let (status, asked) = ask("/button/connect", EXT, "", name.clone()).await;
+    assert_eq!(status, 200);
+    assert_eq!(ask("/button/connect", EXT, "", name.clone()).await.0, 429, "again at once");
+    let waiting = json!({ "ask": asked["ask"] });
+    assert_eq!(ask("/button/connected", EXT, "", waiting.clone()).await.1["answer"], "wait");
+    let feed: Value = serde_json::from_slice(&rig.web_payload()).unwrap();
+    assert_eq!(feed["devices"]["ask"], json!({ "name": "Chrome", "number": asked["number"] }));
+    assert!(!feed.to_string().contains(asked["ask"].as_str().unwrap()));
+    assert_eq!(page.call("POST", "/api/button/same", json!({ "yes": true })).await.0, 200);
+    // Not for another extension that has got hold of the question.
+    assert_eq!(ask("/button/connected", "chrome-extension://other", "", waiting.clone()).await.1["answer"], "no");
+    let yes = ask("/button/connected", EXT, "", waiting.clone()).await.1;
+    let token = yes["token"].as_str().unwrap().to_string();
+    assert_eq!(ask("/button/connected", EXT, "", waiting).await.1["answer"], "no", "given out once");
+
+    assert_eq!(ask("/button/state", EXT, &token, json!({})).await, (200, json!({ "devices": [], "video": false })));
+    assert_eq!(ask("/button/state", "chrome-extension://other", &token, json!({})).await.0, 401);
+    assert_eq!(ask("/api/state", EXT, &token, json!({})).await.0, 403);
+    let srv = file_server(body(500)).await;
+    let add = |url: &str| json!({ "link": { "url": url, "title": "x" } });
+    assert_eq!(ask("/button/add", EXT, &token, add(&srv.url("/clip.bin"))).await.0, 200);
+    let id = rig.snapshot()[0].job.id.clone();
+    assert_eq!(rig.completed(&id).await.output, paths::to_string(&rig.out("clip.bin")));
+    assert_eq!(ask("/button/add", EXT, &token, add("/etc/passwd")).await.0, 400);
+
+    let id = rig.devices.view();
+    let id = serde_json::to_value(id).unwrap()["buttons"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(page.call("DELETE", &format!("/api/button/{id}"), Value::Null).await.0, 200);
+    assert_eq!(ask("/button/state", EXT, &token, json!({})).await.0, 401);
+
+    // Open to other devices, it's only here, and not where they can reach.
+    let mut s = rig.settings();
+    (s.webui_network, s.webui_username, s.webui_password) = (true, "me".into(), "secret".into());
+    // Below those the system hands out to anyone.
+    let free = |p: &u16| [*p, p + 2].iter().all(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok());
+    let port = std::iter::repeat_with(|| rand::random_range(20_000..32_000)).find(free).unwrap();
+    s.webui_port = port.into();
+    assert!(rig.apply_settings(s).await.is_ok());
+    let at =
+        |port: u16| reqwest::Client::new().post(format!("http://127.0.0.1:{port}/button/state")).header("origin", EXT).json(&json!({}));
+    let r = at(port).send().await.unwrap();
+    assert_eq!((r.status().as_u16(), &r.text().await.unwrap()[..]), (401, "unauthorized\n"));
+    let r = at(port + 2).send().await.unwrap();
+    assert!(r.text().await.unwrap().contains("connect the button"));
+
+    // Its browser asks first.
+    let r =
+        reqwest::Client::new().request(reqwest::Method::OPTIONS, format!("http://127.0.0.1:{}/button/add", port + 2)).header("origin", EXT);
+    let r = r.send().await.unwrap();
+    assert_eq!((r.status().as_u16(), &r.headers()["access-control-allow-origin"]), (204, &EXT.parse().unwrap()));
+}

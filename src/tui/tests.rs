@@ -805,7 +805,7 @@ fn videos_come_in_the_qualities_they_have() {
     let link = "https://youtube.com/watch?v=1&list=2";
     let video = |single, lines, count| {
         let sizes = [("best", 900 << 20), ("720p", 5 << 20)].into();
-        let p = Preview { name: "A talk".into(), duration: 3900.0, live: false, count, lines, sizes, picture: String::new() };
+        let p = Preview { name: "A talk".into(), duration: 3900.0, live: false, count, lines, sizes, ..Default::default() };
         Answer::Video { link: link.into(), single, found: Ok(p) }
     };
     let mut ui = adding(Settings::default());

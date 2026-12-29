@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::{
+    cast::{Phase, Showed},
     daemon::protocol::{Cmd, JobView},
     format, paths,
     store::{Job, JobStatus},
@@ -86,6 +87,22 @@ fn capital(s: &str) -> String {
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
+impl Status {
+    /// With what's playing on the TV, which the phone hands over.
+    pub fn with_tv(mut self, on: Option<Showed>) -> Self {
+        let Some(s) = on.filter(|s| s.phase != Phase::Failed) else { return self };
+        let tv = format!("On {}", s.tv.name);
+        if self.busy == 0 {
+            (self.title, self.text) = (tv, s.title);
+        } else {
+            self.text = [self.text, tv].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+        }
+        self.busy += 1;
+        self.waits = 0;
+        self
+    }
+}
+
 /// As the page says it of one in its list.
 fn wait(seconds: u64) -> String {
     if seconds < 100 { format!("{seconds} s") } else { format!("{} min", (seconds + 30) / 60) }
@@ -106,6 +123,8 @@ pub struct Ended {
     pub main: String,
     /// Whether that's something to watch or listen to.
     pub plays: bool,
+    /// It's not a download but new videos that are only listed.
+    pub listed: bool,
 }
 
 /// `files` are those it made, with their sizes.
@@ -121,9 +140,16 @@ pub fn ended(job: &Job, files: &[(PathBuf, i64)], tell: bool) -> Ended {
         text,
         tell,
         plays: is_media(&main),
+        listed: false,
         main,
         files: files.into_iter().map(|(p, _)| p).collect(),
     }
+}
+
+/// New videos of a channel that aren't downloaded by themselves.
+pub fn listed(id: &str, title: String, text: String) -> Ended {
+    let main = String::new();
+    Ended { id: format!("follow-{id}"), failed: false, title, text, tell: true, files: vec![], main, plays: false, listed: true }
 }
 
 /// What "Try again" is for one that failed: it goes on if part of it is
@@ -137,6 +163,17 @@ pub fn again(job: &Job) -> Cmd {
 mod tests {
     use super::*;
     use crate::store::JobType;
+
+    #[test]
+    fn what_is_on_the_tv_keeps_the_app_going() {
+        let on = |phase| Some(Showed::made_up("Bedroom TV", "Dawn.mkv", phase));
+        let idle = status(&[], None).with_tv(on(Phase::Paused));
+        assert_eq!((idle.busy, idle.title.as_str(), idle.text.as_str()), (1, "On Bedroom TV", "Dawn.mkv"));
+        let both = status(&[view("a.iso", JobStatus::Queued, 0)], None).with_tv(on(Phase::Playing));
+        assert_eq!((both.busy, both.text.as_str()), (2, "On Bedroom TV"));
+        assert_eq!(both.waits, 0, "nor may the phone sleep");
+        assert_eq!(status(&[], None).with_tv(on(Phase::Failed)).busy, 0);
+    }
 
     fn job(name: &str, status: JobStatus) -> Job {
         let mut j = Job::new(name.into(), JobType::Url, format!("https://a.example/{name}"), format!("/x/Films/{name}"));

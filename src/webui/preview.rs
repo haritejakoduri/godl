@@ -12,7 +12,7 @@ use super::{
     link::{Format, Page},
     media,
 };
-use crate::{httpx, urlname};
+use crate::{follow, httpx, urlname};
 
 /// Of a long list, only so many are looked at.
 const LISTED: usize = 100;
@@ -35,6 +35,28 @@ pub struct Preview {
     pub sizes: BTreeMap<&'static str, i64>,
     /// As a data URI, or empty.
     pub picture: String,
+    /// The channel or playlist whose new videos could be followed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Whose>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Whose {
+    pub name: String,
+    /// Empty if it's the link itself.
+    pub link: String,
+}
+
+/// A list can be followed if it's one that grows, and not the parts of a
+/// post; a video by whoever it's from.
+fn whose(y: &Page, link: &str) -> Option<Whose> {
+    let first = |a: &String, b: &String| if a.is_empty() { b.clone() } else { a.clone() };
+    let by = |p: &Page| Whose { name: first(&p.channel, &p.uploader), link: first(&p.channel_url, &p.uploader_url) };
+    if !y.entries.is_empty() && (follow::is_playlist(link) || follow::is_channel(link) || !y.channel_url.is_empty()) {
+        let name = if follow::is_playlist(link) { first(&y.title, &y.channel) } else { first(&by(y).name, &y.title) };
+        return Some(Whose { name, link: String::new() });
+    }
+    Some(by(y.entries.first().unwrap_or(y))).filter(|w| !w.name.is_empty() && !w.link.is_empty())
 }
 
 /// Asks yt-dlp about `link` without downloading it. `args` are the ones the
@@ -47,7 +69,8 @@ pub async fn preview(ytdlp: &Path, link: &str, args: Vec<String>, picture: bool)
     all.push(link.into());
     let page: Page = serde_json::from_slice(&media::run(ytdlp, all).await?).context("reading yt-dlp's answer")?;
     let pictures = if picture { pictures(&page) } else { vec![] };
-    let mut p = describe(page);
+    let follow = whose(&page, link);
+    let mut p = Preview { follow, ..describe(page) };
     let near = Url::parse(link)?;
     for url in pictures {
         if let Some(found) = fetch(&url, &near).await {
@@ -79,7 +102,7 @@ fn describe(mut y: Page) -> Preview {
         0.0
     };
     let lines = best(&y).map_or(0.0, Format::lines) as i64;
-    Preview { duration, live: y.is_live, count, lines, sizes: sizes(&y), name: y.title, picture: String::new() }
+    Preview { duration, live: y.is_live, count, lines, sizes: sizes(&y), name: y.title, ..Default::default() }
 }
 
 /// The formats with a picture, or that may have one, from worst to best as
@@ -142,7 +165,7 @@ fn pictures(y: &Page) -> Vec<String> {
 }
 
 /// A picture as a data URI. `near` is where the link itself leads.
-async fn fetch(url: &str, near: &Url) -> Option<String> {
+pub async fn fetch(url: &str, near: &Url) -> Option<String> {
     let url = Url::parse(url).ok()?;
     if !outside(&url) && url.host() != near.host() {
         return None;
@@ -220,6 +243,18 @@ mod tests {
         let one = r#"{"title": "Post", "entries": [{"title": "", "duration": 9, "formats": [{"vcodec": "avc1", "height": 480, "filesize": 7}]}]}"#;
         let p = describe(page(one));
         assert_eq!((p.name.as_str(), p.count, p.duration, p.lines, p.sizes["best"]), ("Post", 1, 9.0, 480, 7));
+    }
+
+    #[test]
+    fn whose_it_is() {
+        let is = |json: &str, link: &str| whose(&page(json), link).map_or(String::new(), |w| format!("{}@{}", w.name, w.link));
+        let video = r#"{"title": "Soup", "channel": "K", "channel_url": "https://x/K", "uploader": "k1"}"#;
+        assert_eq!(is(video, "https://x/watch?v=1"), "K@https://x/K");
+        let list = r#"{"title": "Slow Trains", "channel": "K", "entries": [{"title": "1"}]}"#;
+        assert_eq!(is(list, "https://youtube.com/playlist?list=1"), "Slow Trains@");
+        let post = r#"{"title": "Post", "entries": [{"uploader": "k", "uploader_url": "https://x/k"}, {}]}"#;
+        assert_eq!(is(post, "https://x/p/1"), "k@https://x/k");
+        assert_eq!(is(r#"{"uploader": "k"}"#, "https://x/1"), "", "with nowhere to look");
     }
 
     #[test]

@@ -71,6 +71,9 @@ impl Daemon {
     }
 
     async fn run_url(self: &Arc<Self>, j: &Job, rt: &Arc<Runtime>) -> Result<()> {
+        if j.options.channel != 0 {
+            return self.run_recording(j, rt).await;
+        }
         // Read now rather than when the job was added, so a resume picks
         // up an updated cookies file.
         let headers = reqhdr::HeaderSet::build(&j.options.headers, &j.options.cookies_file)?;
@@ -211,6 +214,8 @@ impl Daemon {
     async fn download_social(&self, j: &Job, rt: &Runtime) -> Result<()> {
         let emit = |line: &str| self.log(&j.id, line);
         let exe = ytdlp::ensure(&emit).await?;
+        // Whether any of it was downloaded by this, or was there before.
+        let ours = AtomicBool::new(!j.options.begun.is_empty() || !j.resolved_paths.is_empty());
         let mut cmd = Command::new(exe);
         cmd.args(self.ytdlp_args(j).await).arg(&j.source);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -231,6 +236,7 @@ impl Daemon {
                 }
             } else {
                 if let Some(path) = begun(line) {
+                    ours.store(true, Ordering::Relaxed);
                     let _ = self.store.begin_file(&j.id, path);
                 } else if let Some(e) = ytdlp_error(line) {
                     *error.lock().unwrap() = e.into();
@@ -250,6 +256,9 @@ impl Daemon {
         // Its progress counts one stream at a time, and nothing at all if
         // the file was already there. What's on disk is the truth.
         let size = saved_size(&saved)?;
+        if !ours.into_inner() {
+            self.keep_followed(j);
+        }
         let mut l = rt.live.lock().unwrap();
         (l.done, l.total) = (size, size);
         Ok(())

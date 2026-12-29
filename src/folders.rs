@@ -499,13 +499,13 @@ fn hidden(dir: &Path, name: &str, m: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         const HIDDEN_OR_SYSTEM: u32 = 2 | 4;
-        return std::os::windows::fs::MetadataExt::file_attributes(m) & HIDDEN_OR_SYSTEM != 0;
+        std::os::windows::fs::MetadataExt::file_attributes(m) & HIDDEN_OR_SYSTEM != 0
     }
     #[cfg(target_os = "macos")]
     {
         const HIDDEN: u32 = 0x8000;
         // To people, an app is no folder.
-        return std::os::macos::fs::MetadataExt::st_flags(m) & HIDDEN != 0 || lower.ends_with(".app") || lower.ends_with(".photoslibrary");
+        std::os::macos::fs::MetadataExt::st_flags(m) & HIDDEN != 0 || lower.ends_with(".app") || lower.ends_with(".photoslibrary")
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {

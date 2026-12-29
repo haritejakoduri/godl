@@ -963,6 +963,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn files_in(zip: Bytes) -> Vec<String> {
         let z = zip::ZipArchive::new(io::Cursor::new(zip)).unwrap();
         z.file_names().map(|n| n.unwrap().to_string()).collect()

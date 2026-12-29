@@ -142,7 +142,7 @@ impl Daemon {
         let until = if j.options.until > 0 { j.options.until } else { began + LONGEST };
         rt.set_phase(if j.options.until > 0 { format!("recording until {}", clock(until)) } else { "recording".into() });
         if let Some(dir) = part.parent() {
-            disk::wait(|| std::fs::create_dir_all(dir)).with_context(|| format!("creating {}", dir.display()))?;
+            crate::folders::create(dir)?;
         }
         let mut file = tokio::fs::File::options().create(true).append(true).open(&part).await.context("creating the recording")?;
         let mut had = file.metadata().await?.len() as i64;

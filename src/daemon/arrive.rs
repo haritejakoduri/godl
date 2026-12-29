@@ -14,7 +14,7 @@ use super::{
     queue::{Runtime, UNPACKING},
 };
 use crate::{
-    canceled, disk, kinds, paths, social,
+    canceled, disk, folders, kinds, paths, social,
     store::{Job, JobType, Settings},
     unpack,
 };
@@ -24,12 +24,23 @@ use crate::{
 const MOST_ARCHIVES: usize = 3;
 
 impl Daemon {
+    /// Where downloads go unless told otherwise.
     pub(super) fn downloads(&self) -> Result<PathBuf> {
-        #[cfg(test)]
-        if let Some(d) = self.downloads.get() {
-            return Ok(d.clone());
+        let set = self.settings.read().unwrap().download_dir.clone();
+        let dir = if set.is_empty() { self.usual_downloads()? } else { set.into() };
+        // For it to be there to look at. What downloads makes it, too.
+        if disk::wait(|| !dir.exists()) {
+            let _ = folders::create(&dir);
         }
-        paths::downloads_dir()
+        Ok(dir)
+    }
+
+    /// The same as long as no other folder is set.
+    pub(super) fn usual_downloads(&self) -> Result<PathBuf> {
+        #[cfg(test)]
+        return Ok(self.downloads.get().cloned().unwrap_or_else(|| self.data_dir.join("usual")));
+        #[cfg(not(test))]
+        paths::usual_downloads_dir()
     }
 
     /// Gives a new job the folder of its kind, if downloads are sorted and it
@@ -66,7 +77,7 @@ impl Daemon {
         let unpacks = s.unpack && files.len() == 1 && unpack::is_archive(Path::new(files[0].0));
         let kind = kinds::of_most(files).filter(|_| !unpacks);
         let to = kind.map_or_else(|| j.output.clone().into(), |k| kinds::folder(k, &s.sort_folders, Path::new(&j.output)));
-        disk::wait(|| std::fs::create_dir_all(&to)).with_context(|| format!("creating {}", to.display()))?;
+        folders::create(&to)?;
         self.store.modify_job(&j.id, |j| {
             j.output = paths::to_string(&to);
             j.options.sort = false;

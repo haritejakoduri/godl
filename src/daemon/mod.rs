@@ -5,6 +5,7 @@ mod arrive;
 mod casting;
 pub mod client;
 mod devices;
+mod drives;
 mod files;
 mod follow;
 mod hold;
@@ -20,6 +21,7 @@ mod stream;
 mod tests;
 mod torbox;
 mod tv;
+mod wary;
 mod web;
 mod webapi;
 #[cfg(test)]
@@ -49,6 +51,7 @@ use self::{
 };
 use crate::{
     connections::Book,
+    folders::{self, Away, Folders, Private},
     jobreq,
     limiter::Limiter,
     paths, phone, process,
@@ -74,6 +77,8 @@ struct Timing {
     /// The first auto-retry's delay; each further one is three times
     /// longer.
     retry: Duration,
+    /// How long a site that takes godl for a bot is first left alone.
+    bot: Duration,
 }
 
 pub struct Daemon {
@@ -91,6 +96,8 @@ pub struct Daemon {
     seeding: Mutex<HashMap<String, Seeder>>,
     /// When failed jobs are to be tried again.
     retrying: Mutex<HashMap<String, Instant>>,
+    /// The sites that are left alone for now.
+    wary: wary::Wary,
 
     /// The settings table as last saved.
     settings: RwLock<Settings>,
@@ -100,6 +107,10 @@ pub struct Daemon {
 
     /// Whether the network is one that costs. Only a phone says so.
     metered: AtomicBool,
+    /// Those that may be chosen to download to and to share.
+    pub(crate) folders: Folders,
+    /// Jobs whose drive isn't there: the folder, and what to call the drive.
+    away: Mutex<HashMap<String, (PathBuf, Away)>>,
     /// Has [`Daemon::keep_hours`] look at what waits.
     look_again: Notify,
 
@@ -134,6 +145,7 @@ impl Daemon {
             torbox_queue_poll: Duration::from_secs(20),
             torbox_meta: Duration::from_secs(30),
             retry: Duration::from_secs(5),
+            bot: Duration::from_secs(15 * 60),
         };
         let torrents = Engine::new(paths::torrent_data_dir()?);
         Self::build(paths::data_dir()?, &paths::db_path()?, Book::open()?, torrents, timing)
@@ -143,7 +155,13 @@ impl Daemon {
         let store = Store::open(db)?;
         let devices = crate::devices::Devices::open(&data_dir, db)?;
         let settings = store.settings()?;
+        // Tests save next to it all.
+        let own = if cfg!(test) { data_dir.join("own") } else { data_dir.clone() };
+        folders::recall(store.drives()?);
         let d = Self {
+            folders: Folders::new(Private::new(&[own]))?,
+            away: Default::default(),
+            wary: Self::load_wary(&store),
             store,
             torrents,
             tv: tv::Tv::new(&data_dir),
@@ -278,6 +296,12 @@ impl Daemon {
         self.try_handle(req).await.unwrap_or_else(Response::error)
     }
 
+    fn in_effect(&self, s: Settings) -> Response {
+        let say = |dir: Result<PathBuf>| dir.map(|d| paths::to_string(&d)).unwrap_or_default();
+        let (downloads, usual_downloads) = (say(self.downloads()), say(self.usual_downloads()));
+        Response { settings: Some(s), downloads, usual_downloads, ..Response::ok() }
+    }
+
     async fn try_handle(self: &Arc<Self>, mut req: Request) -> Result<Response> {
         let id = std::mem::take(&mut req.job_id);
         let done = |j: Job| Response { job: Some(view(j, None)), ..Response::ok() };
@@ -318,6 +342,10 @@ impl Daemon {
                 self.resume_all()?;
                 Response::ok()
             }
+            Cmd::RetryRefused => {
+                let jobs = self.retry_refused()?.into_iter().map(|j| self.view(j)).collect();
+                Response { jobs, ..Response::ok() }
+            }
             Cmd::Seen => done(self.seen(&id)?),
             Cmd::Retry => done(self.retry(&id).await?),
             Cmd::Cancel => done(self.cancel(&id).await?),
@@ -342,10 +370,10 @@ impl Daemon {
                 Response { name, files, ..Response::ok() }
             }
             Cmd::List => Response { jobs: self.snapshot(), ..Response::ok() },
-            Cmd::GetSettings => Response { settings: Some(self.settings()), ..Response::ok() },
+            Cmd::GetSettings => self.in_effect(self.settings()),
             Cmd::SetSettings => {
                 let s = self.apply_settings(req.settings.context("settings is required")?).await?;
-                Response { settings: Some(s), ..Response::ok() }
+                self.in_effect(s)
             }
             Cmd::Follow => Response { follows: self.follow(req.follow.context("what about them?")?).await?, ..Response::ok() },
             Cmd::Subscribe => bail!("subscribe needs a connection of its own"),
@@ -384,6 +412,9 @@ impl Daemon {
             && let Some(at) = self.retrying.lock().unwrap().get(&v.job.id)
         {
             v.retry_in = at.saturating_duration_since(Instant::now()).as_secs() + 1;
+        }
+        if let Some(s) = self.again_in(&v.job) {
+            v.retry_in = s;
         }
         v
     }

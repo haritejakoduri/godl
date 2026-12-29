@@ -19,6 +19,11 @@ const LOOK: Duration = Duration::from_secs(15);
 pub(super) enum Hold {
     Wifi,
     Until(DateTime<Local>),
+    /// Its site took godl for a bot: until then, or until one that's being
+    /// tried has shown whether it still does.
+    Bot(Option<DateTime<Local>>),
+    /// The drive it's saved on isn't there.
+    Drive,
 }
 
 impl Hold {
@@ -26,19 +31,27 @@ impl Hold {
     pub fn due(self) -> i64 {
         match self {
             Self::Wifi => -1,
-            Self::Until(t) => t.timestamp(),
+            Self::Drive => -2,
+            Self::Until(t) | Self::Bot(Some(t)) => t.timestamp(),
+            Self::Bot(None) => 0,
         }
     }
 
-    /// "waiting for Wi-Fi", "starts at 11:00 PM".
+    /// "waiting for Wi-Fi", "starts at 11:00 PM", "Next try at 6:40 PM".
     pub fn words(self, now: DateTime<Local>) -> String {
-        let Self::Until(t) = self else { return "waiting for Wi-Fi".into() };
+        let (what, t) = match self {
+            Self::Wifi => return "waiting for Wi-Fi".into(),
+            Self::Drive => return "waiting for its drive".into(),
+            Self::Bot(None) => return "Trying one first".into(),
+            Self::Bot(Some(t)) => ("Next try", t),
+            Self::Until(t) => ("starts", t),
+        };
         let time = t.format("%-I:%M %p");
         match t.date_naive().signed_duration_since(now.date_naive()).num_days() {
-            ..=0 => format!("starts at {time}"),
-            1 => format!("starts tomorrow at {time}"),
-            2..=6 => format!("starts {} at {time}", t.format("%A")),
-            _ => format!("starts on {} at {time}", t.format("%-d %B")),
+            ..=0 => format!("{what} at {time}"),
+            1 => format!("{what} tomorrow at {time}"),
+            2..=6 => format!("{what} {} at {time}", t.format("%A")),
+            _ => format!("{what} on {} at {time}", t.format("%-d %B")),
         }
     }
 }
@@ -80,6 +93,15 @@ pub(super) fn hold(j: &Job, s: &Settings, metered: bool, now: DateTime<Local>) -
 
 impl Daemon {
     pub(super) fn held(&self, j: &Job) -> Option<Hold> {
+        self.held_here(j).or_else(|| self.held_by_site(j))
+    }
+
+    /// By what's set here, which one that's running has to keep to as well.
+    fn held_here(&self, j: &Job) -> Option<Hold> {
+        // Not even one that's to start now can do without.
+        if self.drive_awaited(&j.id).is_some() {
+            return Some(Hold::Drive);
+        }
         hold(j, &self.settings.read().unwrap(), self.metered.load(Ordering::Relaxed), Local::now())
     }
 
@@ -102,7 +124,7 @@ impl Daemon {
             let again = self.mind_held().await;
             tokio::select! {
                 _ = self.look_again.notified() => {}
-                _ = tokio::time::sleep(LOOK), if again => {}
+                _ = tokio::time::sleep(self.wary.next().unwrap_or(LOOK).min(LOOK)), if again => {}
                 _ = self.stop.cancelled() => return,
             }
         }
@@ -114,10 +136,12 @@ impl Daemon {
         let running: Vec<_> = self.running.lock().unwrap().iter().map(|(id, rt)| (id.clone(), rt.clone())).collect();
         for (id, rt) in &running {
             // By then it's all here.
-            if !rt.live.lock().unwrap().phase.starts_with(UNPACKING) && self.store.job(id).is_ok_and(|j| self.held(&j).is_some()) {
+            if !rt.live.lock().unwrap().phase.starts_with(UNPACKING) && self.store.job(id).is_ok_and(|j| self.held_here(&j).is_some()) {
                 rt.put_back();
             }
         }
+        let could_go = self.mind_drives(&running);
+        self.look_for_drives();
         if settings.wifi_only && self.metered.load(Ordering::Relaxed) {
             let seeding: Vec<_> = self.seeding.lock().unwrap().keys().cloned().collect();
             for id in seeding {
@@ -125,14 +149,20 @@ impl Daemon {
             }
         }
         self.fill();
-        let waits = self.store.queued_jobs().is_ok_and(|q| q.iter().any(|j| matches!(self.held(j), Some(Hold::Until(_)))));
-        waits || (settings.hours_on && !self.running.lock().unwrap().is_empty())
+        let waits =
+            self.store.queued_jobs().is_ok_and(|q| q.iter().any(|j| matches!(self.held(j), Some(Hold::Until(_) | Hold::Bot(Some(_))))));
+        waits || could_go || self.waits_for_drive() || self.some_again() || (settings.hours_on && !self.running.lock().unwrap().is_empty())
     }
 
     /// What [`super::JobView`] says of a job that waits.
     pub(super) fn why_waiting(&self, j: &Job) -> Option<(i64, String)> {
         let held = self.held(j).filter(|_| j.status == JobStatus::Queued)?;
-        Some((held.due(), held.words(Local::now())))
+        let now = Local::now();
+        Some(match held {
+            Hold::Drive => (held.due(), self.drive_awaited(&j.id).map_or_else(|| held.words(now), |d| format!("waiting for {}", d.0))),
+            Hold::Bot(until) => (held.due(), super::wary::waiting(&j.source, until, now)),
+            _ => (held.due(), held.words(now)),
+        })
     }
 }
 

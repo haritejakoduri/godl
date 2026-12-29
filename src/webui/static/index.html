@@ -18,6 +18,8 @@
 <meta name="theme-color" content="#eff9ff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0c2247" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="folders.css">
+<link rel="stylesheet" href="signin.css">
 <link rel="stylesheet" href="follow.css">
 <link rel="stylesheet" href="tv.css">
 <link rel="stylesheet" href="cast.css">
@@ -166,6 +168,7 @@
 <section id="view-downloads" class="view">
   <div class="list" id="list">
     <section class="gl card news" hidden><div class="line"><b><span></span><small></small></b><button type="button" class="chip"></button></div></section>
+    <section class="gl card refused" id="refused" role="status" hidden><div class="line"><b><span></span><small></small></b><button type="button" class="cta"></button></div></section>
     <button type="button" class="chip gl only" id="only" hidden></button>
     <ul class="flow" id="rows-now" aria-label="On the way"></ul>
     <p class="foot-note" id="leaving" hidden>iOS stops godl soon after you leave it. What isn’t here by then goes on when you’re back.</p>
@@ -208,6 +211,7 @@
     </div>
     <p class="pill gl" id="d-line"></p>
     <p class="gl d-error" id="d-error" hidden></p>
+    <div class="gl d-said" id="d-said" hidden></div>
     <div class="acts" id="d-acts"></div>
     <div class="gl d-files" id="d-files" hidden></div>
     <dl class="gl facts" id="d-facts"></dl>
@@ -289,6 +293,7 @@
     <section class="gl card" id="follow-set" aria-label="What’s done with new videos" hidden>
       <label class="line"><b>Download new videos<small></small></b><input type="checkbox" id="follow-auto"><i class="sw"></i></label>
       <button type="button" class="line" id="follow-quality"><b>Quality</b><em></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+      <button type="button" class="line" id="follow-dir"><b>Save to</b><em></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
       <button type="button" class="line" id="follow-keep"><b>Keep<small></small></b><em></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
       <label class="line"><b>Tell me when one is here</b><input type="checkbox" id="follow-tell"><i class="sw"></i></label>
     </section>
@@ -369,7 +374,10 @@
 <!-- Share a folder -->
 <section id="view-share" class="view" hidden>
   <div id="share-running" hidden>
-    <p class="lead"><b id="share-root"></b> <span id="share-says"></span></p>
+    <div class="gl card lines">
+      <button type="button" class="line f-at" id="share-now"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><b> <small></small><small class="f-own-one">Your download folder</small></b><em class="go">Change</em></button>
+    </div>
+    <p class="lead" id="share-says"></p>
     <div class="code"><i class="ring"></i><i class="ring"></i><i class="ring"></i><div class="gl"><img id="share-qr" alt="A code that opens the folder"></div></div>
     <div class="gl address"><a id="share-url" target="_blank" rel="noopener"></a><button type="button" class="chip" id="share-copy">Copy</button></div>
     <div class="chips" id="share-others" role="group" aria-label="Other addresses"></div>
@@ -384,7 +392,7 @@
     <h2>Share a folder</h2>
     <p>A phone or another computer on your network can open it with its camera, or by typing in an address.</p>
     <div class="well lines">
-      <button type="button" class="line" id="share-folder"><b>Folder</b><em id="share-folder-name"></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+      <button type="button" class="line f-at" id="share-folder"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg><b> <small></small><small class="f-own-one">Your download folder</small></b><em class="go">Change</em></button>
       <label class="line"><b>Others can add and delete<small>Otherwise they can only look and copy.</small></b><input type="checkbox" id="share-write"><i class="sw"></i></label>
     </div>
     <fieldset class="ways"><legend class="lab">Who can open it</legend><div class="chips" id="share-who"></div><p class="hint" id="share-who-says"></p></fieldset>
@@ -409,6 +417,8 @@
 <div id="settings-home">
   <section class="gl card set" aria-labelledby="h-dl">
     <h2 id="h-dl">Downloads</h2>
+    <button type="button" class="line" id="s-dir"><b>Download folder<small class="any"></small></b><em class="go">Change</em></button>
+    <button type="button" class="line" id="s-dir-usual" hidden><b>Use the usual folder again<small class="any"></small></b></button>
     <div class="line"><b>At the same time</b><span class="well step"><button type="button" class="rb" id="s-less" aria-label="Fewer"><svg class="i" aria-hidden="true"><use href="#i-minus"/></svg></button><output class="n" id="s-max"></output><button type="button" class="rb" id="s-more" aria-label="More"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></button></span></div>
     <div class="line slide"><label for="s-rate"><b>Speed limit</b><em id="s-rate-says"></em></label><div class="tube"><i id="s-rate-fill"></i><input type="range" id="s-rate" min="0" max="100" step="1"></div></div>
     <label class="line"><b>Limit for each new download</b><input type="text" id="s-each" placeholder="None, or 2M" spellcheck="false" autocapitalize="off"></label>
@@ -440,6 +450,11 @@
   <section class="gl card set not-ios" aria-labelledby="h-follow">
     <h2 id="h-follow">Channels you follow</h2>
     <div class="line slide"><label for="s-follow"><b>Look for new videos</b><em id="s-follow-says"></em></label><div class="tube"><i id="s-follow-fill"></i><input type="range" id="s-follow" min="1" max="24" step="1"></div></div>
+  </section>
+
+  <section class="gl card set" id="card-sites" aria-labelledby="h-sites" hidden>
+    <h2 id="h-sites">Video sites</h2>
+    <button type="button" class="line" id="s-signin" aria-haspopup="menu"><b>Sign in to video sites with<small></small></b><em class="go"></em></button>
   </section>
 
   <section class="gl card set" aria-labelledby="h-net">
@@ -595,11 +610,13 @@
 </div>
 
 <script src="app.js"></script>
+<script src="folders.js"></script>
 <script src="play.js"></script>
 <script src="follow.js"></script>
 <script src="tv.js"></script>
 <script src="cast.js"></script>
 <script src="devices.js"></script>
 <script src="save.js"></script>
+<script src="signin.js"></script>
 </body>
 </html>

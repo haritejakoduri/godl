@@ -11,13 +11,15 @@ use crate::{
         client,
         protocol::{Cmd, Request},
     },
-    format, mpv, paths,
+    format, mpv, paths, refusal,
     store::{Job, JobStatus, JobType},
     summary::Summary,
 };
 
 /// A failed job's cell says why.
 pub fn status_cell(status: JobStatus, error: &str) -> String {
+    let words = refusal::words(error, "").filter(|_| error.starts_with("yt-dlp: "));
+    let error = words.as_deref().unwrap_or(error);
     if status == JobStatus::Failed && !error.is_empty() { format!("failed: {error}") } else { status.to_string() }
 }
 
@@ -43,7 +45,8 @@ pub async fn list() -> Result<()> {
         vec![
             j.id.clone(),
             j.kind.to_string(),
-            status_cell(j.status, &j.error_msg),
+            // One that's held back says what for.
+            if v.due != 0 && !v.phase.is_empty() { format!("queued, {}", v.phase) } else { status_cell(j.status, &j.error_msg) },
             progress_cell(j),
             format::speed(v.speed_bps),
             format::truncate(&j.source, 50),
@@ -66,6 +69,30 @@ impl Id {
         let seeding = matches!(cmd, Cmd::Pause | Cmd::Cancel) && j.status == JobStatus::Completed;
         let verb = if seeding { "stopped seeding" } else { verb };
         println!("{} {verb} ({}, {}/{})", j.id, j.status, format::bytes(j.bytes_done), format::bytes(j.bytes_total));
+        Ok(())
+    }
+}
+
+#[derive(Args)]
+pub struct Retry {
+    #[arg(required_unless_present = "refused")]
+    job_id: Option<String>,
+    /// Everything that failed because a video site refused it
+    #[arg(long, conflicts_with = "job_id")]
+    refused: bool,
+}
+
+impl Retry {
+    pub async fn run(self) -> Result<()> {
+        if let Some(job_id) = self.job_id {
+            return Id { job_id }.run(Cmd::Retry, "retried").await;
+        }
+        client::ensure_running().await?;
+        match client::call(Request::new(Cmd::RetryRefused)).await?.jobs.len() {
+            0 => println!("Nothing was refused by its site."),
+            1 => println!("Trying 1 download again"),
+            n => println!("Trying {n} downloads again, one at a time at first"),
+        }
         Ok(())
     }
 }

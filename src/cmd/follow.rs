@@ -45,7 +45,7 @@ pub struct Add {
     /// Don't tell me when there's a new one
     #[arg(long)]
     quiet: bool,
-    /// The folder for its videos (default: your Downloads folder)
+    /// The folder for its videos (default: your download folder)
     #[arg(short, long, default_value = "", hide_default_value = true)]
     output: String,
     /// Use the cookies of this browser, for what only you can see
@@ -67,6 +67,9 @@ pub struct Set {
     /// Whether to tell me when there's a new one: yes or no
     #[arg(long, value_name = "YES|NO", value_parser = yes)]
     tell: Option<bool>,
+    /// Save its videos in this folder from now on, or with "" where downloads go
+    #[arg(short, long)]
+    output: Option<String>,
 }
 
 fn yes(s: &str) -> Result<bool, String> {
@@ -148,7 +151,8 @@ impl Action {
             Self::Set(s) => {
                 let some = !(s.quality.preset.is_empty() && s.quality.format.is_empty());
                 let format = if some { Some(s.quality.selector()?) } else { None };
-                let to = Change { auto: s.download, format, keep: s.keep, tell: s.tell };
+                let output = s.output.map(|o| paths::resolve_output(&o)).transpose()?;
+                let to = Change { auto: s.download, format, keep: s.keep, tell: s.tell, output };
                 if to == Change::default() {
                     bail!("say what to change, such as -p 720p or --keep 10");
                 }

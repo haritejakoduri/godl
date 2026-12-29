@@ -41,11 +41,21 @@ pub(super) async fn rig() -> Rig {
 }
 
 async fn rig_with(peers: Vec<std::net::SocketAddr>, retry: Duration) -> Rig {
+    rig_timed(peers, retry, Duration::from_secs(900)).await
+}
+
+/// One that leaves a site which takes it for a bot alone for so long.
+#[cfg(unix)]
+pub(super) async fn rig_with_bot(bot: Duration) -> Rig {
+    rig_timed(vec![], Duration::from_millis(5), bot).await
+}
+
+async fn rig_timed(peers: Vec<std::net::SocketAddr>, retry: Duration, bot: Duration) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let p = |n: &str| dir.path().join(n);
     fs::create_dir(p("out")).unwrap();
     let ms = Duration::from_millis;
-    let timing = Timing { torbox_poll: ms(15), torbox_queue_poll: ms(15), torbox_meta: ms(100), retry };
+    let timing = Timing { torbox_poll: ms(15), torbox_queue_poll: ms(15), torbox_meta: ms(100), retry, bot };
     let engine = Engine::isolated(p("torrent"), peers);
     let d = Daemon::build(dir.path().into(), &p("godl.db"), Book::at(p("connections.json")), engine, timing).unwrap();
     Rig { d, dir }
@@ -67,7 +77,7 @@ impl Rig {
     }
 
     /// Adds a job and returns its ID.
-    async fn add(&self, cmd: Cmd, source: &str, output: &Path, f: impl FnOnce(&mut Request)) -> String {
+    pub(super) async fn add(&self, cmd: Cmd, source: &str, output: &Path, f: impl FnOnce(&mut Request)) -> String {
         let mut req = Request { source: source.into(), output: paths::to_string(output), ..Request::new(cmd) };
         f(&mut req);
         let r = self.ask(req).await;
@@ -834,4 +844,56 @@ async fn each_kind_goes_in_its_folder() {
     assert!(rig.out("Videos/Show/a-episode.mkv").exists() && !rig.out("Show").exists());
     get(Cmd::AddWebDav, "nas:/pics", &home).await;
     assert!(rig.out("Pictures/pics/a.jpg").exists());
+}
+
+/// A drive that isn't there is waited for, and nothing is saved elsewhere.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_waits_for_its_drive() {
+    let rig = rig().await;
+    let go = Arc::new(AtomicBool::new(true));
+    let srv = stuck_server(go.clone(), body(1000)).await;
+    let (usb, unplugged) = (rig.dir.path().join("USB.drive"), rig.dir.path().join("elsewhere"));
+    fs::create_dir(&usb).unwrap();
+    fs::write(usb.join(".mounted"), "").unwrap();
+    let films = paths::to_string(&usb.join("films"));
+    rig.apply_settings(Settings { download_dir: films.clone(), ..rig.settings() }).await.unwrap();
+    assert_eq!(rig.store.drives().unwrap().iter().filter(|d| d.ends_with("USB.drive")).count(), 1, "known after a restart, too");
+    fs::rename(&usb, &unplugged).unwrap();
+
+    // Other settings can still be changed.
+    rig.apply_settings(Settings { sort: false, ..rig.settings() }).await.unwrap();
+    let form = webapi::AddForm { kind: "url".into(), links: vec![srv.url("/a.bin")], ..Default::default() };
+    let r = rig.handle(rig.requests(form).await.unwrap().remove(0)).await;
+    let id = r.job.unwrap().job.id;
+    let waits = |v: &JobView| v.job.status == JobStatus::Queued && v.due == -2;
+    let v = rig.until(&id, "waited", waits).await;
+    assert_eq!((v.phase.as_str(), v.job.retry_count), ("waiting for the drive “USB.drive”", 0));
+    let sound = rig.add(Cmd::AddUrl, &srv.url("/c.bin"), &rig.out("c.bin"), |_| {}).await;
+    rig.completed(&sound).await;
+    // An empty folder in its place isn't it. Nor does asking help.
+    fs::create_dir(&usb).unwrap();
+    assert!(rig.mind_held().await, "it's looked for again");
+    rig.resume(&id).unwrap();
+    rig.until(&id, "waited again", waits).await;
+    assert_eq!(fs::read_dir(&usb).unwrap().count(), 0);
+
+    fs::remove_dir(&usb).unwrap();
+    fs::rename(&unplugged, &usb).unwrap();
+    rig.mind_held().await;
+    assert_eq!(rig.completed(&id).await.output, paths::to_string(&usb.join("films/a.bin")));
+
+    // One that's running when it goes waits as well.
+    go.store(false, Ordering::SeqCst);
+    let id = rig.add(Cmd::AddUrl, &srv.url("/b.bin"), &usb.join("films/b.bin"), |_| {}).await;
+    rig.until(&id, "ran", |v| v.job.status == JobStatus::Active).await;
+    fs::rename(&usb, &unplugged).unwrap();
+    rig.mind_held().await;
+    rig.until(&id, "waited", waits).await;
+    assert!(!usb.exists());
+    go.store(true, Ordering::SeqCst);
+    fs::rename(&unplugged, &usb).unwrap();
+    rig.mind_held().await;
+    rig.completed(&id).await;
+    assert!(usb.join("films/b.bin").exists() && !rig.waits_for_drive());
 }

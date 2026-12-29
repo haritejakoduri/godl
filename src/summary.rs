@@ -3,7 +3,7 @@
 
 use crate::{
     daemon::protocol::JobView,
-    format,
+    format, refusal,
     store::{Job, JobStatus, JobType},
 };
 
@@ -115,15 +115,17 @@ pub fn is_here(job: &Job) -> (String, String) {
 
 /// The same of one that godl has given up on: that, and what went wrong.
 pub fn isnt_here(job: &Job) -> (String, String) {
-    (format!("{} didn’t arrive", job.name()), why(&job.error_msg))
+    (format!("{} didn’t arrive", job.name()), why_not(job))
 }
 
-/// What went wrong, in as few words as will do.
+/// Why a job failed, in as few words as will do.
+pub fn why_not(job: &Job) -> String {
+    let refused = (job.kind == JobType::Social).then(|| refusal::words(&job.error_msg, &job.source)).flatten();
+    refused.unwrap_or_else(|| why(&job.error_msg))
+}
+
+/// What went wrong, for whatever it was.
 pub fn why(error: &str) -> String {
-    // yt-dlp's advice on signing in is meant for a command line.
-    if ["cookies", "username", "netrc"].iter().any(|o| error.contains(&format!("Use --{o}"))) {
-        return "The site wants you signed in for this".into();
-    }
     if error.starts_with("sha256 mismatch") {
         return "It isn’t what the checksum is for".into();
     }
@@ -131,9 +133,7 @@ pub fn why(error: &str) -> String {
     let mut what = what.split(" (auto-retry ").next().unwrap_or(what);
     // What yt-dlp says begins with the site and its name for the video.
     if let Some(said) = what.strip_prefix("yt-dlp: ") {
-        let said = said.split(" (caused by ").next().unwrap_or(said);
-        let said = said.strip_prefix('[').and_then(|s| s.split_once("] ")).map_or(said, |(_, s)| s);
-        what = said.split_once(": ").filter(|(id, _)| !id.contains(' ')).map_or(said, |(_, s)| s);
+        what = refusal::bare(said);
     }
     let mut rest = what.trim_end_matches('.').chars();
     let what = rest.next().map(|first| first.to_uppercase().chain(rest).collect::<String>());
@@ -213,12 +213,17 @@ mod tests {
             ("no route to host (auto-retry 1/3 in 40s)", "No route to host"),
             ("yt-dlp: [youtube] a-B_1: Video unavailable. It's private.", "Video unavailable. It's private"),
             ("yt-dlp: [generic] Can't get the page: HTTP Error 404 (caused by <HTTPError 404>)", "Can't get the page: HTTP Error 404"),
-            ("yt-dlp: [youtube] a: Sign in. Use --cookies-from-browser or --cookies", "The site wants you signed in for this"),
             ("yt-dlp: there's no sound in it", "There's no sound in it"),
             ("sha256 mismatch: got 1, want 2", "It isn’t what the checksum is for"),
             ("", "It failed"),
         ] {
             assert_eq!(why(error), want);
+        }
+        // What a video site refuses has its own reasons, and only that.
+        for (kind, want) in [(JobType::Social, "YouTube thinks this is a bot"), (JobType::Url, "HTTP Error 429")] {
+            let mut j = Job::new("a".into(), kind, "https://youtu.be/a".into(), "/x".into());
+            j.error_msg = "HTTP Error 429".into();
+            assert_eq!(isnt_here(&j).1, want);
         }
     }
 }

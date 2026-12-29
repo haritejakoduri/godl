@@ -5,13 +5,14 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use super::{
     effects::{Answer, Ask},
+    folders::Use,
     form::{Field, Form, Pressed, Value},
     model::Next,
     page::{Key, Page},
     paint::BAD,
 };
 use crate::{
-    limiter,
+    browsers, limiter, paths,
     store::{DEFAULT_WEBUI_PORT, Settings},
 };
 
@@ -26,6 +27,10 @@ pub enum Edit {
     Toggle(fn(&mut Settings) -> &mut bool),
     /// How it's shown, and how what was typed is applied.
     Text(fn(&Settings) -> String, fn(&mut Settings, &str) -> Result<()>),
+    /// One of these, by what's saved and what it's called.
+    Choice(fn() -> Vec<(String, String)>, fn(&mut Settings) -> &mut String),
+    /// A folder that's gone through to. Empty is the usual one.
+    Folder(fn(&mut Settings) -> &mut String),
     /// Never shown. Leaving it empty keeps what's saved, "-" removes it.
     Secret(fn(&mut Settings) -> &mut String),
 }
@@ -81,11 +86,24 @@ fn rate(v: &str) -> Result<String> {
     Ok(v.into())
 }
 
+/// Those found on this computer, after none at all.
+fn browsers() -> Vec<(String, String)> {
+    let none = (String::new(), "Off".to_string());
+    std::iter::once(none).chain(browsers::found().iter().map(|b| (b.id.to_string(), b.name.to_string()))).collect()
+}
+
 const SECRET_HELP: &str = "Never shown. Type a new one, or - to remove it.";
 
 pub const ALL: &[Setting] = &[
     Setting {
         heading: "Downloads",
+        ..setting(
+            "Download folder",
+            "Where downloads go, unless one is given another folder. What’s here already stays where it is.",
+            Edit::Folder(|s| &mut s.download_dir),
+        )
+    },
+    Setting {
         empty: "No limit",
         ..setting(
             "At the same time",
@@ -157,6 +175,15 @@ pub const ALL: &[Setting] = &[
         )
     },
     Setting {
+        heading: "Video sites",
+        shown: |s| !s.sign_in_with.is_empty() || browsers().len() > 1,
+        ..setting(
+            "Sign in to video sites with",
+            "For videos that are only shown to those who are signed in, or when a site takes godl for a bot. The site then sees your downloads as yours, and Google can restrict an account for that: sign in there with a spare one. Firefox works best.",
+            Edit::Choice(browsers, |s| &mut s.sign_in_with),
+        )
+    },
+    Setting {
         heading: "From other devices",
         ..setting("The page in a browser", "“godl web” opens it. Off, nothing is listening.", Edit::Toggle(|s| &mut s.webui))
     },
@@ -213,11 +240,24 @@ impl Setting {
         let value = match self.edit {
             Edit::Toggle(at) => Value::Toggle(*at(s)),
             Edit::Text(show, _) => Value::Text(show(s)),
+            Edit::Choice(all, at) => {
+                let (mut all, now) = (all(), at(s));
+                // Chosen, and gone since.
+                if !all.iter().any(|(id, _)| id == now) {
+                    all.push((now.clone(), now.clone()));
+                }
+                let i = all.iter().position(|(id, _)| id == now).unwrap_or(0);
+                Value::Choice(all.into_iter().map(|(_, name)| name).collect(), i)
+            }
+            Edit::Folder(at) => Value::More(at(s).clone()),
             Edit::Secret(at) => Value::Kept { saved: !at(s).is_empty(), typed: String::new() },
         };
         let mut f = Field::new(self.label, value).help(self.help).empty(self.empty).under(self.heading);
         if let Edit::Text(_, set) = self.edit {
             f = f.check(move |v| set(&mut Settings::default(), v));
+        }
+        if let Edit::Folder(_) = self.edit {
+            f = f.empty(paths::usual_downloads_dir().map(|d| paths::to_string(&d)).unwrap_or_default());
         }
         f.shown = shown;
         f
@@ -227,6 +267,13 @@ impl Setting {
     fn apply(&self, value: &Value, s: &mut Settings) -> Result<()> {
         match (&self.edit, value) {
             (Edit::Toggle(at), Value::Toggle(on)) => *at(s) = *on,
+            (Edit::Folder(at), Value::More(dir)) => at(s).clone_from(dir),
+            (Edit::Choice(all, at), Value::Choice(names, i)) => {
+                // One that isn't among them is what was saved.
+                if let Some((id, _)) = all().into_iter().find(|(_, name)| Some(name) == names.get(*i)) {
+                    *at(s) = id;
+                }
+            }
             (Edit::Text(show, set), Value::Text(v)) if show(s) != *v => set(s, v)?,
             (Edit::Secret(at), Value::Kept { typed, .. }) => match typed.trim() {
                 "" => {}
@@ -310,8 +357,20 @@ impl SettingsTab {
         match form.key(k) {
             Pressed::Close => Next::close(),
             Pressed::Changed(_) => self.save().map_or(Next::Stay, Next::Ask),
+            Pressed::Go(i) => match &form.fields[i].value {
+                Value::More(dir) => Next::Choose(Use::Settings, dir.clone()),
+                _ => Next::Stay,
+            },
             _ => Next::Stay,
         }
+    }
+
+    /// Takes over the folder that was gone through to.
+    pub fn chosen(&mut self, dir: String) -> Option<Ask> {
+        let (_, form) = self.current.as_mut()?;
+        let at = form.cursor;
+        form.fields[at].value = Value::More(dir);
+        self.save()
     }
 
     pub fn draw(&self, page: &mut Page) {

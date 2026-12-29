@@ -259,7 +259,7 @@ impl Client {
     ) -> Result<i64> {
         let (file, mut written) = disk::wait(|| {
             if let Some(dir) = local.parent() {
-                fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+                crate::folders::create(dir)?;
             }
             let file = fs::OpenOptions::new().create(true).write(true).truncate(false).open(local);
             let file = file.with_context(|| format!("opening {}", local.display()))?;

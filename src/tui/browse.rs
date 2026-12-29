@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     connections::{Book, Connection, Kind},
-    format, paths,
+    format,
     webdav::{Client, Entry},
 };
 
@@ -220,8 +220,6 @@ fn connection(f: &Form) -> Result<Connection> {
 pub struct Folder {
     conn: Connection,
     client: Client,
-    /// Where downloads land.
-    output: String,
     /// The folder on screen, starting with "/".
     pub path: String,
     entries: Vec<Entry>,
@@ -250,7 +248,6 @@ impl Folder {
     pub fn open(conn: Connection) -> Result<Self> {
         Ok(Self {
             client: Client::connect(&conn)?,
-            output: paths::to_string(&paths::downloads_dir()?),
             conn,
             path: "/".into(),
             entries: vec![],
@@ -371,7 +368,7 @@ impl Folder {
     }
 
     fn fetch(&self, paths: Vec<String>) -> Next {
-        Next::Run("Starting…".into(), Effect::Fetch { conn: self.conn.name.clone(), output: self.output.clone(), paths })
+        Next::Run("Starting…".into(), Effect::Fetch { conn: self.conn.name.clone(), paths })
     }
 
     pub fn draw(&self, page: &mut Page) {
@@ -388,7 +385,7 @@ impl Folder {
             _ => [("d", "download"), ("space", "choose"), ("enter", "open"), ("left", "up"), ("?", "help"), ("esc", "back")].to_vec(),
         });
         if !self.selected.is_empty() {
-            page.note(SOFT, &format!("{} chosen, to {}", self.selected.len(), format::shorten_home(&self.output)));
+            page.note(SOFT, &format!("{} chosen, to your download folder", self.selected.len()));
         }
         page.note(BAD, &self.err);
         if let Some(row) = self.search.row(page.inner()) {

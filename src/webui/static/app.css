@@ -684,7 +684,8 @@ body[data-view=new] .toasts { top: calc(8px + var(--safe-t)); bottom: auto; }
 .offer .rb .i { margin: 0; color: inherit; }
 .dropzone { position: fixed; z-index: 70; left: 0; top: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; color: #fff; background: rgba(var(--deep), 0.86); font-size: 34px; font-weight: 700; font-variation-settings: "ROND" 100; pointer-events: none; }
 .dropzone .i { width: 120px; height: 120px; margin: 0 auto 18px; }
-.ask { width: calc(100% - 16px); max-width: 460px; margin: auto auto calc(var(--foot) - 10px); padding: 24px 16px 16px; border: 0; border-radius: 38px; color: var(--ink); }
+/* Placed here in full: as .gl it would go up and down with the page. */
+.ask { position: fixed; left: 0; top: 0; right: 0; bottom: 0; width: calc(100% - 16px); height: -moz-fit-content; height: fit-content; max-width: 460px; margin: auto auto calc(var(--foot) - 10px); padding: 24px 16px 16px; border: 0; border-radius: 38px; color: var(--ink); }
 .ask::backdrop { background: var(--veil); }
 .ask h2 { padding: 0 6px; font-size: 22px; line-height: 1.2; font-weight: 700; overflow-wrap: anywhere; }
 .ask p { margin: 8px 6px 0; color: var(--soft); }
@@ -694,7 +695,6 @@ body[data-view=new] .toasts { top: calc(8px + var(--safe-t)); bottom: auto; }
 .ask-acts > * { width: 100%; min-height: 54px; border-radius: 27px; font-size: 17px; }
 .ask-acts > * + * { margin-top: 8px; }
 .ask-acts .bad { font-weight: 680; }
-.where-to .line b { overflow-wrap: anywhere; }
 
 /* ---------- the player ---------- */
 

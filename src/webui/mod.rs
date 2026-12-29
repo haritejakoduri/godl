@@ -179,6 +179,8 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "app.js": "text/javascript; charset=utf-8",
     "app.css": "text/css; charset=utf-8",
     "play.js": "text/javascript; charset=utf-8",
+    "folders.js": "text/javascript; charset=utf-8",
+    "folders.css": "text/css; charset=utf-8",
     "follow.js": "text/javascript; charset=utf-8",
     "follow.css": "text/css; charset=utf-8",
     "tv.js": "text/javascript; charset=utf-8",
@@ -188,6 +190,8 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "devices.js": "text/javascript; charset=utf-8",
     "devices.css": "text/css; charset=utf-8",
     "save.js": "text/javascript; charset=utf-8",
+    "signin.js": "text/javascript; charset=utf-8",
+    "signin.css": "text/css; charset=utf-8",
     // With "nosniff", a browser ignores one served as anything else.
     "manifest.webmanifest": "application/manifest+json",
     "font.woff2": "font/woff2",

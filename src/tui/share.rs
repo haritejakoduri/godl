@@ -2,11 +2,14 @@
 //! are looked at, and ends with the dashboard: nothing would show then that
 //! one was still running.
 
+use std::path::Path;
+
 use anyhow::{Result, bail};
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::{
     effects::Ask,
+    folders::Use,
     form::{Field, Form, Pressed, Value},
     model::{Next, plain},
     page::{Key, Page, bold, soft},
@@ -14,12 +17,14 @@ use super::{
 };
 use crate::{
     fileserver::{Config, Share, is_loopback},
+    folders::{Private, Whole},
     jobreq, paths, qr,
 };
 
 pub const KEYS: &[Key] = &[
     ("enter", "Change it, switch it, or press it"),
     ("left right", "Go through what can be picked"),
+    ("f", "Go through your folders, on “Folder”"),
     ("x", "Stop sharing"),
     ("1-4", "Downloads, Servers, Share, Settings (or tab)"),
     ("q", "Quit, which ends the sharing"),
@@ -59,18 +64,18 @@ struct Open {
 }
 
 /// What can be done about one that's open.
-const NOW_WRITE: usize = 0;
-const NOW_AT: usize = 1;
+const NOW_DIR: usize = 0;
+const NOW_WRITE: usize = 1;
+const NOW_AT: usize = 2;
 
 impl Sharing {
     pub fn new() -> Self {
-        let dir = paths::downloads_dir().map_or_else(|_| ".".into(), |d| paths::to_string(&d));
         let port = |v: &str| match v.trim().parse::<u16>() {
             Ok(_) => Ok(()),
             Err(_) => bail!("A port is a number up to 65535. With 0 any free one will do."),
         };
         let form = Form::new(vec![
-            Field::text("Folder", &dir),
+            Field::text("Folder", "").empty("Your download folder").help("Press f to go through your folders."),
             Field::choice("Who can open it", &["With a password", "Anyone nearby", "Only this computer"]),
             Field::text("Password", &password()).help("Or one of your own."),
             Field::text("Username", "").empty("Any will do"),
@@ -86,10 +91,16 @@ impl Sharing {
         matches!(self.state, State::Closed) && self.form.typing()
     }
 
+    #[cfg(test)]
+    pub fn at(&self) -> String {
+        let State::Open(open) = &self.state else { return String::new() };
+        paths::to_string(&open.share.root())
+    }
+
     /// The name of the folder that's shared, if one is.
     pub fn what(&self) -> Option<String> {
         let State::Open(open) = &self.state else { return None };
-        let root = paths::to_string(&open.share.root);
+        let root = paths::to_string(&open.share.root());
         Some(Some(paths::base_name(&root)).filter(|n| !n.is_empty()).unwrap_or(root))
     }
 
@@ -101,11 +112,15 @@ impl Sharing {
                 match (plain(k), open.form.key(k)) {
                     (KeyCode::Char('x'), _) => self.state = State::Closed,
                     (_, Pressed::Go(i)) if i == stop => self.state = State::Closed,
+                    (_, Pressed::Go(NOW_DIR)) => return Next::Choose(Use::Share, paths::to_string(&open.share.root())),
                     (_, Pressed::Changed(NOW_WRITE)) => open.share.allow_write(open.form.on(NOW_WRITE)),
                     (_, Pressed::Close) => return Next::close(),
                     _ => {}
                 }
                 return Next::Stay;
+            }
+            State::Closed if !self.form.typing() && self.form.cursor == DIR && plain(k) == KeyCode::Char('f') => {
+                return Next::Choose(Use::Share, self.form.text(DIR).trim().into());
             }
             State::Closed => self.form.key(k),
         };
@@ -123,22 +138,59 @@ impl Sharing {
                     self.form.fields[i].shown = who == LOCKED;
                 }
             }
-            Pressed::Go(_) => match self.config() {
-                Ok(c) => {
-                    self.state = State::Starting;
-                    return Next::Ask(Ask::Serve(c));
-                }
-                Err(e) => self.form.err = format!("{e:#}"),
-            },
+            Pressed::Go(_) => return self.start(false).map_or(Next::Stay, Next::Ask),
         }
         Next::Stay
+    }
+
+    /// `whole` is for a whole drive or home folder, once that's confirmed.
+    pub fn start(&mut self, whole: bool) -> Option<Ask> {
+        match self.config() {
+            Ok(c) => {
+                self.state = State::Starting;
+                Some(Ask::Serve(Config { whole, ..c }))
+            }
+            Err(e) => {
+                self.form.err = format!("{e:#}");
+                None
+            }
+        }
+    }
+
+    /// Fills in where downloads go, unless something else is there by now.
+    pub fn fill(&mut self, dir: &Path) {
+        if !self.form.typing() && self.form.text(DIR).is_empty() {
+            self.form.fields[DIR].value = Value::Text(paths::to_string(dir));
+        }
+    }
+
+    /// Shares this folder from now on, or once it's started. An error may be
+    /// that it has to be confirmed.
+    pub fn chosen(&mut self, dir: &str, whole: bool) -> Result<()> {
+        match &mut self.state {
+            State::Open(open) => {
+                open.form.err.clear();
+                open.share.set_root(Path::new(dir), whole)?;
+                open.form.fields[NOW_DIR].value = Value::More(dir.into());
+            }
+            _ => {
+                self.form.fields[DIR].value = Value::Text(dir.into());
+                self.form.err.clear();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn failed(&mut self, e: &anyhow::Error) {
+        let form = if let State::Open(open) = &mut self.state { &mut open.form } else { &mut self.form };
+        form.err = format!("{e:#}");
     }
 
     pub fn config(&self) -> Result<Config> {
         let f = &self.form;
         let [dir, username, password] = [DIR, USERNAME, PASSWORD].map(|i| f.text(i).trim().to_string());
-        let root = std::path::PathBuf::from(jobreq::output_path(&dir, "")?);
-        if !root.is_dir() {
+        let root = std::path::PathBuf::from(if dir.is_empty() { String::new() } else { jobreq::output_path(&dir, "")? });
+        if !dir.is_empty() && !root.is_dir() {
             bail!("{dir} isn’t a folder.");
         }
         let locked = f.picked(WHO) == LOCKED;
@@ -148,6 +200,8 @@ impl Sharing {
         let only = |s| if locked { s } else { String::new() };
         Ok(Config {
             root,
+            private: Private::own()?,
+            whole: false,
             username: only(username),
             password: only(password),
             allow_write: f.on(WRITE),
@@ -163,7 +217,8 @@ impl Sharing {
         self.state = match share {
             Ok(share) => State::Open(Open::new(share)),
             Err(e) => {
-                self.form.err = format!("{e:#}");
+                // One to be confirmed is asked about instead.
+                self.form.err = if e.is::<Whole>() { String::new() } else { format!("{e:#}") };
                 State::Closed
             }
         };
@@ -196,11 +251,13 @@ impl Open {
         // One may be on several networks, and only one of them the right one.
         let mut at = Field::choice("Address", &shorts).help("This computer is on several networks. Try another if a phone can’t reach it.");
         at.shown = urls.len() > 1;
-        let form = Form::new(vec![
+        let mut form = Form::new(vec![
+            Field::new("Folder", Value::More(paths::to_string(&share.root()))).help("Another one can be shared at the same address."),
             Field::new(WRITE_LABEL, Value::Toggle(share.allows_write())),
             at,
             Field::new("Stop sharing", Value::Button { main: false }),
         ]);
+        form.cursor = NOW_WRITE;
         Self { share, urls, form }
     }
 
@@ -234,7 +291,7 @@ impl Open {
         if near && !code {
             page.note(SOFT, "In a larger window there’s a code here for a phone’s camera.");
         }
-        if !s.root.is_dir() {
+        if !s.root().is_dir() {
             page.note(BAD, "The folder isn’t there any more.");
         }
     }

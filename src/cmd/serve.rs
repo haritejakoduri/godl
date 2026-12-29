@@ -8,6 +8,7 @@ use clap::Args;
 use super::{interrupted, password_or_env, prompt_password};
 use crate::{
     fileserver::{self, Config, Share},
+    folders::{Private, Whole},
     paths, qr,
 };
 
@@ -41,6 +42,9 @@ pub struct Serve {
     /// Allow serving on a non-loopback address without a password (anyone who can reach it can download everything)
     #[arg(long)]
     insecure_no_auth: bool,
+    /// Allow serving a whole drive or your home folder (default: refused, as it's easily done by mistake)
+    #[arg(long)]
+    whole: bool,
 }
 
 impl Serve {
@@ -69,6 +73,8 @@ impl Serve {
         };
         let share = fileserver::start(Config {
             root,
+            private: Private::own()?,
+            whole: self.whole,
             username: self.username,
             password,
             allow_write: self.allow_write,
@@ -78,7 +84,8 @@ impl Serve {
             tls_files,
             insecure_no_auth: self.insecure_no_auth,
         })
-        .await?;
+        .await
+        .map_err(|e| if e.is::<Whole>() { e.context("refusing without --whole") } else { e })?;
         if self.port != 0 && share.port != self.port {
             eprintln!("godl: warning: port {} is already in use, using {} instead", self.port, share.port);
         }
@@ -105,7 +112,7 @@ pub fn banner(s: &Share, self_signed: bool, ips: &[String]) -> String {
         let host = if host.contains(':') { format!("[{host}]") } else { host.into() };
         format!("{scheme}://{host}:{}/", s.port)
     };
-    let mut out = format!("Serving {}\n", s.root.display());
+    let mut out = format!("Serving {}\n", s.root().display());
     let mut line = |l: String| {
         out.push_str(&l);
         out.push('\n');

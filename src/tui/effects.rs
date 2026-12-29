@@ -2,19 +2,25 @@
 //! listings, starting a player. Each runs as its own task and answers
 //! with one message.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use futures_util::TryFutureExt;
 
 use super::{anim, model::Msg};
 use crate::{
+    browsers,
     connections::{Book, Connection},
     daemon::{
         self, client,
         protocol::{Cmd, FileEntry, JobView, Request, Response},
     },
-    fileserver, jobreq, mpv, paths,
+    fileserver,
+    folders::{Folders, Listing, Private},
+    jobreq, mpv, paths,
     store::{Job, JobOptions, JobType, Settings},
     urlname::{self, Look},
     webdav::{self, Client, Entry},
@@ -45,7 +51,6 @@ pub enum Effect {
     /// Download from a WebDAV connection.
     Fetch {
         conn: String,
-        output: String,
         paths: Vec<String>,
     },
     /// What a screen asked for, under its number.
@@ -83,7 +88,17 @@ pub enum Ask {
         server: String,
         dir: String,
     },
+    /// An empty folder is the one downloads go to.
     Serve(fileserver::Config),
+    /// Where downloads go.
+    Downloads,
+    /// A folder of this computer, or with an empty path where to begin.
+    Folder(String),
+    DownloadsFolder,
+    NewFolder {
+        parent: String,
+        name: String,
+    },
 }
 
 pub enum Answer {
@@ -98,6 +113,8 @@ pub enum Answer {
     FilesSelected(Result<()>),
     Listed { server: String, dir: String, entries: Result<Vec<Entry>> },
     Serving(Result<fileserver::Share>),
+    Downloads(Result<PathBuf>),
+    Folder { asked: String, found: Result<Listing> },
 }
 
 const DETAILS_REFRESH: Duration = Duration::from_secs(1);
@@ -142,10 +159,14 @@ impl Effect {
                 Ok((target, auth)) => Msg::Played { done: mpv::play(&target, Some(&auth)), target },
                 Err(e) => Msg::Played { target: path, done: Err(e) },
             },
-            Self::Fetch { conn, output, paths } => {
-                let (mut started, mut err) = (0, client::ensure_running().await.err());
+            Self::Fetch { conn, paths: wanted } => {
+                let (mut started, mut err, mut output) = (0, None, String::new());
+                match client::downloads().await {
+                    Ok(dir) => output = paths::to_string(&dir),
+                    Err(e) => err = Some(e),
+                }
                 if err.is_none() {
-                    for p in paths {
+                    for p in wanted {
                         let req =
                             Request { source: webdav::join_source(&conn, &p), output: output.clone(), ..Request::new(Cmd::AddWebDav) };
                         match client::call(req).await {
@@ -186,7 +207,11 @@ impl Ask {
             Self::LookAtFile(link) => Answer::File { found: urlname::look(&link, None).await, link },
             Self::LookAtVideo { link, single } => {
                 let options = JobOptions { single, ..Default::default() };
-                Answer::Video { found: daemon::look_at_video(&link, &options, false).await, link, single }
+                Answer::Video {
+                    found: daemon::look_at_video(&link, &browsers::signed_in(&options, &browsers::chosen()), false).await,
+                    link,
+                    single,
+                }
             }
             Self::Open(id) => {
                 seen(&id).await;
@@ -207,9 +232,31 @@ impl Ask {
                 let entries = client.list(&dir).await;
                 Answer::Listed { server, dir, entries }
             }
-            Self::Serve(cfg) => Answer::Serving(fileserver::start(cfg).await),
+            Self::Serve(mut cfg) => {
+                if cfg.root.as_os_str().is_empty() {
+                    match client::downloads().await {
+                        Ok(dir) => cfg.root = dir,
+                        Err(e) => return Answer::Serving(Err(e)),
+                    }
+                }
+                Answer::Serving(fileserver::start(cfg).await)
+            }
+            Self::Downloads => Answer::Downloads(client::downloads().await),
+            Self::Folder(asked) => look(asked.clone(), move |f| f.list(&asked)).await,
+            Self::DownloadsFolder => {
+                // One that can't be asked for leaves the places to begin at.
+                let dir = client::downloads().await.map(|d| paths::to_string(&d)).unwrap_or_default();
+                look(String::new(), move |f| f.list(&dir)).await
+            }
+            Self::NewFolder { parent, name } => look(parent.clone(), move |f| f.make(&parent, &name)).await,
         }
     }
+}
+
+/// Looks at this computer's folders, on a thread that may wait for a disk.
+async fn look(asked: String, f: impl FnOnce(&Folders) -> Result<Listing> + Send + 'static) -> Answer {
+    let look = move || f(&Folders::new(Private::own()?)?);
+    Answer::Folder { asked, found: tokio::task::spawn_blocking(look).await.unwrap_or_else(|e| Err(e.into())) }
 }
 
 /// Takes the dot off it. A daemon from before there was one says no.
@@ -217,12 +264,15 @@ async fn seen(id: &str) {
     let _ = client::call(Request::job(Cmd::Seen, id)).await;
 }
 
-async fn add(req: Request) -> Result<()> {
+async fn add(mut req: Request) -> Result<()> {
     client::ensure_running().await?;
+    if req.output.is_empty() {
+        req.output = jobreq::into_folder(&client::downloads().await?);
+    }
     client::call(prepare(req).await?).await.map(drop)
 }
 
-/// Fills in what the command line would: where the download goes, and a
+/// Fills in what the command line would: what the download is called, and a
 /// .torrent file's full path.
 pub async fn prepare(mut req: Request) -> Result<Request> {
     let mut name = String::new();

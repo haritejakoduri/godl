@@ -8,6 +8,7 @@ use url::Url;
 use super::{
     effects::{Answer, Ask, Effect},
     files::Files,
+    folders::Use,
     form::{Field, Form, Pressed, Value},
     model::{Context, Next, plain},
     page::{Head, Key, Page, bold},
@@ -27,6 +28,7 @@ pub const KEYS: &[Key] = &[
     ("enter", "Change it, or press it"),
     ("left right", "Go through what can be picked"),
     ("up down", "To the next one, also while typing"),
+    ("f", "Go through your folders, on “Save to”"),
     ("space", "Choose a file of a torrent, or not"),
     ("a  n", "Choose all of them, or none"),
     ("esc", "Back"),
@@ -101,7 +103,9 @@ impl Add {
             Field::choice("Download with", &["TorBox", "Directly"])
                 .help("TorBox fetches it on its servers first, and sends it here over a fast direct connection."),
             Field::new("Files", Value::More(String::new())),
-            Field::text("Save to", "").empty("Downloads").help("A folder, or for a file also what to call it."),
+            Field::text("Save to", "")
+                .empty("Your download folder")
+                .help("A folder, or for a file also what to call it. Press f to go through your folders."),
             Field::text("Speed limit", "").empty("None, or 2M").check(rate),
             Field::new("Download", Value::Button { main: true }),
             Field::new("Watch without saving it", Value::Button { main: false }),
@@ -255,6 +259,9 @@ impl Add {
             return Next::Stay;
         }
         let (before, at, typing) = (self.link(), self.form.cursor, self.typing());
+        if at == OUTPUT && !typing && plain(k) == KeyCode::Char('f') {
+            return Next::Choose(Use::Save, self.form.text(OUTPUT).trim().into());
+        }
         let pressed = self.form.key(k);
         if self.link() != before {
             self.changed();
@@ -298,6 +305,11 @@ impl Add {
             _ => {}
         }
         Next::Stay
+    }
+
+    pub fn save_in(&mut self, dir: &str) {
+        self.form.fields[OUTPUT].value = Value::Text(jobreq::into_folder(dir.as_ref()));
+        self.form.err.clear();
     }
 
     fn missing(&mut self) {

@@ -23,12 +23,15 @@ const count = (n, one) => n + ' ' + one + (n === 1 ? '' : 's');
 const last = (path) => path.split('/').pop();
 const dav = (path) => '/dav/' + path.split('/').map(encodeURIComponent).join('/');
 const GONE = 'The computer that shares this can’t be reached.';
+const OTHER = 'Another folder is shared here now.';
 
 document.addEventListener('DOMContentLoaded', () => {
   const $ = (id) => document.getElementById(id);
   const form = document.forms[0];
   const boxes = () => [...form.querySelectorAll('[name=f]')];
   const chosen = () => boxes().filter((b) => b.checked);
+  // Has godl refuse it once another folder is shared at this address.
+  const at = document.getElementById('at').value, here = { 'X-Godl-Folder': at };
   const isFolder = (box) => !!box.closest('.row').querySelector('.in-to');
 
   function toast(text, bad) {
@@ -111,6 +114,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!r) { toast(GONE, true); return; }
     if (!r.ok) { location.reload(); return; }
     const now = new DOMParser().parseFromString(await r.text(), 'text/html'), was = new Set(chosen().map((b) => b.value));
+    if (now.getElementById('at').value !== at) {
+      toast(OTHER, true);
+      setTimeout(() => location.assign('/'), 3000);
+      return;
+    }
     for (const id of ['top', 'list', 'foot']) $(id).replaceWith(document.adoptNode(now.getElementById(id)));
     for (const b of boxes()) b.checked = was.has(b.value);
     sum();
@@ -147,7 +155,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const stayed = [];
     let gone = false;   // nor will the rest get through, then
     for (const b of on) {
-      const r = gone ? null : await fetch(dav(b.value), { method: 'DELETE' }).catch(() => null);
+      const r = gone ? null : await fetch(dav(b.value), { method: 'DELETE', headers: here }).catch(() => null);
       gone = !r;
       // 207 means that some of what's in a folder is still there.
       if (!r || r.status === 207 || (!r.ok && r.status !== 404)) stayed.push(last(b.value));
@@ -217,12 +225,12 @@ document.addEventListener('DOMContentLoaded', () => {
       await put(f, tmp);
       for (let i = 1; ; i++) {
         const name = i === 1 ? f.name : f.name.replace(/(\.[^.]*)?$/, (ext) => ' (' + i + ')' + ext);
-        const r = await fetch(dav(tmp), { method: 'MOVE', headers: { Destination: dav(dir + name), Overwrite: 'F' } }).catch(() => null);
+        const r = await fetch(dav(tmp), { method: 'MOVE', headers: { ...here, Destination: dav(dir + name), Overwrite: 'F' } }).catch(() => null);
         if (r && r.ok) return name;
         if (!r || r.status !== 412 || i === 99) throw new Error(whyNot(r ? r.status : 0));
       }
     } catch (err) {
-      fetch(dav(tmp), { method: 'DELETE' }).catch(() => {});
+      fetch(dav(tmp), { method: 'DELETE', headers: here }).catch(() => {});
       throw err;
     }
   }
@@ -231,6 +239,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const x = adding.now = new XMLHttpRequest();
       x.open('PUT', dav(to));
       x.setRequestHeader('If-None-Match', '*');
+      x.setRequestHeader('X-Godl-Folder', at);
       // A picture keeps the day it was taken.
       if (f.lastModified > 0) x.setRequestHeader('X-OC-MTime', Math.floor(f.lastModified / 1000));
       x.upload.onprogress = (e) => { if (adding) far(e.loaded); };
@@ -243,7 +252,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
   const whyNot = (status) => ({
-    0: GONE, 401: 'This page has to sign in again: reload it.', 403: 'That isn’t allowed here.', 507: 'There’s no room left for it.',
+    0: GONE, 401: 'This page has to sign in again: reload it.', 403: 'That isn’t allowed here.', 410: OTHER, 507: 'There’s no room left for it.',
   })[status] || 'It couldn’t be saved there.';
 
   window.addEventListener('beforeunload', (e) => {

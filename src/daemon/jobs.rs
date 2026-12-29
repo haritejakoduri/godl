@@ -15,6 +15,7 @@ use chrono::Local;
 use super::{Daemon, Request, queue::Runtime};
 use crate::{
     canceled, disk, downloader, format, limiter, notify, paths, phone,
+    refusal::Refused,
     store::{Job, JobStatus, JobType},
     summary,
 };
@@ -66,6 +67,9 @@ impl Daemon {
         }
         let settings = self.settings();
         let mut retry = None;
+        let stopped = |e: &anyhow::Error| canceled::is_canceled(e) || rt.cancel.is_cancelled();
+        let away = result.as_ref().err().filter(|e| !stopped(e)).and_then(|e| self.lost_drive(&j.id, e)).is_some();
+        let refused = result.as_ref().err().and_then(|e| Self::refusal(j, e));
         let stored = self.store.modify_job(&j.id, |job| {
             let l = rt.live.lock().unwrap();
             job.bytes_done = l.done;
@@ -77,6 +81,7 @@ impl Daemon {
             }
             job.error_msg.clear();
             let unpacked = std::mem::take(&mut job.options.unpacking);
+            job.options.again = false;
             match &result {
                 Ok(()) => {
                     job.status = JobStatus::Completed;
@@ -87,15 +92,24 @@ impl Daemon {
                     let before = if unpacked { job.options.files } else { 0 };
                     job.options.files = l.count().max(before);
                 }
-                Err(e) if canceled::is_canceled(e) || rt.cancel.is_cancelled() => {
+                Err(e) if stopped(e) => {
                     let again = rt.again.load(Ordering::SeqCst);
                     job.status = if again { JobStatus::Queued } else { JobStatus::Paused };
                     job.options.now &= again;
                 }
+                // It goes on once its drive is back.
+                Err(_) if away => {
+                    job.status = JobStatus::Queued;
+                    job.options.unpacking = unpacked;
+                }
                 Err(e) => {
                     job.status = JobStatus::Failed;
                     job.error_msg = format!("{e:#}");
-                    if settings.auto_retry && job.retry_count < settings.auto_retry_max_attempts {
+                    if let Some(refused) = refused {
+                        // Not after some seconds, and as often as it takes. To
+                        // one that needs an account, nothing changes by waiting.
+                        job.options.again = settings.auto_retry && refused == Refused::Bot;
+                    } else if settings.auto_retry && job.retry_count < settings.auto_retry_max_attempts {
                         job.retry_count += 1;
                         let delay = retry_delay(self.timing.retry, job.retry_count);
                         job.error_msg += &format!(
@@ -109,11 +123,20 @@ impl Daemon {
                 }
             }
         });
+        let bot = refused == Some(Refused::Bot) && stored.as_ref().is_ok_and(|j| j.status == JobStatus::Failed);
+        let news = bot && self.site_refused(&j.source, &j.id);
+        if !bot {
+            self.site_let_go(stored.as_ref().unwrap_or(j));
+        }
         let Ok(job) = stored else { return };
+        if job.options.again {
+            self.try_later();
+        }
         let tell = self.followed(&job).unwrap_or(settings.notify_on_complete);
         let here = job.status == JobStatus::Completed;
-        // One that's tried again by itself is no news yet.
-        let over = here || (job.status == JobStatus::Failed && retry.is_none());
+        // One that's tried again by itself is no news yet, but that its site
+        // refuses is: there's something to do about it.
+        let over = here || (job.status == JobStatus::Failed && retry.is_none() && (news || !job.options.again));
         if over && paths::on_phone() {
             let mut files = vec![];
             if here {
@@ -123,7 +146,7 @@ impl Daemon {
         } else if over && tell {
             let (title, mut text) = if here { summary::is_here(&job) } else { summary::isnt_here(&job) };
             if !here {
-                text += ". Open godl to try again.";
+                text += if job.options.again { ". It’s tried again later." } else { ". Open godl to try again." };
             }
             tokio::spawn(async move { notify::send(&title, &text).await });
         }
@@ -188,9 +211,10 @@ impl Daemon {
             let _none_starts = self.starting.lock().unwrap();
             self.store.move_all(JobStatus::Queued, JobStatus::Paused)?;
             let retrying = std::mem::take(&mut *self.retrying.lock().unwrap());
-            for id in retrying.keys() {
+            let again = self.store.jobs()?.into_iter().filter(|j| j.options.again).map(|j| j.id);
+            for id in retrying.into_keys().chain(again) {
                 // One that was removed is no reason to stop here.
-                let _ = self.store.modify_job(id, |j| {
+                let _ = self.store.modify_job(&id, |j| {
                     if j.status == JobStatus::Failed {
                         j.status = JobStatus::Paused;
                         j.error_msg.clear();
@@ -217,8 +241,10 @@ impl Daemon {
     }
 
     pub(super) fn resume(self: &Arc<Self>, id: &str) -> Result<Job> {
-        match self.job(id)?.status {
+        let job = self.job(id)?;
+        match job.status {
             JobStatus::Paused | JobStatus::Failed => {
+                self.ask_at_once(&job);
                 self.store.update_status(id, JobStatus::Queued, "")?;
                 self.start_queued();
             }
@@ -250,6 +276,7 @@ impl Daemon {
             j.options.now = false;
             j.retry_count = 0;
         })?;
+        self.ask_at_once(&job);
         self.start_queued();
         self.job(id)
     }
@@ -294,11 +321,12 @@ impl Daemon {
 
 /// Sets a job back to the start, partial files included: they could be
 /// what was wrong with it.
-fn start_over(job: &mut Job) {
+pub(super) fn start_over(job: &mut Job) {
     job.bytes_done = 0;
     job.resume_offset = 0;
     (job.options.fresh, job.options.ended) = (false, 0);
     job.options.watched.clear();
+    job.options.again = false;
     job.error_msg.clear();
     job.status = JobStatus::Queued;
     if matches!(job.kind, JobType::Url | JobType::WebDav) {

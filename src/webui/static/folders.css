@@ -1,0 +1,47 @@
+/* Choosing a folder: see folders.js. */
+
+.folders .path { min-height: 48px; margin-top: 8px; padding: 0 6px 0 0; }
+.folders .path > div { margin-left: 2px; }
+.folders .path .rb[hidden] + div { margin-left: 6px; }
+.folders h3 { margin: 0; overflow: hidden; font-size: 17px; line-height: 1.3; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+/* All of a path is of use here. */
+.folders .crumbs { max-height: 4.05em; margin: 0; overflow-y: auto; white-space: normal; overflow-wrap: anywhere; }
+.folders .crumbs:empty { display: none; }
+.folders .crumbs span { white-space: nowrap; }
+.folders .well { margin-top: 10px; overflow: hidden; }
+/* As high whatever's in it, so that what's below stays where it is. */
+.f-list { height: 312px; height: max(150px, min(312px, 100vh - 480px)); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; transition: opacity 0.2s 0.25s; }
+.f-list[aria-busy=true] { opacity: 0.5; }
+.f-list .line { min-height: 52px; }
+.f-list .line b { overflow-wrap: anywhere; }
+.f-list .line .i:first-child { flex: none; margin-right: 12px; color: var(--ring); }
+.f-list .line .i:last-child { flex: none; color: var(--soft); }
+.keys .f-list .line:focus { outline-offset: -4px; border-radius: 24px; }
+.f-list p { margin: 0; padding: 18px; }
+.f-used { display: flex; align-items: center; margin-top: 8px; }
+.f-used .lab { flex: none; margin: 0 6px; }
+.f-chips { display: flex; flex: 1; min-width: 0; padding: 5px; overflow-x: auto; scrollbar-width: none; }
+.f-chips::-webkit-scrollbar { display: none; }
+.f-chips .chip { flex: none; max-width: 220px; margin-right: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.f-does { display: flex; margin-top: 10px; }
+.f-does .chip { flex: none; margin-right: 8px; }
+.f-own { flex: 1; min-width: 0; margin: 0 8px 0 0; }
+.folders .f-own { margin: 0 8px 0 0; }
+.f-own input { width: 100%; height: 44px; padding: 0 16px; font-size: 16px; }
+.f-own:focus-within { box-shadow: var(--well-edge), 0 0 0 2.5px var(--ring); }
+.f-own + .chip { margin-right: 0; }
+.folders .msg { margin: 10px 6px 0; color: var(--bad); }
+.folders .f-says { font-size: 14px; }
+.folders .f-says.bad { color: var(--bad); }
+.f-asks .well, .f-asks .f-used, .f-asks .f-does { display: none; }
+.f-asks h3 { white-space: normal; }
+.f-asks .f-says { font-size: 16px; }
+
+.f-at .i { flex: none; margin-right: 12px; color: var(--ring); }
+.f-at b, .f-at small, .line small.any { overflow-wrap: anywhere; }
+
+/* With a mouse there's no pushing them along. */
+@media (hover: hover) {
+  .f-chips { flex-wrap: wrap; }
+  .f-chips .chip { margin: 3px 8px 3px 0; }
+}

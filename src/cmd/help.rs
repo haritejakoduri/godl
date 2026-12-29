@@ -172,6 +172,8 @@ delete them, on that page or over WebDAV. Refuses to start on a
 non-loopback address without a password (any username will do, unless
 you give one) or an explicit --insecure-no-auth, since anyone who can
 reach the address can otherwise download everything under <dir>.
+A whole drive or your home folder is only shared with --whole. The
+folder godl keeps its own things in, passwords too, never is.
 
   godl serve ~/Public -p 8080 --username alice
   godl serve ~/Public --self-signed --username alice   # https://, untrusted cert
@@ -254,6 +256,7 @@ like any other. Videos from before you followed are left alone.
   godl follow list                      # who you follow, and what's new
   godl follow check                     # look now
   godl follow set <name> --download no  # only list what's new
+  godl follow set <name> -o ~/Diaries   # save its videos there from now on
   godl follow remove <name>             # its videos stay"#;
 
 pub const FOLLOW_ADD: &str = r#"Follows the channel or playlist a link is to. With the link of a video

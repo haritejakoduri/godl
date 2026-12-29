@@ -12,12 +12,13 @@ use futures_util::StreamExt;
 
 use super::{FormatFlags, RequestFlags, interrupted, or_interrupted, out};
 use crate::{
+    browsers,
     daemon::{
         client,
         protocol::{Cmd, Request, Response},
         ytdlp_auth_args,
     },
-    format, jobreq, jsruntime, limiter,
+    folders, format, jobreq, jsruntime, limiter,
     reqhdr::HeaderSet,
     social,
     store::{JobOptions, JobStatus, VIA_P2P, VIA_TORBOX},
@@ -54,6 +55,18 @@ impl Links {
         }
         Ok(all)
     }
+}
+
+/// Where to save, as it was given or else as it's set.
+async fn save_to(output: String) -> Result<String> {
+    if output.is_empty() { Ok(jobreq::into_folder(&client::downloads().await?)) } else { Ok(output) }
+}
+
+/// Its full path, for it to be there.
+fn folder(output: &str) -> Result<String> {
+    let dir = jobreq::output_path(output, "")?;
+    folders::prepare(dir.as_ref())?;
+    Ok(dir)
 }
 
 pub fn read_links(r: impl BufRead) -> Result<Vec<String>> {
@@ -120,7 +133,7 @@ impl Response {
 pub struct Url {
     #[command(flatten)]
     links: Links,
-    /// Output file path, or the folder to save into (default: your Downloads folder), with a name derived from the URL or the server's Content-Disposition/Content-Type
+    /// Output file path, or the folder to save into (default: your download folder), with a name derived from the URL or the server's Content-Disposition/Content-Type
     #[arg(short, long, default_value = "", hide_default_value = true)]
     output: String,
     /// Number of concurrent chunks (ignored if the server can't do ranges)
@@ -178,10 +191,10 @@ impl Url {
                 }
             }
         }
+        let to = save_to(self.output).await?;
         let mut reqs = vec![];
         if !videos.is_empty() {
-            let output = jobreq::output_path(&jobreq::video_dir(&self.output)?, "")?;
-            fs::create_dir_all(&output).with_context(|| format!("creating {output}"))?;
+            let output = folder(&jobreq::video_dir(&to)?)?;
             reqs.extend(videos.into_iter().map(|source| Request {
                 source,
                 output: output.clone(),
@@ -191,7 +204,7 @@ impl Url {
             }));
         }
         if !files.is_empty() {
-            reqs.extend(as_files(files, &self.output, self.concurrency, &self.sha256, limit_rate, &options, &headers).await?);
+            reqs.extend(as_files(files, &to, self.concurrency, &self.sha256, limit_rate, &options, &headers).await?);
         }
         if !reqs.is_empty() {
             start(reqs).await?;
@@ -237,7 +250,7 @@ async fn as_files(
 pub struct Social {
     #[command(flatten)]
     links: Links,
-    /// Output directory (default: your Downloads folder)
+    /// Output directory (default: your download folder)
     #[arg(short, long, default_value = "", hide_default_value = true)]
     output: String,
     #[command(flatten)]
@@ -278,8 +291,7 @@ impl Social {
             bail!("--wait streams one download's output; it can't be used with several links");
         }
         let limit_rate = limit_rate(&self.limit_rate)?;
-        let output = jobreq::output_path(&self.output, "")?;
-        fs::create_dir_all(&output).with_context(|| format!("creating {output}"))?;
+        let output = folder(&save_to(self.output).await?)?;
         let mut reqs: Vec<Request> = all
             .into_iter()
             .map(|source| Request {
@@ -317,7 +329,9 @@ async fn list_formats(link: &str, options: &JobOptions) -> Result<()> {
     let exe = ytdlp::ensure(&|m| status.print(m)).await;
     status.finish();
     let mut cmd = tokio::process::Command::new(exe?);
-    cmd.args(ytdlp_auth_args(options)).args(jsruntime::args(&|m| println!("{m}")).await).args(["-F", link]);
+    cmd.args(ytdlp_auth_args(&browsers::signed_in(options, &browsers::chosen())))
+        .args(jsruntime::args(&|m| println!("{m}")).await)
+        .args(["-F", link]);
     let status = cmd.kill_on_drop(true).status().await.context("starting yt-dlp")?;
     if !status.success() {
         bail!("yt-dlp: {status}");
@@ -330,7 +344,7 @@ async fn list_formats(link: &str, options: &JobOptions) -> Result<()> {
 pub struct Torrent {
     #[command(flatten)]
     links: Links,
-    /// Output directory (default: your Downloads folder)
+    /// Output directory (default: your download folder)
     #[arg(short, long, default_value = "", hide_default_value = true)]
     output: String,
     /// Cap download speed, e.g. 500K or 2M (default: unlimited)
@@ -393,7 +407,6 @@ impl Torrent {
             return list_files(source).await;
         }
         let limit_rate = limit_rate(&self.limit_rate)?;
-        let output = jobreq::output_path(&self.output, "")?;
         Selection::parse(&self.files)?;
         if self.seed_ratio < 0.0 {
             bail!("--seed-ratio and --seed-time can't be negative");
@@ -407,6 +420,7 @@ impl Torrent {
             (false, true) => VIA_P2P,
             (false, false) => "",
         };
+        let output = jobreq::output_path(&save_to(self.output).await?, "")?;
         let options = JobOptions {
             torrent_files: self.files,
             seed_ratio: self.seed_ratio,
@@ -444,7 +458,7 @@ async fn list_files(source: &str) -> Result<()> {
 pub struct WebDav {
     connection: String,
     remote_path: String,
-    /// Output directory (default: your Downloads folder)
+    /// Output directory (default: your download folder)
     #[arg(short, long, default_value = "", hide_default_value = true)]
     output: String,
     /// Cap this download's speed, e.g. 500K or 2M (default: unlimited)
@@ -454,10 +468,11 @@ pub struct WebDav {
 
 impl WebDav {
     pub async fn run(self) -> Result<()> {
+        let limit_rate = limit_rate(&self.limit_rate)?;
         let req = Request {
             source: webdav::join_source(&self.connection, &self.remote_path),
-            output: jobreq::output_path(&self.output, "")?,
-            limit_rate: limit_rate(&self.limit_rate)?,
+            output: jobreq::output_path(&save_to(self.output).await?, "")?,
+            limit_rate,
             ..Request::new(Cmd::AddWebDav)
         };
         start(vec![req]).await

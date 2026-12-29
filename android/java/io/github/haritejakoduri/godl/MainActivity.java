@@ -22,6 +22,7 @@ import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.TextUtils;
@@ -58,7 +59,7 @@ public final class MainActivity extends Activity {
     /** What a message asks of the page, and of which download. */
     static final String ADD = "godlAdd", WATCH = "godlWatch", OPEN = "godlOpen", SHOW = "godlShow", UPDATE = "godlUpdate", JOB = "job";
 
-    private static final int PICK_FILE = 1, ALLOW = 2, ALLOW_AND_UPDATE = 3;
+    private static final int PICK_FILE = 1, ALLOW = 2, ALLOW_AND_UPDATE = 3, ALLOW_FILES = 4;
     /** As much of a .torrent as godl takes. */
     private static final int MAX_TORRENT = 16 << 20;
 
@@ -246,6 +247,7 @@ public final class MainActivity extends Activity {
             DaemonService.seen(this, this);
         }
         Updates.opened(getApplicationContext());
+        folders(false);   // It may have been changed in Android's settings.
     }
 
     @Override
@@ -427,6 +429,9 @@ public final class MainActivity extends Activity {
             case "godl-update":
                 Updates.wish(this, with);
                 break;
+            case "godl-folders":
+                allowFiles();
+                break;
             case "godl-share":
                 List<File> files = new ArrayList<>();
                 for (String path : with.split(",")) {
@@ -544,6 +549,38 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Goes to where the user can let godl use every folder. It has explained why by then: the page asks only for a folder that
+     * needs it. Until Android 11 what's asked for at the start is enough.
+     */
+    private void allowFiles() {
+        if (Build.VERSION.SDK_INT < 30) {
+            folders(true);
+            return;
+        }
+        Uri us = Uri.fromParts("package", getPackageName(), null);
+        for (Intent i : new Intent[] {new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, us),
+                new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)}) {
+            try {
+                startActivityForResult(i, ALLOW_FILES);
+                return;
+            } catch (ActivityNotFoundException | SecurityException e) {
+                // Some phones have only the list of all apps, and some TVs neither.
+            }
+        }
+        say("This device has no setting for that");
+        folders(true);
+    }
+
+    /** Has the page know which folders godl may use, and whether that's the answer to what it asked. */
+    private void folders(boolean asked) {
+        if (main && ready) {
+            boolean asks = Build.VERSION.SDK_INT >= 30;
+            web.evaluateJavascript("window.godlFolders&&godlFolders({asks:" + asks + ",allowed:" + (!asks || Environment.isExternalStorageManager()) + "},"
+                    + asked + ")", null);
+        }
+    }
+
     /** Hands a finished file, or an address of godl's to play something from, to whichever app the phone has for it. */
     private void openElsewhere(String what) {
         if (!what.startsWith("/")) {
@@ -588,7 +625,9 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
-        if (request == PICK_FILE && picking != null) {
+        if (request == ALLOW_FILES) {
+            folders(true);   // Whatever the result says: it's about the screen, and not the answer.
+        } else if (request == PICK_FILE && picking != null) {
             ClipData several = result == RESULT_OK && data != null ? data.getClipData() : null;
             Uri[] all = several == null ? WebChromeClient.FileChooserParams.parseResult(result, data) : new Uri[several.getItemCount()];
             for (int i = 0; several != null && i < all.length; i++) {
@@ -644,6 +683,7 @@ public final class MainActivity extends Activity {
             if (main) {
                 v.evaluateJavascript("window.godlShrinks&&godlShrinks(" + shrinks() + ")", null);
             }
+            folders(false);
             hand();
         }
 

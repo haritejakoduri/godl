@@ -206,6 +206,19 @@ fn every_id_the_script_uses_is_in_the_page() {
     assert!(missing.is_empty(), "{missing:?}");
 }
 
+/// The page asks the Android app by going to addresses only that knows, and
+/// is answered by calls of its own functions. A slip in either is silent.
+#[test]
+fn the_android_app_and_the_page_know_each_other() {
+    let app = include_str!("../../android/java/io/github/haritejakoduri/godl/MainActivity.java");
+    let all = |re: &str, text: &str| -> HashSet<String> { Regex::new(re).unwrap().captures_iter(text).map(|c| c[1].to_string()).collect() };
+    let page = all_of(".js");
+    let (asked, known) = (all(r"'(godl-[a-z]+):", &page), all(r#"case "(godl-[a-z]+)":"#, app));
+    assert!(asked.contains("godl-folders") && asked.is_subset(&known), "{asked:?} {known:?}");
+    let (called, there) = (all(r"\b(godl[A-Z]\w+)", app), all(r"window\.(godl[A-Z]\w+) = ", &page));
+    assert!(called.contains("godlFolders") && called.is_subset(&there), "{called:?} {there:?}");
+}
+
 /// Without any one of these a browser just never offers to install it.
 #[test]
 fn the_page_can_be_installed() {

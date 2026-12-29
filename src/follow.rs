@@ -91,6 +91,9 @@ pub struct Change {
     pub keep: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tell: Option<bool>,
+    /// Where its videos go. Empty is where downloads go anyway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 /// One that's followed, as clients are told of it.
@@ -109,6 +112,8 @@ pub struct View {
     pub format: String,
     pub keep: i64,
     pub tell: bool,
+    /// The folder its videos go to, or "" for where downloads go anyway.
+    pub output: String,
     /// The last time it was looked at, and the next, in Unix time.
     pub checked: i64,
     pub due: i64,

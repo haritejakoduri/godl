@@ -7,8 +7,6 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use crate::disk;
-
 fn env_path(name: &str) -> Option<PathBuf> {
     env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
@@ -112,34 +110,46 @@ pub fn connections_path() -> Result<PathBuf> {
     Ok(data_dir()?.join("connections.json"))
 }
 
-/// The user's actual Downloads folder — which can be relocated or, in a
-/// non-English locale, renamed — falling back to ~/Downloads.
-/// `GODL_DOWNLOADS_DIR` overrides it.
-pub fn downloads_dir() -> Result<PathBuf> {
-    let d = match env_path("GODL_DOWNLOADS_DIR") {
-        Some(d) => d,
+/// Where downloads go until another folder is set: "godl" in the user's
+/// Downloads. `GODL_DOWNLOADS_DIR` overrides it, and is taken as it is.
+/// The daemon knows which folder is set: ask that.
+pub fn usual_downloads_dir() -> Result<PathBuf> {
+    match env_path("GODL_DOWNLOADS_DIR") {
+        Some(d) => absolute(d),
         None => {
             let home = home_dir()?;
-            system_downloads_dir(&home).unwrap_or_else(|| home.join("Downloads"))
+            Ok(user_folder("Downloads", &home).unwrap_or_else(|| home.join("Downloads")).join("godl"))
         }
-    };
-    disk::wait(|| fs::create_dir_all(&d)).with_context(|| format!("creating {}", d.display()))?;
-    Ok(d)
-}
-
-#[cfg(target_os = "linux")]
-fn system_downloads_dir(home: &Path) -> Option<PathBuf> {
-    if let Ok(v) = env::var("XDG_DOWNLOAD_DIR")
-        && !v.is_empty()
-    {
-        return expand_xdg_value(&v, home);
     }
-    xdg_user_dirs_downloads(&fs::read_to_string(home.join(".config/user-dirs.dirs")).ok()?, home)
+}
+
+/// One of the folders systems make for everyone: Downloads, Documents, Music,
+/// Pictures or Videos. They can be relocated or, in a non-English locale,
+/// renamed.
+pub fn user_folder(name: &str, home: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let key = if name == "Downloads" { "DOWNLOAD".into() } else { name.to_uppercase() };
+        if let Ok(v) = env::var(format!("XDG_{key}_DIR"))
+            && !v.is_empty()
+        {
+            return expand_xdg_value(&v, home);
+        }
+        let set = fs::read_to_string(home.join(".config/user-dirs.dirs")).ok().and_then(|t| xdg_user_dir(&t, &key, home));
+        Some(set.unwrap_or_else(|| home.join(name)))
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::known_folder(name).or_else(|| Some(home.join(name)))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Some(home.join(if name == "Videos" { "Movies" } else { name }))
 }
 
 #[cfg(target_os = "linux")]
-fn xdg_user_dirs_downloads(text: &str, home: &Path) -> Option<PathBuf> {
-    let v = text.lines().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?;
+fn xdg_user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
+    let start = format!("XDG_{key}_DIR=");
+    let v = text.lines().find_map(|l| l.trim().strip_prefix(&start))?;
     expand_xdg_value(v.trim_matches('"'), home)
 }
 
@@ -149,16 +159,6 @@ fn xdg_user_dirs_downloads(text: &str, home: &Path) -> Option<PathBuf> {
 fn expand_xdg_value(v: &str, home: &Path) -> Option<PathBuf> {
     let p = PathBuf::from(v.replace("$HOME", &home.to_string_lossy()));
     p.is_absolute().then_some(p)
-}
-
-#[cfg(windows)]
-fn system_downloads_dir(_home: &Path) -> Option<PathBuf> {
-    crate::windows::known_downloads_dir()
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn system_downloads_dir(_home: &Path) -> Option<PathBuf> {
-    None
 }
 
 /// An absolute, lexically cleaned form of `p` ("." and ".." resolved
@@ -290,9 +290,10 @@ mod tests {
     fn reads_xdg_user_dirs() {
         let home = Path::new("/home/a");
         let t = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Bureau\"\nXDG_DOWNLOAD_DIR=\"$HOME/Téléchargements\"\n";
-        assert_eq!(xdg_user_dirs_downloads(t, home).unwrap(), Path::new("/home/a/Téléchargements"));
-        assert_eq!(xdg_user_dirs_downloads("#XDG_DOWNLOAD_DIR=\"/x\"\n", home), None);
-        assert_eq!(xdg_user_dirs_downloads("XDG_DOWNLOAD_DIR=\"relative\"\n", home), None);
+        assert_eq!(xdg_user_dir(t, "DOWNLOAD", home).unwrap(), Path::new("/home/a/Téléchargements"));
+        assert_eq!(xdg_user_dir("#XDG_DOWNLOAD_DIR=\"/x\"\n", "DOWNLOAD", home), None);
+        assert_eq!(xdg_user_dir("XDG_MUSIC_DIR=\"/for_music\"\n", "MUSIC", home).unwrap(), Path::new("/for_music"));
+        assert_eq!(xdg_user_dir("XDG_DOWNLOAD_DIR=\"relative\"\n", "DOWNLOAD", home), None);
     }
 
     #[cfg(unix)]

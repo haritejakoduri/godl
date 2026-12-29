@@ -116,6 +116,8 @@ function renderFollowed(f) {
   $('follow-auto').parentNode.querySelector('small').textContent = f.auto ? '' : 'They’re only listed here.';
   $('follow-tell').checked = f.tell;
   $('follow-quality').querySelector('em').textContent = qualityOf(f);
+  $('follow-dir').hidden = f.output === undefined;
+  $('follow-dir').querySelector('em').textContent = f.output || !state.info.settings.sort ? folderName(f.output) : folderName(kindFolder('film'));
   $('follow-keep').querySelector('small').textContent = f.keep ? 'Older ones are deleted by themselves' : '';
   $('follow-keep').querySelector('em').textContent = keepIs(f.keep);
   $('follow-note').textContent = F.looking ? 'Having a look…' : joined([f.error ? 'Couldn’t look ' + ago(f.checked) + ': ' + f.error : 'Looked ' + ago(f.checked),
@@ -214,6 +216,10 @@ $('follow-tell').addEventListener('change', (e) => setFollow({ tell: e.target.ch
 $('follow-quality').addEventListener('click', (e) => {
   const f = followOf(F.shown);
   openMenu(e.currentTarget, state.info.presets.map((p) => ({ text: QUALITY[p.name] || p.name, on: p.name === f.quality, do: () => setFollow({ format: p.format }) })));
+});
+$('follow-dir').addEventListener('click', async () => {
+  const f = followOf(F.shown), dir = await pickFolder('Save to', f.output, state.info.downloads, { note: 'New videos go here. Those you have stay where they are.' });
+  if (dir !== undefined && dir !== f.output) followDo({ do: 'change', id: f.id, output: dir });
 });
 $('follow-keep').addEventListener('click', (e) => {
   const f = followOf(F.shown);

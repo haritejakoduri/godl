@@ -47,7 +47,7 @@ use crate::{
     ghrelease::exe_name,
     httpserve::{self, Hangup, random_token, text},
     httpx::{self, Transfer},
-    jsruntime, paths, process,
+    jsruntime, paths, process, refusal,
     store::nullable,
     ytdlp,
 };
@@ -106,6 +106,8 @@ type Leave = Box<dyn Fn(&Place, f64, f64) + Send + Sync>;
 pub struct Player {
     resolve: Resolve,
     leave: Leave,
+    /// The browser whose sign-in a link gets that says none, or "".
+    sign_in: Box<dyn Fn() -> String + Send + Sync>,
     /// Holds ffmpeg and ffprobe; unset, they're found or fetched.
     tools: Option<PathBuf>,
     /// The Android app: its yt-dlp is only for downloads, and what its
@@ -221,6 +223,7 @@ impl Player {
         Self {
             resolve: Box::new(move |r| Box::pin(resolve(r))),
             leave: Box::new(leave),
+            sign_in: Box::new(String::new),
             tools: None,
             app: paths::on_phone(),
             bare: paths::on_iphone(),
@@ -232,6 +235,11 @@ impl Player {
             lives: Default::default(),
             channels: Default::default(),
         }
+    }
+
+    /// Whose sign-in to use, by the settings.
+    pub fn sign_in(&mut self, with: impl Fn() -> String + Send + Sync + 'static) {
+        self.sign_in = Box::new(with);
     }
 
     /// The player's API, and the links under [`super::LINK_PREFIX`],
@@ -463,10 +471,12 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
         }
         let exe = ytdlp::ensure(&|_| {}).await.context("getting yt-dlp").or_status(StatusCode::BAD_GATEWAY)?;
         let mut extra = jsruntime::args(&|_| {}).await;
+        let cookies = if cookies.is_empty() { (p.sign_in)() } else { cookies.into() };
         if !cookies.is_empty() {
-            extra.extend(["--cookies-from-browser".into(), cookies.into()]);
+            extra.extend(["--cookies-from-browser".into(), cookies]);
         }
-        timeout(PROBE_TIMEOUT, link::resolve(&exe, &ffprobe, url, req.quality, extra)).await
+        let found = timeout(PROBE_TIMEOUT, link::resolve(&exe, &ffprobe, url, req.quality, extra)).await;
+        found.map(|r| r.map_err(|e| refusal::words(&e.to_string(), url).map_or(e, |words| anyhow!("{words}"))))
     } else {
         let find = async {
             let src = (p.resolve)(req).await?;

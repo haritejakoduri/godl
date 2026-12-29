@@ -15,6 +15,7 @@ use super::{
     browse::Browse,
     details::Details,
     effects::{Answer, Ask, Effect},
+    folders::{self, Chooser, Chosen, Use},
     input::Search,
     page::{Key, Page, SECTIONS, Sea, Sheet, moved},
     paint::{BAD, SOFT, Terminal},
@@ -26,7 +27,8 @@ use super::{
 use crate::{
     connections::Book,
     daemon::protocol::{Cmd, JobView},
-    format, jobreq,
+    folders::Whole,
+    format, jobreq, refusal,
     store::JobStatus,
 };
 
@@ -88,6 +90,8 @@ pub enum Next {
     Leave(String, Option<Effect>),
     /// What this key does to a download in the list, for the opened one.
     Act(KeyCode),
+    /// Go through folders, beginning at this one.
+    Choose(Use, String),
     /// Take this server out of the book, once that's been confirmed.
     Forget(String),
 }
@@ -122,6 +126,8 @@ enum Question {
     Forget(String),
     /// Which ends the sharing of this.
     Quit(String),
+    /// What would be shared, and which folder that is if one is open already.
+    Whole(String, Option<String>),
 }
 
 impl Question {
@@ -147,6 +153,11 @@ impl Question {
                 "Its address and password are forgotten. Nothing on it is touched.".into(),
                 vec![("y", "Remove"), cancel],
             ),
+            Self::Whole(what, _) => (
+                "Share all of it?".into(),
+                format!("{}. Whoever opens it sees every file in there.", capital(what)),
+                vec![("y", "Share it"), cancel],
+            ),
             Self::Quit(name) => (
                 format!("Stop sharing “{name}”?"),
                 "It’s only shared while this is open. Downloads go on without it.".into(),
@@ -155,6 +166,11 @@ impl Question {
         };
         Sheet { title, lines: vec![Line::default(), line.into()], keys }
     }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
 pub struct Model {
@@ -182,6 +198,8 @@ pub struct Model {
     servers: Browse,
     pub sharing: Sharing,
     pub over: Option<Over>,
+    /// On top of any of these.
+    choosing: Option<(Use, Chooser)>,
     /// How many of those were ever opened: the current one's number, so
     /// a late answer to an earlier one isn't taken for its own.
     pub opened: u64,
@@ -217,10 +235,17 @@ impl Model {
             servers: Browse::default(),
             sharing: Sharing::new(),
             over: None,
+            choosing: None,
             opened: 0,
             size: (80, 24),
             quit: false,
         }
+    }
+
+    /// The folder that's open to others.
+    #[cfg(test)]
+    pub fn sharing_at(&self) -> String {
+        self.sharing.at()
     }
 
     pub fn say(&mut self, s: impl Into<String>) {
@@ -287,9 +312,19 @@ impl Model {
                         None
                     }
                     (Answer::Serving(share), _) => {
+                        if let Some(e) = share.as_ref().err().and_then(|e| e.downcast_ref::<Whole>()) {
+                            self.question = Some(Question::Whole(e.to_string(), None));
+                        }
                         self.sharing.started(share);
                         None
                     }
+                    (Answer::Downloads(dir), _) => {
+                        if let Ok(dir) = dir {
+                            self.sharing.fill(&dir);
+                        }
+                        None
+                    }
+                    (Answer::Folder { asked, found }, _) => self.choosing.as_mut().and_then(|(_, c)| c.answer(&asked, found)),
                     (a, Some(Over::Add(o))) => o.answer(a),
                     (a, Some(Over::Details(o))) => o.answer(a, &cx),
                     (a, Some(Over::Settings(o))) => o.answer(a),
@@ -303,6 +338,9 @@ impl Model {
 
     /// Whether keys are going into a text field.
     fn typing(&self) -> bool {
+        if let Some((_, c)) = &self.choosing {
+            return c.typing();
+        }
         match (&self.over, self.section) {
             (Some(Over::Add(o)), _) => o.typing(),
             (Some(Over::Settings(o)), _) => o.typing(),
@@ -320,7 +358,7 @@ impl Model {
         let is_link = |s: &str| jobreq::is_web(s) || s.starts_with("magnet:");
         let links: Vec<&str> = s.split_whitespace().filter(|s| is_link(s)).collect();
         let s = if links.len() > 1 { links[0] } else { s.trim() };
-        let effect = if !self.typing() && is_link(s) && self.over.is_none() && self.question.is_none() {
+        let effect = if !self.typing() && is_link(s) && self.over.is_none() && self.choosing.is_none() && self.question.is_none() {
             self.help = false;
             self.open(Over::Add(Add::new(s)), Some(Ask::Settings))
         } else {
@@ -401,7 +439,8 @@ impl Model {
                     self.fail(&e);
                 }
             }
-            _ => {}
+            Section::Share => return Some(Effect::Ask(self.opened, Ask::Downloads)),
+            Section::Downloads => {}
         }
         None
     }
@@ -422,7 +461,10 @@ impl Model {
         self.sorting = false;
         let typing = self.typing();
         // Of a section, and not of something to finish or leave first.
-        let section = !typing && !matches!(self.over, Some(Over::Add(_) | Over::Details(_))) && !self.servers.adding(self.section);
+        let section = !typing
+            && self.choosing.is_none()
+            && !matches!(self.over, Some(Over::Add(_) | Over::Details(_)))
+            && !self.servers.adding(self.section);
         match plain(k) {
             KeyCode::Char('?') if !typing => {
                 self.help = true;
@@ -441,6 +483,21 @@ impl Model {
                 return self.show(ALL[(self.section as usize + by) % ALL.len()]);
             }
             _ => {}
+        }
+        if let Some((what, c)) = &mut self.choosing {
+            let what = *what;
+            return match c.key(k, usize::from(self.size.1) / 2) {
+                Chosen::Not => None,
+                Chosen::Ask(a) => Some(Effect::Ask(self.opened, a)),
+                Chosen::Close => {
+                    self.choosing = None;
+                    None
+                }
+                Chosen::Folder(dir) => {
+                    self.choosing = None;
+                    self.chosen(what, dir, false)
+                }
+            };
         }
         let cx = Context { jobs: &self.snapshot, book: &self.book, anim: &self.anim, size: self.size };
         let next = match (&mut self.over, self.section) {
@@ -464,11 +521,34 @@ impl Model {
                 effect
             }
             Next::Act(code) => self.act(code),
+            Next::Choose(what, path) => {
+                let (c, ask) = Chooser::new(what, &path);
+                self.choosing = Some((what, c));
+                Some(Effect::Ask(self.opened, ask))
+            }
             Next::Forget(name) => {
                 self.question = Some(Question::Forget(name));
                 None
             }
         }
+    }
+
+    /// Hands a folder to what it was chosen for.
+    fn chosen(&mut self, what: Use, dir: String, whole: bool) -> Option<Effect> {
+        match (what, &mut self.over) {
+            (Use::Settings, Some(Over::Settings(o))) => return o.chosen(dir).map(|a| Effect::Ask(self.opened, a)),
+            (Use::Save, Some(Over::Add(o))) => o.save_in(&dir),
+            (Use::Share, _) => {
+                if let Err(e) = self.sharing.chosen(&dir, whole) {
+                    match e.downcast_ref::<Whole>() {
+                        Some(what) => self.question = Some(Question::Whole(what.to_string(), Some(dir))),
+                        None => self.sharing.failed(&e),
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
     }
 
     /// Carries out what was asked about, if that was a yes.
@@ -498,6 +578,8 @@ impl Model {
                     self.quit = true;
                     None
                 }
+                Question::Whole(_, Some(dir)) => self.chosen(Use::Share, dir, true),
+                Question::Whole(_, None) => self.sharing.start(true).map(|a| Effect::Ask(self.opened, a)),
             },
             _ => None,
         }
@@ -543,6 +625,9 @@ impl Model {
                 let (cmd, _) = self.all()?;
                 return Some(Effect::Jobs { cmd, ids: vec![String::new()], purge: false });
             }
+            KeyCode::Char('A') if self.refused() > 0 => {
+                return Some(Effect::Jobs { cmd: Cmd::RetryRefused, ids: vec![String::new()], purge: false });
+            }
             code => {
                 let to = match k.code {
                     KeyCode::Char('u') if code == KeyCode::Null => Some(self.cursor.saturating_sub(half)),
@@ -556,6 +641,11 @@ impl Model {
             }
         }
         None
+    }
+
+    /// How many were refused by their site.
+    pub fn refused(&self) -> usize {
+        self.snapshot.iter().filter(|v| refusal::of_job(&v.job).is_some()).count()
     }
 
     /// The keys that do something to downloads.
@@ -615,6 +705,10 @@ impl Model {
             page.note(if *wrong { BAD } else { SOFT }, note);
         }
         let help: &[Key] = match (&self.over, self.section) {
+            _ if let Some((_, c)) = &self.choosing => {
+                c.draw(&mut page);
+                folders::KEYS
+            }
             (Some(Over::Add(o)), _) => {
                 o.draw(&mut page);
                 super::add::KEYS

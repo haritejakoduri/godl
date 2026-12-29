@@ -4,7 +4,7 @@ use chrono::{DateTime, Local, TimeZone};
 
 use crate::{
     daemon::protocol::{Cmd, JobView},
-    format, paths,
+    format, paths, refusal,
     store::{Job, JobStatus, JobType},
     webui::{is_media, is_sound},
 };
@@ -138,22 +138,29 @@ fn unseen(j: &Job) -> Option<String> {
 
 /// Why it failed. In a list there's only room for what's wrong.
 pub fn why(v: &JobView, brief: bool) -> String {
-    let said = v.job.error_msg.rsplit_once(" (auto-retry ").map_or(&v.job.error_msg[..], |(why, _)| why);
-    // yt-dlp's advice on signing in is meant for a command line.
-    let advice = ["--cookies", "--username", "--netrc"].iter().filter_map(|a| said.find(&format!("Use {a}"))).min();
-    let what = said[..advice.unwrap_or(said.len())].trim_end().trim_end_matches('.');
-    let what = if what.is_empty() { "It failed" } else { what };
+    let j = &v.job;
     let again = match v.retry_in {
         0 => String::new(),
-        s @ ..100 => format!(". Trying again in {s} s"),
-        s => format!(". Trying again in {} min", (s + 30) / 60),
+        s @ ..=100 => format!(". Trying again in {s} s"),
+        s @ ..7200 => format!(". Trying again in {} min", (s + 30) / 60),
+        s => format!(". Trying again in {} h", (s + 1800) / 3600),
     };
-    match (brief, advice) {
-        (true, _) if what.starts_with("sha256 mismatch") => "It isn’t what the checksum is for".into(),
-        (true, Some(_)) => "The site wants you signed in for this".into(),
-        (false, Some(_)) => format!("{what}. The site wants you signed in for this."),
-        _ => format!("{}{again}", capital(what)),
+    if let (true, Some(words)) = (j.kind == JobType::Social, refusal::words(&j.error_msg, &j.source)) {
+        return match refusal::of_job(j) {
+            Some(r) if !brief => {
+                let site = refusal::site(&j.error_msg, &j.source).unwrap_or("The site".into());
+                format!("{} {site} said: “{}”{again}", refusal::at_length(r, &site), refusal::said(&j.error_msg))
+            }
+            _ => format!("{words}{again}"),
+        };
     }
+    let said = j.error_msg.rsplit_once(" (auto-retry ").map_or(&j.error_msg[..], |(why, _)| why);
+    let what = said.trim_end().trim_end_matches('.');
+    let what = if what.is_empty() { "It failed" } else { what };
+    if brief && what.starts_with("sha256 mismatch") {
+        return "It isn’t what the checksum is for".into();
+    }
+    format!("{}{again}", capital(what))
 }
 
 /// What stands beside a job's name.
@@ -332,11 +339,29 @@ mod tests {
             ),
             ("no route to host.", 600, "No route to host. Trying again in 10 min", "No route to host. Trying again in 10 min"),
             ("sha256 mismatch: got 1", 0, "It isn’t what the checksum is for", "Sha256 mismatch: got 1"),
+        ] {
+            (v.job.error_msg, v.retry_in) = (msg.into(), retry);
+            assert_eq!((&why(&v, true)[..], &why(&v, false)[..]), (brief, full));
+        }
+        v.job.kind = JobType::Social;
+        for (msg, retry, brief, full) in [
             (
-                "Private video. Use --cookies-from-browser or --cookies for it",
+                "yt-dlp: [youtube] a: Private video. Use --cookies-from-browser or --cookies for it",
                 0,
-                "The site wants you signed in for this",
-                "Private video. The site wants you signed in for this.",
+                "This video needs an account",
+                "This video needs an account: YouTube only shows it to those who are signed in, or allowed to see it. YouTube said: “Private video”",
+            ),
+            (
+                "yt-dlp: [youtube] a: Sign in to confirm you’re not a bot. Use --cookies for it",
+                900,
+                "YouTube thinks this is a bot. Trying again in 15 min",
+                "YouTube thinks this is a bot, so it won’t send the video. YouTube said: “Sign in to confirm you’re not a bot”. Trying again in 15 min",
+            ),
+            (
+                "yt-dlp: [youtube] a: New here",
+                8 * 3600,
+                "Yt-dlp: [youtube] a: New here. Trying again in 8 h",
+                "Yt-dlp: [youtube] a: New here. Trying again in 8 h",
             ),
         ] {
             (v.job.error_msg, v.retry_in) = (msg.into(), retry);

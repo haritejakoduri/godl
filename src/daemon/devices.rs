@@ -29,7 +29,7 @@ use crate::{
         Devices, Host, Link,
         button::{self, Answer},
     },
-    disk, httpserve, paths, social,
+    disk, folders, httpserve, paths, social,
     store::{Job, JobStatus, JobType},
     webui::{Auth, BUTTON_PREFIX, Input, OrStatus, Reply, guard, json},
 };
@@ -51,10 +51,15 @@ impl Here {
 
 impl Host for Here {
     fn folder(&self) -> Result<PathBuf> {
+        let d = self.daemon()?;
         #[cfg(test)]
-        return Ok(self.daemon()?.data_dir.join("out"));
-        #[cfg(not(test))]
-        paths::downloads_dir()
+        if d.settings().download_dir.is_empty() {
+            return Ok(d.data_dir.join("out"));
+        }
+        let dir = d.downloads()?;
+        // It can't wait for a drive: the other device can.
+        folders::check(&dir)?;
+        Ok(dir)
     }
 
     fn landed(&self, from: &str, path: &Path, folder: bool, count: usize, size: u64) {
@@ -125,10 +130,10 @@ impl Daemon {
             single: video && web.as_ref().is_some_and(social::in_list),
             links: vec![l.url],
             #[cfg(test)]
-            output: paths::to_string(&self.data_dir.join("out")) + "/",
+            output: crate::jobreq::into_folder(&Here(Arc::downgrade(self)).folder()?),
             ..Default::default()
         };
-        for req in form.requests().await? {
+        for req in self.requests(form).await? {
             let r = self.handle(req).await;
             if !r.ok {
                 bail!("{}", r.error);

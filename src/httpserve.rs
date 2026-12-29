@@ -186,13 +186,21 @@ async fn accept(
         };
         let _ = sock.set_nodelay(true);
         let (tls, app, stop, kill) = (tls.clone(), app.clone(), stop.clone(), kill.clone());
-        tokio::spawn(kill.run_until_cancelled_owned(async move {
+        let serve = async move {
             let Some(tls) = tls else { return connection(sock, app, stop).await };
             let hello = tokio_rustls::TlsAcceptor::from(tls).accept(sock);
             if let Ok(Ok(sock)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, hello).await {
                 connection(sock, app, stop).await;
             }
-        }));
+        };
+        tokio::spawn(async move {
+            tokio::select! {
+                // First, or what's asked at that very moment is still answered.
+                biased;
+                _ = kill.cancelled() => {}
+                _ = serve => {}
+            }
+        });
     }
 }
 
@@ -460,5 +468,23 @@ mod tests {
         assert_eq!(get(&[("range", "bytes=2-4"), ("if-range", "\"etag\"")]).await.0.status, 200);
         assert_eq!(get(&[("if-modified-since", &modified)]).await.0.status, 304);
         assert_eq!(get(&[("range", "bytes=50-")]).await.0.status, 416);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_that_is_dropped_answers_nothing_more() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const ASK: &[u8] = b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        for n in 0..500 {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = l.local_addr().unwrap();
+            let server = Server::start(l, None, Router::new().fallback(async || "here"));
+            let mut c = TcpStream::connect(at).await.unwrap();
+            c.write_all(ASK).await.unwrap();
+            assert!(c.read(&mut [0; 1024]).await.unwrap() > 0);
+            // Over a connection it had open.
+            drop(server);
+            let _ = c.write_all(ASK).await;
+            assert_eq!(c.read(&mut [0; 1024]).await.unwrap_or(0), 0, "the {n}th");
+        }
     }
 }

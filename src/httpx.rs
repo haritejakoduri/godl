@@ -91,27 +91,30 @@ pub struct Transfer {
     client: Client,
     insecure: bool,
     redirects: bool,
+    /// Whether it may reach what's at home.
+    home: bool,
 }
 
 impl Transfer {
     /// `insecure` skips TLS verification, for self-signed servers.
     pub fn new(insecure: bool) -> Result<Self> {
-        Self::with(insecure, true)
+        Self::with(insecure, true, true)
     }
 
     /// For downloads carrying a job's own headers, whose redirects
     /// [`fetch`] follows itself so credentials are re-decided at each hop.
     pub fn for_job() -> Result<Self> {
-        Self::with(false, false)
+        Self::with(false, false, true)
     }
 
-    fn with(insecure: bool, redirects: bool) -> Result<Self> {
-        let client = Self::builder(insecure, redirects).http1_only().build().context("building an HTTP client")?;
-        Ok(Self { client, insecure, redirects })
+    fn with(insecure: bool, redirects: bool, home: bool) -> Result<Self> {
+        let client = Self::builder(insecure, redirects, home).http1_only().build().context("building an HTTP client")?;
+        Ok(Self { client, insecure, redirects, home })
     }
 
-    fn builder(insecure: bool, redirects: bool) -> reqwest::ClientBuilder {
-        builder(insecure).redirect(if redirects { Policy::default() } else { Policy::none() })
+    fn builder(insecure: bool, redirects: bool, home: bool) -> reqwest::ClientBuilder {
+        let b = builder(insecure).redirect(if redirects { Policy::default() } else { Policy::none() });
+        if home { b } else { b.dns_resolver(std::sync::Arc::new(PublicOnly)) }
     }
 
     /// Sends the request `make` describes, and once more with a client for
@@ -119,7 +122,7 @@ impl Transfer {
     pub async fn send(&self, make: impl Fn(&Client) -> RequestBuilder) -> Result<Response> {
         let mut sent = header_timeout(make(&self.client)).await?;
         if sent.as_ref().is_err_and(refused_http1) {
-            let b = Self::builder(self.insecure, self.redirects).http2_initial_stream_window_size(HTTP2_WINDOW);
+            let b = Self::builder(self.insecure, self.redirects, self.home).http2_initial_stream_window_size(HTTP2_WINDOW);
             let client = b.http2_initial_connection_window_size(HTTP2_WINDOW).build().context("building an HTTP client")?;
             sent = header_timeout(make(&client)).await?;
         }
@@ -172,22 +175,46 @@ impl reqwest::dns::Resolve for PublicOnly {
         Box::pin(async move {
             let all = tokio::net::lookup_host((name.as_str(), 0)).await?;
             let found: Vec<_> = all.filter(|a| is_public(a.ip())).collect();
+            if found.is_empty() {
+                return Err("it leads to an address in the home network".into());
+            }
             Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }
 
-/// Fetches something small from an address that came with someone else's
-/// file, which mustn't be used to reach what's on the user's own network.
-pub async fn get_public(url: &str, timeout: Duration) -> Result<Response> {
-    let url = Url::parse(url).context("invalid URL")?;
-    let refused = |u: &Url| !matches!(u.scheme(), "http" | "https") || literal(u).is_some_and(|ip| !is_public(ip));
-    if refused(&url) {
-        bail!("that address isn't on the internet");
+/// Whether the user means something in their own network by it.
+fn at_home(url: &Url) -> bool {
+    let Some(host) = url.host_str() else { return false };
+    let names = [".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain"];
+    literal(url).map_or_else(|| !host.contains('.') || names.iter().any(|n| host.ends_with(n)), |ip| !is_public(ip))
+}
+
+/// Fetches `url`, which came with something from `from`. That may be
+/// someone else's file, which mustn't be used to reach what's on the
+/// user's own network: neither by what's in it, nor by a redirect. Only
+/// the server the user named may be there, if `typed` says that `url` is
+/// all theirs, or if it's plain that they meant one at home.
+pub async fn get_from(url: &str, from: &str, typed: bool) -> Result<Response> {
+    let mut url = Url::parse(url).context("invalid URL")?;
+    let from = Url::parse(from).ok();
+    for _ in 0..=MAX_REDIRECTS {
+        if !matches!(url.scheme(), "http" | "https") {
+            bail!("that isn’t an address on the web");
+        }
+        let home = from.as_ref().is_some_and(|f| f.host_str() == url.host_str() && (typed || at_home(f)));
+        if !home && literal(&url).is_some_and(|ip| !is_public(ip)) {
+            bail!("it leads to an address in the home network");
+        }
+        let resp = Transfer::with(false, false, home)?.send(|c| c.get(url.clone())).await?;
+        let location = match resp.status().as_u16() {
+            301 | 302 | 303 | 307 | 308 => resp.headers().get(LOCATION),
+            _ => None,
+        };
+        let Some(location) = location else { return Ok(resp) };
+        url = url.join(&String::from_utf8_lossy(location.as_bytes())).context("following a redirect")?;
     }
-    let follow = Policy::custom(move |a| if a.previous().len() > 4 || refused(a.url()) { a.stop() } else { a.follow() });
-    let client = builder(false).timeout(timeout).redirect(follow).dns_resolver(std::sync::Arc::new(PublicOnly)).build()?;
-    client.get(url).send().await.map_err(plain)
+    bail!("stopped after {MAX_REDIRECTS} redirects")
 }
 
 /// Sends a request, failing if the headers don't arrive in time.
@@ -350,8 +377,34 @@ mod tests {
             assert!(!is_public(home.parse().unwrap()), "{home}");
         }
         assert!(is_public("93.184.216.34".parse().unwrap()) && is_public("2606:2800::1".parse().unwrap()));
-        for url in ["http://127.0.0.1:1/", "http://[::1]/", "file:///etc/passwd", "http://localhost:1/", "http://2130706433/"] {
-            assert!(get_public(url, Duration::from_secs(5)).await.is_err(), "{url}");
+        let web = "http://tv.example.com/list";
+        for url in ["http://127.0.0.1:1/", "http://[::1]/", "http://localhost:1/", "http://2130706433/"] {
+            let e = get_from(url, web, false).await.unwrap_err().to_string();
+            assert!(e.contains("home network"), "{url}: {e}");
+        }
+        assert!(get_from("file:///etc/passwd", "file:///etc/passwd", true).await.is_err());
+        for (url, home) in
+            [("http://nas/", true), ("http://nas.local:80/", true), ("http://[fd00::1]/", true), (web, false), ("http://9.9.9.9/", false)]
+        {
+            assert_eq!(at_home(&Url::parse(url).unwrap()), home, "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nor_is_it_reached_by_a_redirect() {
+        let srv = crate::testutil::serve(|r| match r.path.as_str() {
+            "/away" => crate::testutil::Reply::status(302)
+                .with("Location", &format!("http://localhost:{}/", r.header("host").rsplit(':').next().unwrap())),
+            "/on" => crate::testutil::Reply::status(302).with("Location", "/"),
+            _ => crate::testutil::Reply::ok("here"),
+        })
+        .await;
+        let get = async |from: &str, path: &str, typed| get_from(&srv.url(path), from, typed).await.map(|r| r.status().as_u16());
+        assert_eq!(get(&srv.url(""), "/on", true).await.unwrap(), 200);
+        assert_eq!(get(&srv.url(""), "/on", false).await.unwrap(), 200, "the list is at home itself");
+        for typed in [true, false] {
+            let e = get(&srv.url(""), "/away", typed).await.unwrap_err().to_string();
+            assert!(e.contains("home network"), "{e}");
         }
     }
 

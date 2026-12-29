@@ -25,12 +25,7 @@ use tokio::{io::AsyncWriteExt, sync::Semaphore};
 
 use self::db::{Filling, List};
 pub use self::db::{Shown, Span, Which};
-use crate::{
-    disk,
-    ghrelease::TempFile,
-    httpserve::random_token,
-    httpx::{self, Transfer},
-};
+use crate::{disk, ghrelease::TempFile, httpserve::random_token, httpx};
 
 pub const MAX_PLAYLIST: usize = 200 << 20;
 const MAX_GUIDE: usize = 600 << 20;
@@ -338,7 +333,7 @@ impl Tv {
             }
             return Ok((channels, login.guide()));
         }
-        let file = self.fetch(&l.address, MAX_PLAYLIST).await?;
+        let file = self.fetch(&l.address, &l.address, true, MAX_PLAYLIST).await?;
         disk::wait(|| self.playlist(l, File::open(&file.0)?))
     }
 
@@ -360,9 +355,10 @@ impl Tv {
         Ok((list.channels, list.guides.join("\n")))
     }
 
-    /// Downloads something to a file of its own, which goes when it's dropped.
-    async fn fetch(&self, url: &str, most: usize) -> Result<TempFile> {
-        let mut resp = Transfer::new(false)?.send(|c| c.get(url)).await?;
+    /// Downloads something to a file of its own, which goes when it's
+    /// dropped. `from` and `typed` are as for [`httpx::get_from`].
+    async fn fetch(&self, url: &str, from: &str, typed: bool, most: usize) -> Result<TempFile> {
+        let mut resp = httpx::get_from(url, from, typed).await?;
         if !resp.status().is_success() {
             return Err(httpx::refused(resp.status()));
         }
@@ -386,12 +382,15 @@ impl Tv {
         let Some(_busy) = self.begin(id, "guide") else { return };
         let read = async {
             let l = db::get_list(&*self.db()?, id)?;
-            let links = if l.guide.is_empty() { l.found } else { l.guide };
+            // The list's own words, unless there's a login: then it's what
+            // the user typed, and only that.
+            let typed = !l.guide.is_empty() || l.kind == "login";
+            let (links, from) = if l.guide.is_empty() { (l.found, l.address) } else { (l.guide.clone(), l.guide) };
             let mut files = vec![];
             let mut failed = None;
             // One of several that's gone is no reason to do without the rest.
             for link in links.lines().take(12) {
-                match self.fetch(link, MAX_GUIDE).await {
+                match self.fetch(link, &from, typed, MAX_GUIDE).await {
                     Ok(f) => files.push(f),
                     Err(e) => failed = Some(e),
                 }
@@ -445,7 +444,7 @@ impl Tv {
         if let Some(k) = kept(&url)?.filter(there) {
             return answer(k);
         }
-        let got = picture(&url, &from).await.unwrap_or_default();
+        let got = tokio::time::timeout(LOGO_TIMEOUT, picture(&url, &from)).await.ok().and_then(Result::ok).unwrap_or_default();
         let db = self.db()?;
         db.execute("INSERT OR REPLACE INTO tv_logo (url, kind, data, at) VALUES (?, ?, ?, ?)", params![url, got.0, got.1, now()])?;
         db.execute("DELETE FROM tv_logo WHERE at < (SELECT at FROM tv_logo ORDER BY at DESC LIMIT 1 OFFSET ?)", [LOGOS_KEPT])?;
@@ -456,16 +455,7 @@ impl Tv {
 /// Fetches a picture for a list that came from `from`. The list may be on
 /// the user's own network, and only then may its pictures.
 async fn picture(url: &str, from: &str) -> Result<(String, Vec<u8>)> {
-    let home = |u: &str| {
-        let ip = host(u).trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok();
-        ip.is_some_and(|ip| !httpx::is_public(ip))
-    };
-    let same = !host(from).is_empty() && host(from) == host(url);
-    let resp = if home(from) && same {
-        httpx::client(LOGO_TIMEOUT)?.get(url).send().await.map_err(httpx::plain)?
-    } else {
-        httpx::get_public(url, LOGO_TIMEOUT).await?
-    };
+    let resp = httpx::get_from(url, from, false).await?;
     if !resp.status().is_success() {
         return Err(httpx::refused(resp.status()));
     }

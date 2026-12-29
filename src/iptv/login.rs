@@ -95,8 +95,9 @@ impl Login {
         u.into()
     }
 
-    async fn ask<T: DeserializeOwned>(&self, client: &httpx::Transfer, action: &str) -> Result<T> {
-        let resp = client.send(|c| c.get(self.page("player_api.php", action))).await?;
+    async fn ask<T: DeserializeOwned>(&self, action: &str) -> Result<T> {
+        let page = self.page("player_api.php", action);
+        let resp = httpx::get_from(page.as_str(), page.as_str(), true).await?;
         if !resp.status().is_success() {
             bail!("the server answered {}", httpx::status_text(resp.status()));
         }
@@ -107,8 +108,7 @@ impl Login {
     }
 
     pub async fn channels(&self) -> Result<Vec<Channel>> {
-        let client = httpx::Transfer::new(false)?;
-        let who: Value = self.ask(&client, "").await?;
+        let who: Value = self.ask("").await?;
         let user = &who["user_info"];
         if user.is_null() {
             bail!("that isn’t the address of a TV provider’s server");
@@ -121,9 +121,9 @@ impl Login {
             let status = status.to_lowercase().chars().take(30).collect::<String>();
             bail!("the server says this account is {status}");
         }
-        let groups: Vec<Category> = self.ask(&client, "get_live_categories").await.unwrap_or_default();
+        let groups: Vec<Category> = self.ask("get_live_categories").await.unwrap_or_default();
         let groups: HashMap<_, _> = groups.into_iter().map(|c| (c.category_id, c.category_name)).collect();
-        let streams: Vec<Stream> = self.ask(&client, "get_live_streams").await?;
+        let streams: Vec<Stream> = self.ask("get_live_streams").await?;
         let of = |s: Stream| Channel {
             url: self.channel_url(&s.stream_id),
             name: s.name.trim().into(),

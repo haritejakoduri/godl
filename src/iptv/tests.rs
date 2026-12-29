@@ -113,6 +113,31 @@ async fn a_playlist_with_its_guide() {
     assert!(tv.lists().unwrap().is_empty() && tv.channel(news).is_err());
 }
 
+/// Another server at home is only asked when the user says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_cant_send_godl_round_the_house() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let other = serve(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Reply::ok(format!("<tv>{}</tv>", show("n", -10, 20, "Bulletin")))
+    })
+    .await;
+    let other = other.url("/guide").replace("127.0.0.1", "localhost");
+    let list = format!("#EXTM3U url-tvg=\"{other}\"\n#EXTINF:-1 tvg-id=\"n\" tvg-logo=\"{other}\",News\nhttp://s.test/1\n");
+    let srv = serve(move |_| Reply::ok(list.clone())).await;
+    let (_t, tv) = tv();
+    let id = tv.add(New { address: srv.url("/list"), ..Default::default() }).await.unwrap();
+    settled(&tv).await;
+    let c = tv.channels(&Which::default(), 0, 9, None).unwrap().1;
+    assert!(tv.logo(c[0].id).await.is_err() && tv.lists().unwrap()[0].guide_error.contains("home network"));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    tv.remove(id).unwrap();
+    tv.add(New { address: srv.url("/list"), guide: other, ..Default::default() }).await.unwrap();
+    settled(&tv).await;
+    assert_eq!(tv.channels(&Which::default(), 0, 9, None).unwrap().1[0].shows[0].title, "Bulletin");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_list_that_fails_stays_as_it_was() {
     let (srv, (t, tv)) = (provider(Default::default()).await, tv());

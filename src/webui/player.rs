@@ -139,25 +139,35 @@ struct Session {
 /// The answers a player still gets. Android's web view keeps those it's done
 /// with, without taking any more of them, and so ffmpeg would stay.
 #[derive(Default)]
-struct Sent(Mutex<Vec<(std::sync::Weak<()>, Hangup)>>);
+struct Sent(Mutex<Vec<Going>>);
+
+struct Going {
+    alive: std::sync::Weak<()>,
+    connection: Hangup,
+    /// Which of the page's loads asked for it.
+    load: String,
+}
 
 impl Sent {
-    /// Ends them, for a new one or because the player was closed.
-    fn end(&self) {
-        for (going, connection) in self.0.lock().unwrap().drain(..) {
-            // By now it may be used for something else.
-            if going.strong_count() > 0 {
-                connection.0.cancel();
+    /// Ends them, but for those of this load: a browser may ask for the same
+    /// thing again, and cutting off the first would only have it ask once more.
+    fn end(&self, but: Option<&str>) {
+        self.0.lock().unwrap().retain(|g| {
+            let stays = but == Some(g.load.as_str());
+            // By now the connection may be used for something else.
+            if !stays && g.alive.strong_count() > 0 {
+                g.connection.0.cancel();
             }
-        }
+            stays
+        });
     }
 
-    fn add(&self, r: Response, connection: Option<Hangup>) -> Response {
+    fn add(&self, r: Response, connection: Option<Hangup>, load: &str) -> Response {
         let Some(connection) = connection else { return r };
         let going = Arc::new(());
         let mut all = self.0.lock().unwrap();
-        all.retain(|(g, _)| g.strong_count() > 0);
-        all.push((Arc::downgrade(&going), connection));
+        all.retain(|g| g.alive.strong_count() > 0);
+        all.push(Going { alive: Arc::downgrade(&going), connection, load: load.into() });
         r.map(|body| {
             Body::new(body.map_frame(move |f| {
                 let _ = &going;
@@ -477,19 +487,20 @@ fn seconds(q: &HashMap<String, String>) -> f64 {
 async fn stream(State(p): This, Path(id): Path<String>, Query(q): Params, on: Extensions) -> Reply {
     let s = p.session(&id)?;
     // A player shows one at a time.
-    s.sent.end();
+    let load = q.get("n").map_or("", String::as_str);
+    s.sent.end(Some(load));
     let args = media::stream_args(p.input(&s).await?, &s.info, number(&q, "audio"), seconds(&q));
     let r = match s.src.channel {
         Some(_) => p.pipe_channel(&s.src, "video/mp4", args).await,
         None => p.pipe("video/mp4", args).await,
     }?;
-    Ok(s.sent.add(r, on.get().cloned()))
+    Ok(s.sent.add(r, on.get().cloned(), load))
 }
 
 /// The page has closed it. What was opened stays known, for the TV say.
 async fn close(State(p): This, Path(id): Path<String>) -> Reply {
     if let Ok(s) = p.session(&id) {
-        s.sent.end();
+        s.sent.end(None);
     }
     Ok(json(serde_json::json!({ "ok": true })))
 }
@@ -505,7 +516,7 @@ async fn hls(State(p): This, Path((id, name)): Path<(String, String)>, method: M
 async fn file(State(p): This, Path(id): Path<String>, method: Method, headers: HeaderMap, on: Extensions) -> Reply {
     let s = p.session(&id)?;
     let r = s.original(method, headers).await?;
-    Ok(s.sent.add(r, on.get().cloned()))
+    Ok(s.sent.add(r, on.get().cloned(), ""))
 }
 
 /// Where a stream asked to start at `t` really starts, which the page
@@ -832,8 +843,8 @@ mod tests {
         let id = r.open("/x").await;
         let url = format!("/api/play/{id}/stream");
         let mut held = vec![];
-        for _ in 0..MAX_STREAMS + 2 {
-            let got = r.get(&url).await;
+        for n in 0..MAX_STREAMS + 2 {
+            let got = r.get(&format!("{url}?n={n}")).await;
             assert_eq!(got.status(), 200);
             tokio::time::sleep(Duration::from_millis(50)).await;
             held.push(got);
@@ -851,6 +862,11 @@ mod tests {
             }
         };
         until(1).await;
+        // The browser itself asking twice for the same.
+        held.push(r.get(&format!("{url}?n={}", MAX_STREAMS + 1)).await);
+        until(2).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        until(2).await;
         let closed = reqwest::Client::new().delete(format!("{}/api/play/{id}", r.base)).send().await.unwrap();
         assert_eq!(closed.status(), 200);
         until(0).await;

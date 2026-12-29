@@ -2885,6 +2885,8 @@ function trackLabel(t, fallback) {
   return label + (t.codec && t.codec !== 'aac' && t.codec !== 'webvtt' ? ' · ' + t.codec.toUpperCase() : '');
 }
 
+// Each load has its own number, by which godl knows which stream is the old one.
+let loads = 0;
 async function load(t) {
   const id = P.id;
   if (P.info.live) { tuneIn(); return; }
@@ -2900,7 +2902,7 @@ async function load(t) {
     }
     if (P.id !== id) return;
     P.offset = start;
-    video.src = 'api/play/' + id + '/stream?audio=' + P.audio + '&t=' + start.toFixed(3);
+    video.src = 'api/play/' + id + '/stream?audio=' + P.audio + '&t=' + start.toFixed(3) + '&n=' + ++loads;
   }
   applyCues();
   video.play().catch(() => {});

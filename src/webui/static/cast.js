@@ -65,6 +65,7 @@ async function pickTV(title, stay) {
 }
 
 $('p-cast').addEventListener('click', async () => {
+  if (onIphone()) { video.webkitShowPlaybackTargetPicker(); return; }
   const id = P.id, req = P.req, job = req && req.job && state.jobs.get(req.job);
   if (!id) return;
   const goes = !video.paused;

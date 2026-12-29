@@ -365,10 +365,11 @@ impl Default for Settings {
             max_concurrent: 0,
             default_rate_limit: String::new(),
             global_rate_limit: String::new(),
-            auto_retry: false,
+            // iOS cuts off what's under way when it puts the app to sleep.
+            auto_retry: paths::on_iphone(),
             auto_retry_max_attempts: 3,
             // A phone is mostly in a pocket.
-            notify_on_complete: cfg!(target_os = "android"),
+            notify_on_complete: paths::on_phone(),
             webui: false,
             webui_port: DEFAULT_WEBUI_PORT,
             webui_network: false,
@@ -449,7 +450,7 @@ impl Settings {
             ("auto_retry", &mut self.auto_retry),
             ("auto_retry_max_attempts", &mut self.auto_retry_max_attempts),
             // Before the app could tell anyone, what was saved meant nothing.
-            (if cfg!(target_os = "android") { "notify" } else { "notify_on_complete" }, &mut self.notify_on_complete),
+            (if paths::on_phone() { "notify" } else { "notify_on_complete" }, &mut self.notify_on_complete),
             ("webui", &mut self.webui),
             ("webui_port", &mut self.webui_port),
             ("webui_network", &mut self.webui_network),
@@ -502,6 +503,9 @@ impl Store {
         // disk, so an fsync per commit buys nothing.
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")?;
         migrate(&db)?;
+        if paths::on_iphone() {
+            follow_home(&db, &paths::to_string(&paths::home_dir()?))?;
+        }
         Ok(Self { db: Mutex::new(db) })
     }
 
@@ -748,6 +752,33 @@ fn migrate(db: &Connection) -> Result<()> {
     follow::migrate(db)
 }
 
+/// An iPhone gives an app's folder another path whenever the app is updated or
+/// signed again. What's in it has moved along, and so what's kept here has to.
+fn follow_home(db: &Connection, home: &str) -> Result<()> {
+    const KEY: &str = "home";
+    let before: Option<String> = db.query_row("SELECT value FROM settings WHERE key=?", [KEY], |r| r.get(0)).optional()?;
+    if before.as_deref() == Some(home) {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction()?;
+    if let Some(before) = before.filter(|b| b.len() > 1) {
+        // With what follows it, or it could be the beginning of another name.
+        let (from, to) = (format!("{}/", before.trim_end_matches('/')), format!("{}/", home.trim_end_matches('/')));
+        let columns: Vec<(String, String)> = tx
+            .prepare("SELECT t.name, c.name FROM sqlite_master t, pragma_table_info(t.name) c WHERE t.type='table' AND t.name NOT LIKE 'sqlite_%'")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (table, column) in columns {
+            let sql = format!(
+                "UPDATE \"{table}\" SET \"{column}\"=replace(\"{column}\", ?1, ?2) WHERE typeof(\"{column}\")='text' AND instr(\"{column}\", ?1)"
+            );
+            tx.execute(&sql, [&from, &to])?;
+        }
+    }
+    tx.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [KEY, home])?;
+    Ok(tx.commit()?)
+}
+
 fn job_from_row(r: &Row) -> rusqlite::Result<Job> {
     fn bad(col: usize, what: String) -> rusqlite::Error {
         rusqlite::Error::FromSqlConversionFailure(col, SqlType::Text, what.into())
@@ -794,6 +825,30 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let s = Store::open(&t.path().join("godl.db")).unwrap();
         (t, s)
+    }
+
+    #[test]
+    fn an_app_that_moved_finds_its_files() {
+        let (_t, s) = open();
+        let (old, new) = ("/var/mobile/Containers/Data/Application/0A-1", "/var/mobile/Containers/Data/Application/7F-2");
+        let move_to = |home| follow_home(&s.db(), home).unwrap();
+        move_to(old);
+        let mut j = Job::new(s.new_id().unwrap(), JobType::Url, "https://x/a".into(), format!("{old}/Documents/It’s here.mp4"));
+        j.resolved_paths = vec![format!("{old}/Documents/a \"b\".mp4"), format!("{old}5/c.mp4")];
+        j.options.begun = vec![format!("{old}/Documents/d")];
+        s.create_job(&mut j).unwrap();
+        let folders = BTreeMap::from([("film".to_string(), format!("{old}/Documents/Films"))]);
+        s.save_settings(&Settings { sort_folders: folders, ..Default::default() }).unwrap();
+        move_to(old);
+        assert_eq!(s.job(&j.id).unwrap().output, j.output);
+        for _ in 0..2 {
+            move_to(new);
+            let now = s.job(&j.id).unwrap();
+            assert_eq!(now.output, format!("{new}/Documents/It’s here.mp4"));
+            assert_eq!(now.resolved_paths, [format!("{new}/Documents/a \"b\".mp4"), format!("{old}5/c.mp4")]);
+            assert_eq!(now.options.begun, [format!("{new}/Documents/d")]);
+            assert_eq!(s.settings().unwrap().sort_folders["film"], format!("{new}/Documents/Films"));
+        }
     }
 
     fn job(s: &Store) -> Job {

@@ -84,7 +84,10 @@ impl Follower {
         #[cfg(test)]
         return Ok(self.exe.get().context("no stand-in for yt-dlp")?.clone());
         #[cfg(not(test))]
-        crate::ytdlp::ensure(&|_| {}).await.context("getting yt-dlp")
+        {
+            crate::process::possible()?;
+            crate::ytdlp::ensure(&|_| {}).await.context("getting yt-dlp")
+        }
     }
 }
 
@@ -136,7 +139,10 @@ impl Daemon {
     pub(super) async fn follow(self: &Arc<Self>, ask: Ask) -> Result<Vec<View>> {
         let id = match ask {
             Ask::List => return self.store.follows()?.into_iter().map(|f| self.follow_view(f)).collect(),
-            Ask::Add(a) => self.follow_new(*a).await?,
+            Ask::Add(a) => {
+                crate::process::possible()?;
+                self.follow_new(*a).await?
+            }
             Ask::Change { id, to } => self.follow_change(id, to).await?,
             Ask::Remove { id } => {
                 let was = self.follow_view(self.store.follow(&id)?)?;
@@ -402,10 +408,9 @@ impl Daemon {
     fn tell_of(&self, f: &Follow, new: &[Video]) {
         let title = if new.len() == 1 { format!("New from {}", f.name) } else { format!("{} new from {}", new.len(), f.name) };
         let text = new.iter().rev().take(3).map(|v| v.title.as_str()).collect::<Vec<_>>().join(", ");
-        #[cfg(target_os = "android")]
-        crate::android::news(&f.id, title, text);
-        #[cfg(not(target_os = "android"))]
-        if !cfg!(test) {
+        if crate::paths::on_phone() {
+            crate::phone::news(&f.id, title, text);
+        } else if !cfg!(test) {
             tokio::spawn(async move { crate::notify::send(&title, &text).await });
         }
     }

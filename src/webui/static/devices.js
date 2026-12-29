@@ -65,7 +65,7 @@ function drawDevices() {
     }
     // To be found before there's anyone it knows is of use only on the page for that.
     if (on || list.length) {
-      parts.push(el('section', { class: 'gl card lines' }, el('label', { class: 'line' }, el('b', {}, 'Send and get files', el('small', { text: 'Only with the devices you connected, on your own network.' })), box, el('i', { class: 'sw' })), called));
+      parts.push(el('section', { class: 'gl card lines' }, el('label', { class: 'line' }, el('b', {}, 'Send and get files', el('small', { text: 'Only with the devices you connected, on your own network.' + (onIphone() ? ' godl has to be open here.' : '') })), box, el('i', { class: 'sw' })), called));
     }
     $('devices-mine').replaceChildren(...parts);
   });
@@ -73,7 +73,8 @@ function drawDevices() {
     const line = mineLast.coming.get(m.id), from = deviceOf(m.device);
     line.textContent = joined([from && 'From ' + from.name, moveLine(m)]);
   }
-  if (!state.info.android) {
+  // It's for a browser on the same computer.
+  if (!inApp()) {
     set(mineLast, 'buttons', JSON.stringify(buttons), () => {
       const rows = buttons.map((b) => deviceRow(el('span', { class: 't dev', 'aria-hidden': 'true' }, icon('app')), b.name, 'Can add downloads',
         round('Disconnect ' + b.name, 'close', async () => {
@@ -124,8 +125,8 @@ function drawAdd() {
     const field = $('devices-add').querySelector('.address input'), typed = field && field.value;
     $('devices-add').replaceChildren(...(p && p.stage !== 'done' ? pairCard(p) : on ? lookCard(found, name, typed) : [
       el('section', { class: 'gl card none' }, el('h2', { text: 'Send files to your other devices' }),
-        el('p', { text: 'To your phones and computers that have godl, on the same Wi-Fi or network. They then find this one, as “' + name + '”.' }),
-        button('Look for my devices', 'search', () => quietly(api('PUT', 'api/devices', { on: true })), 'cta')),
+        el('p', { text: 'To your phones and computers that have godl, on the same Wi-Fi or network. ' + (onIphone() ? 'You type in the address of one of them.' : 'They then find this one, as “' + name + '”.') }),
+        button(onIphone() ? 'Connect a device' : 'Look for my devices', onIphone() ? 'devices' : 'search', () => quietly(api('PUT', 'api/devices', { on: true })), 'cta')),
       el('p', { class: 'by-the-way', text: PAIR_NOTE })]));
   });
 }
@@ -136,6 +137,7 @@ function lookCard(found, name, typed) {
   const connect = (body) => quietly(api('POST', 'api/devices/pair', body));
   const rows = found.map((d) => el('li', { class: 'row' }, deviceTile(d),
     el('button', { type: 'button', class: 'x', onclick: () => connect({ id: d.id }) }, el('b', { text: d.name }), el('span', { text: joined([d.os, 'Nearby']) })), el('span', { class: 'chip on-to', 'aria-hidden': 'true' }, 'Connect')));
+  if (onIphone()) return iphoneCard(rows, to, connect);
   rows.push(el('li', { class: 'row' }, el('span', { class: 't dev looks', 'data-near': 'false', 'aria-hidden': 'true' }, icon('wifi')),
     el('div', { class: 'x' }, el('b', { text: found.length ? 'Looking for more…' : 'Looking…' }), el('span', { class: 'whole', text: 'Open godl there, then Devices and “Add a device”. Here, this one is called ' + name + '.' }))));
   return [
@@ -145,6 +147,19 @@ function lookCard(found, name, typed) {
       el('p', { class: 'by-the-way', text: 'This one answers at port ' + mine.port + '.' })),
     el('p', { class: 'by-the-way', text: PAIR_NOTE }),
   ];
+}
+
+// iOS keeps to itself what's said to everyone on a network, which is how
+// the others find each other.
+function iphoneCard(rows, to, connect) {
+  const lan = state.info.lan && state.info.lan[0], own = lan && (lan.includes(':') ? '[' + lan + ']' : lan) + ':' + mine.port;
+  return [
+    rows.length ? el('section', { class: 'gl card', 'aria-labelledby': 'h-near' }, el('h2', { id: 'h-near', text: 'Nearby' }), el('ul', { class: 'rows' }, ...rows)) : null,
+    el('form', { class: 'gl card by-address', onsubmit: (e) => { e.preventDefault(); connect({ address: to.value.trim() }); } },
+      el('h2', { text: 'Type the other one’s address' }), el('div', { class: 'well address' }, to, el('button', { type: 'submit', class: 'chip' }, 'Connect'))),
+    el('p', { class: 'by-the-way', text: 'The iPhone app can’t look for others by itself. Open godl on the other one, then Devices and “Add a device”. Its address is in its network settings.' + (own ? ' Or type this one’s there: ' + own : '') }),
+    el('p', { class: 'by-the-way', text: PAIR_NOTE }),
+  ].filter(Boolean);
 }
 
 function pairCard(p) {
@@ -233,7 +248,7 @@ const sendable = (j) => ready(j) || /^(https?|magnet):/i.test(j.source);
 function chooseToSend(by, to) {
   const jobs = [...state.jobs.values()].filter(sendable).sort((a, b) => (b.ended || b.created) - (a.ended || a.created)).slice(0, 50);
   openMenu(by, [
-    { text: state.info.android ? 'Photos and files' : 'Files', icon: 'file', now: true, do: () => { mineTo = to; filesFor.click(); } },
+    { text: inApp() ? 'Photos and files' : 'Files', icon: 'file', now: true, do: () => { mineTo = to; filesFor.click(); } },
     ...(jobs.length ? [{ text: 'One of my downloads', icon: 'download', more: () => jobs.map((j) => ({ text: jobName(j), icon: KIND_ICON[jobKind(j)], do: () => quietly(sendTo(to, { jobs: [j.id] })) })) }] : []),
     { text: 'A link', icon: 'link', do: () => sendLink(to) },
   ]);

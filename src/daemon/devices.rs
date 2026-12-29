@@ -70,10 +70,7 @@ impl Host for Here {
     }
 
     fn tell(&self, title: String, text: String) {
-        #[cfg(not(target_os = "android"))]
         tokio::spawn(async move { crate::notify::send(&title, &text).await });
-        #[cfg(target_os = "android")]
-        let _ = (title, text);
     }
 }
 
@@ -98,10 +95,9 @@ impl Daemon {
         j.options.ended = Local::now().timestamp();
         j.options.files = if folder { count as i64 } else { 0 };
         self.store.create_job(&mut j)?;
-        #[cfg(target_os = "android")]
-        crate::android::ended(&j, &all, self.settings().notify_on_complete);
-        #[cfg(not(target_os = "android"))]
-        if self.settings().notify_on_complete {
+        if paths::on_phone() {
+            crate::phone::ended(&j, &all, self.settings().notify_on_complete);
+        } else if self.settings().notify_on_complete {
             let (title, text) = crate::summary::is_here(&j);
             tokio::spawn(async move { crate::notify::send(&title, &text).await });
         }

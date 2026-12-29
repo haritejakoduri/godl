@@ -110,6 +110,7 @@ impl Daemon {
 
     /// Records a channel until `until` in Unix time, or until it's stopped.
     fn record(self: &Arc<Self>, id: i64, until: i64, title: &str, dir: &str) -> Result<Job> {
+        crate::process::possible()?;
         if let Some(j) = self.recordings()?.into_iter().find(|j| j.options.channel == id) {
             return Ok(j);
         }

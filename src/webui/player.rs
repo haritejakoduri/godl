@@ -45,7 +45,7 @@ use crate::{
     ghrelease::exe_name,
     httpserve::{self, Hangup, random_token, text},
     httpx::{self, Transfer},
-    jsruntime,
+    jsruntime, paths, process,
     store::nullable,
     ytdlp,
 };
@@ -109,6 +109,9 @@ pub struct Player {
     /// The Android app: its yt-dlp is only for downloads, and what its
     /// ffprobe can't read, its web view may still play.
     app: bool,
+    /// The iPhone app: there's no ffmpeg, and all that can be played is what
+    /// its web view plays as it is.
+    bare: bool,
     open: Mutex<Open>,
     slots: Arc<Semaphore>,
     relay: Relay,
@@ -211,7 +214,8 @@ impl Player {
             resolve: Box::new(move |r| Box::pin(resolve(r))),
             leave: Box::new(leave),
             tools: None,
-            app: cfg!(target_os = "android"),
+            app: paths::on_phone(),
+            bare: paths::on_iphone(),
             open: Default::default(),
             slots: Arc::new(Semaphore::new(MAX_STREAMS)),
             relay: Default::default(),
@@ -238,6 +242,7 @@ impl Player {
     }
 
     async fn tool(&self, name: &str) -> Reply<PathBuf> {
+        process::possible().or_status(StatusCode::NOT_IMPLEMENTED)?;
         match &self.tools {
             Some(d) => Ok(d.join(exe_name(name))),
             None => ffmpeg::program(name).await.context("getting ffmpeg").or_status(StatusCode::BAD_GATEWAY),
@@ -252,6 +257,9 @@ impl Player {
             if hls && relay.is_hls().await? {
                 return Ok((src.clone(), Info { name: src.name, video: Some(Default::default()), ..Default::default() }.of_channel()));
             }
+        }
+        if self.bare {
+            bail!("the iPhone app plays only channels sent as HLS, and this one isn’t");
         }
         let known = self.channels.lock().unwrap().get(&c.id).filter(|(at, ..)| at.elapsed() < LINK_TTL).cloned();
         let (info, slow) = match known {
@@ -393,9 +401,10 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
     // Before the clock starts: the first time, this downloads ffmpeg, and
     // yt-dlp for a link, which is no fault of the source.
     // A channel that's played as it is needs none.
-    let ffprobe = if req.kind == "channel" { Default::default() } else { p.tool("ffprobe").await? };
+    let ffprobe = if p.bare || req.kind == "channel" { Default::default() } else { p.tool("ffprobe").await? };
     let hls = req.hls;
     let (src, info) = if req.kind == "link" {
+        process::possible().or_status(StatusCode::NOT_IMPLEMENTED)?;
         if p.app {
             return Err(anyhow!("the app can't play from other sites")).or_status(StatusCode::NOT_IMPLEMENTED);
         }
@@ -419,9 +428,12 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
             if src.channel.is_some() {
                 return p.tune(src, hls).await;
             }
-            let info = match media::probe(&ffprobe, &src).await {
-                Err(_) if p.app => Info::unseen(&src.name),
-                found => found?,
+            let info = match p.bare {
+                true => Info::unseen(&src.name),
+                false => match media::probe(&ffprobe, &src).await {
+                    Err(_) if p.app => Info::unseen(&src.name),
+                    found => found?,
+                },
             };
             anyhow::Ok((src, info))
         };
@@ -431,6 +443,10 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
     .and_then(|r| r)
     .or_status(StatusCode::BAD_GATEWAY)?;
 
+    let path = match &src.input {
+        Input::File(f) if p.bare => paths::to_string(f),
+        _ => String::new(),
+    };
     let client = Transfer::new(src.insecure).or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
     let (file, at) = src.place.as_ref().map_or_else(Default::default, |p| (p.file.clone(), p.at));
     let session = Session { src, info: info.clone(), relayed: OnceCell::new(), client, sent: Default::default() };
@@ -453,8 +469,11 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
         /// A channel's playlist, for a browser that reads those.
         #[serde(skip_serializing_if = "String::is_empty")]
         hls: String,
+        /// Where it is, for the iPhone app to hand it to another.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        path: String,
     }
-    Ok(json(Opened { id, info, file, at, hls }))
+    Ok(json(Opened { id, info, file, at, hls, path }))
 }
 
 #[derive(Default, Deserialize)]

@@ -227,6 +227,7 @@ async fn state(State(w): This) -> HttpResponse {
         "network": w.network,
         "lan": fileserver::reachable_ips(),
         "android": cfg!(target_os = "android"),
+        "ios": paths::on_iphone(),
     }))
 }
 

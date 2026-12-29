@@ -51,7 +51,7 @@ use crate::{
     connections::Book,
     jobreq,
     limiter::Limiter,
-    paths,
+    paths, phone, process,
     store::{Job, JobStatus, JobType, Settings, Store},
     torrent::{Engine, Selection},
     version::VERSION,
@@ -183,8 +183,9 @@ impl Daemon {
         }
         let _ = std::fs::remove_file(&sock); // left by a killed daemon
         let listener = ipc::Listener::bind(&sock).with_context(|| format!("listening on {}", sock.display()))?;
-        #[cfg(target_os = "android")]
-        self.network(crate::android::metered());
+        if paths::on_phone() {
+            self.network(phone::metered());
+        }
         self.resume_interrupted();
         tokio::spawn(self.clone().follow_all());
         tokio::spawn(self.clone().keep_hours());
@@ -297,7 +298,10 @@ impl Daemon {
                 }
                 self.add(JobType::Url, req)?
             }
-            Cmd::AddSocial => self.add(JobType::Social, req)?,
+            Cmd::AddSocial => {
+                process::possible()?;
+                self.add(JobType::Social, req)?
+            }
             Cmd::AddWebDav => self.add(JobType::WebDav, req)?,
             Cmd::AddTorrent => {
                 self.resolve_via(&mut req.options)?;
@@ -467,8 +471,9 @@ pub async fn run_foreground() -> Result<()> {
     crate::httpx::init_tls();
     raise_file_limit();
     let d = Daemon::new()?;
-    #[cfg(target_os = "android")]
-    crate::android::runs(&d);
+    if paths::on_phone() {
+        phone::runs(&d);
+    }
     if d.settings().show_tray {
         client::show_tray(true);
     }
@@ -483,8 +488,8 @@ fn raise_file_limit() {
     unsafe {
         let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
         if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < l.rlim_max {
-            // macOS refuses anything above this, whatever the maximum says.
-            l.rlim_cur = if cfg!(target_os = "macos") { l.rlim_max.min(10240) } else { l.rlim_max };
+            // Apple's refuse anything above this, whatever the maximum says.
+            l.rlim_cur = if cfg!(target_vendor = "apple") { l.rlim_max.min(10240) } else { l.rlim_max };
             libc::setrlimit(libc::RLIMIT_NOFILE, &l);
         }
     }

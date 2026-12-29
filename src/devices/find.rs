@@ -19,6 +19,7 @@ use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use tokio::net::UdpSocket;
 
 use super::{Devices, identity::Print, wire::Me};
+use crate::paths;
 
 /// Within the range set aside for a site's own use.
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 87, 88);
@@ -48,29 +49,50 @@ fn own_addresses() -> Vec<Ipv4Addr> {
     all.filter_map(|i| if let IpAddr::V4(a) = i.ip() { Some(a) } else { None }).collect()
 }
 
+/// More errors than this in a row aren't about what was sent.
+const MOST_ERRORS: u32 = 20;
+
 /// Runs until the task is ended.
 pub async fn run(d: Arc<Devices>) {
-    let udp = match open() {
-        Ok(u) => u,
-        Err(e) => return crate::log!("finding devices nearby: {e}"),
-    };
+    loop {
+        match open() {
+            Ok(u) => find(&d, u).await,
+            Err(e) => {
+                crate::log!("finding devices nearby: {e}");
+                d.woken.notified().await;
+            }
+        }
+    }
+}
+
+/// Goes on until the socket has to be opened anew.
+async fn find(d: &Devices, udp: UdpSocket) {
     let mut joined = HashSet::new();
     let mut tick = tokio::time::interval(EVERY);
     let mut buf = vec![0; 2048];
     let mut first = true;
+    let mut errors = 0;
     loop {
         let ask = tokio::select! {
-            _ = tick.tick() => std::mem::take(&mut first) || cfg!(target_os = "android"),
+            _ = tick.tick() => std::mem::take(&mut first) || paths::on_phone(),
             _ = d.look.notified() => true,
+            _ = d.woken.notified() => return,
             got = udp.recv_from(&mut buf) => {
                 match got {
                     Ok((n, from)) => {
+                        errors = 0;
                         if let Some(answer) = d.heard(&buf[..n], from) {
                             let _ = udp.send_to(&answer, from).await;
                         }
                     }
                     // Windows says here that an earlier one didn't arrive.
-                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                    Err(_) => {
+                        errors += 1;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        if errors > MOST_ERRORS {
+                            return tokio::time::sleep(Duration::from_secs(5)).await;
+                        }
+                    }
                 }
                 continue;
             }

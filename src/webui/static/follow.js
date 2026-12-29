@@ -51,7 +51,13 @@ onFeed.push((data) => {
 
 // ---------- the pages ----------
 
+// It takes yt-dlp, which can't be on an iPhone.
+onStart.push(() => {
+  if (onIphone()) $('watch-following').replaceChildren(el('p', { class: 'foot-note', text: 'The iPhone app can’t follow channels or play from video sites yet.' }));
+});
+
 function renderFollows() {
+  if (onIphone()) return;
   if (here.view === 'new') renderFollowNew();
   if (here.view === 'watch' && here.name === 'follow') renderFollowPage();
 
@@ -142,6 +148,7 @@ addPage('watch', 'follow', {
   title: ([id]) => (id ? (followOf(id) || { name: 'Following' }).name : 'Following'),
   tools: ([id]) => [id ? round('More', 'more', (e) => followMenu(e.currentTarget, id), 'gl') : round('Follow another', 'plus', followAnother, 'gl')],
   open: ([id]) => {
+    if (onIphone()) { go('#watch', true); return; }
     if (F.shown && F.shown !== id) leaveFollowed();
     renderFollowPage();
   },

@@ -2,7 +2,7 @@
 //! while switched on: until then there's no listener and no timer.
 
 use std::{
-    io::ErrorKind,
+    net::{Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -10,9 +10,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use axum::{Router, http::header, routing::get};
 use serde::Serialize;
-use tokio::net::TcpListener;
 
-use super::{Daemon, SNAPSHOT_INTERVAL, webapi};
+use super::{Daemon, SNAPSHOT_INTERVAL, queue::UNPACKING, webapi};
 use crate::{
     fileserver::{self, Share},
     guide, httpserve, paths,
@@ -58,18 +57,6 @@ impl Key {
         let https = s.webui_network && s.webui_https;
         Ok(Self { port, network: s.webui_network, https, username: username.clone(), password: password.clone() })
     }
-}
-
-/// Tries more than once, as a port that was only just given up can still be
-/// taken: a program being started holds a copy of every socket until it runs.
-async fn listen(addr: &str) -> std::io::Result<TcpListener> {
-    for _ in 0..5 {
-        match TcpListener::bind(addr).await {
-            Err(e) if e.kind() == ErrorKind::AddrInUse => tokio::time::sleep(Duration::from_millis(50)).await,
-            done => return done,
-        }
-    }
-    TcpListener::bind(addr).await
 }
 
 /// Refuses what wouldn't start, or would be unsafe to. The page can
@@ -210,14 +197,14 @@ impl Daemon {
 
     async fn start_web(self: &Arc<Self>, key: Key) -> Result<WebServer> {
         let (host, auth) = if key.network {
-            ("0.0.0.0", Auth::Password { username: key.username.clone(), password: key.password.clone() })
+            (Ipv4Addr::UNSPECIFIED, Auth::Password { username: key.username.clone(), password: key.password.clone() })
         } else {
-            ("127.0.0.1", Auth::Token(webui::token(&self.data_dir)?))
+            (Ipv4Addr::LOCALHOST, Auth::Token(webui::token(&self.data_dir)?))
         };
         // This port or none: people bookmark the address, so moving to
         // the next free one would be worse than saying it's taken.
-        let addr = format!("{host}:{}", key.port);
-        let listener = listen(&addr).await.with_context(|| format!("listening on {addr}"))?;
+        let addr = SocketAddr::from((host, key.port));
+        let listener = httpserve::listen(addr).await.with_context(|| format!("listening on {addr}"))?;
 
         let this = Arc::downgrade(self);
         let events = Broadcaster::new(SNAPSHOT_INTERVAL, move || this.upgrade().map(|d| d.web_payload()).unwrap_or_default().into());
@@ -260,6 +247,40 @@ impl Daemon {
         let app = webui::guard(auth, open, app.fallback(webui::static_files));
         crate::log!("web interface listening on {addr} ({})", if key.https { "https" } else { "http" });
         Ok(WebServer { key, server: httpserve::Server::start(listener, tls, app), button })
+    }
+
+    /// Has all that listens do so again where the system has closed it. What
+    /// torrents need is seen to in the background: it can take a while.
+    pub async fn wake(self: &Arc<Self>) {
+        httpserve::wake().await;
+        self.devices.slept();
+        let d = self.clone();
+        tokio::spawn(async move {
+            d.wake_torrents().await;
+            d.start_queued();
+        });
+    }
+
+    /// The torrent client keeps the sockets it was started with, so that it
+    /// takes a new one. What it was downloading goes on from what's here.
+    pub(super) async fn wake_torrents(self: &Arc<Self>) {
+        if !self.torrents.is_cut_off().await {
+            return;
+        }
+        crate::log!("torrents: starting again, as the port was closed");
+        let seeding: Vec<_> = self.seeding.lock().unwrap().keys().cloned().collect();
+        for id in seeding {
+            self.stop_seeding(&id).await;
+        }
+        self.torrents.start_over().await;
+        let running: Vec<_> = self.running.lock().unwrap().iter().map(|(id, rt)| (id.clone(), rt.clone())).collect();
+        for (id, rt) in running {
+            if self.store.job(&id).is_ok_and(|j| j.kind == JobType::Torrent && !j.options.torbox())
+                && !rt.live.lock().unwrap().phase.starts_with(UNPACKING)
+            {
+                rt.put_back();
+            }
+        }
     }
 
     pub(super) async fn close_web(&self) {
@@ -341,7 +362,6 @@ impl Daemon {
     }
 
     /// The folder being shared, and the first address others can reach it at.
-    #[cfg(target_os = "android")]
     pub fn shared(&self) -> Option<crate::messages::Shared> {
         self.of_share(|s| {
             let urls = s.urls();

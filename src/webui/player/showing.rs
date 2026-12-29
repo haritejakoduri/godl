@@ -18,6 +18,7 @@ impl Player {
     pub async fn showing(self: &Arc<Self>, id: &str) -> Reply<Showing> {
         let mut session = self.session(id)?;
         if session.src.channel.is_some() && session.info.video.as_ref().is_some_and(|v| v.codec.is_empty()) {
+            process::possible().or_status(StatusCode::NOT_IMPLEMENTED)?;
             // The browser reads it itself, but the TV has to be told what
             // it is.
             let (src, info) = timeout(PROBE_TIMEOUT, self.tune(session.src.clone(), false))

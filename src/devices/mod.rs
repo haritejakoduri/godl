@@ -37,6 +37,7 @@ use self::{
     transfer::{Move, MoveView, State},
     wire::{Line, Me, Say},
 };
+use crate::{httpserve::Door, paths};
 
 /// Where a godl answers another, unless something else is there.
 const PORT: u16 = 8788;
@@ -149,6 +150,8 @@ pub struct Devices {
     inner: Mutex<Inner>,
     /// Someone wants to know who's there.
     look: Notify,
+    /// The app has slept, and may have lost its sockets.
+    woken: Notify,
     strangers: Arc<Semaphore>,
     /// What each device is handing over, by one connection at a time.
     receiving: Mutex<HashMap<Print, transfer::Turn>>,
@@ -242,6 +245,7 @@ impl Devices {
             db: Mutex::new(db),
             inner: Mutex::new(inner),
             look: Notify::new(),
+            woken: Notify::new(),
             strangers: Arc::new(Semaphore::new(STRANGERS)),
             receiving: Default::default(),
             host: Default::default(),
@@ -315,8 +319,8 @@ impl Devices {
             i.devices.iter().map(|d| d.print).collect()
         };
         let d = self.clone();
-        let accepting = stop.clone();
-        tokio::spawn(stop.clone().run_until_cancelled_owned(async move { d.accept(l, tls, accepting).await }));
+        let (door, accepting) = (Door::new(l)?, stop.clone());
+        tokio::spawn(stop.clone().run_until_cancelled_owned(async move { d.accept(door, tls, accepting).await }));
         if !cfg!(test) {
             tokio::spawn(stop.run_until_cancelled_owned(find::run(self.clone())));
         }
@@ -339,6 +343,15 @@ impl Devices {
     /// Asks the network who's there.
     pub fn look(&self) {
         self.look.notify_one();
+    }
+
+    /// Finds the others anew after the app has slept. Its [`Door`] is woken
+    /// with all others.
+    pub fn slept(&self) {
+        self.woken.notify_one();
+        for d in &self.inner().devices {
+            d.wake.notify_one();
+        }
     }
 
     fn seen(&self, who: Print, me: Me, ip: IpAddr) {
@@ -371,14 +384,11 @@ impl Devices {
         self.write("UPDATE devices SET name=?, kind=?, os=?, addr=? WHERE id=?", &[&me.name, &me.kind, &me.os, &addr, &who.to_string()]);
     }
 
-    async fn accept(self: Arc<Self>, l: TcpListener, tls: Arc<rustls::ServerConfig>, stop: CancellationToken) {
+    async fn accept(self: Arc<Self>, mut door: Door, tls: Arc<rustls::ServerConfig>, stop: CancellationToken) {
         loop {
             // No more of them than this until some have said who they are.
             let Ok(permit) = self.strangers.clone().acquire_owned().await else { return };
-            let Ok((sock, _)) = l.accept().await else {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
-            };
+            let sock = door.accept().await;
             let (d, tls) = (self.clone(), tls.clone());
             tokio::spawn(stop.clone().run_until_cancelled_owned(async move {
                 if let Ok(line) = Line::answer(tls, sock).await {
@@ -732,6 +742,7 @@ fn own_os() -> &'static str {
     match std::env::consts::OS {
         "windows" => "Windows",
         "macos" => "macOS",
+        "ios" => "iOS",
         "android" => "Android",
         "linux" => "Linux",
         os => os,
@@ -744,17 +755,36 @@ fn prop(name: &str) -> String {
     out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
+/// Whether the app for iPhone is on an iPad, which runs it too.
+fn is_ipad() -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        // SAFETY: it's plain text, which the call fills in, with an end.
+        unsafe {
+            let mut u: libc::utsname = std::mem::zeroed();
+            libc::uname(&mut u) == 0 && std::ffi::CStr::from_ptr(u.machine.as_ptr()).to_bytes().starts_with(b"iPad")
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    false
+}
+
 fn own_kind() -> &'static str {
     static KIND: OnceLock<&str> = OnceLock::new();
-    KIND.get_or_init(|| match cfg!(target_os = "android") {
-        true if prop("ro.build.characteristics").contains("tablet") => "tablet",
-        true => "phone",
-        false => "computer",
+    KIND.get_or_init(|| {
+        if !paths::on_phone() {
+            return "computer";
+        }
+        let tablet = if paths::on_iphone() { is_ipad() } else { prop("ro.build.characteristics").contains("tablet") };
+        if tablet { "tablet" } else { "phone" }
     })
 }
 
 fn own_name() -> String {
-    let name = if cfg!(target_os = "android") {
+    let name = if paths::on_iphone() {
+        // iOS tells an app no more than that.
+        format!("My {}", if own_kind() == "tablet" { "iPad" } else { "iPhone" })
+    } else if cfg!(target_os = "android") {
         prop("ro.product.model")
     } else if cfg!(windows) {
         std::env::var("COMPUTERNAME").unwrap_or_default()

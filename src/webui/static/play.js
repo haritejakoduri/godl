@@ -2,7 +2,8 @@
 
 // Playing on while something else is looked at: in a small window over it,
 // or as sound alone behind it. A browser has both itself and wants to be
-// told what's playing. In the Android app they're the app's to do, see
+// told what's playing, and so has an iPhone's web view: there the app only
+// hears that something is. In the Android app they're the app's to do, see
 // PlayService.java: it hears from here how it stands, and asks for what its
 // message, its small window or a headset's buttons were used for.
 
@@ -55,16 +56,30 @@ window.godlPlay = (what, at) => {
   else if (file) { if (file.step) stepChannel(what === 'next' ? 'next' : 'prev'); else playFile(file.file); }
 };
 
+// An iPhone finds TVs by itself, and godl can't there: its button for them
+// is for AirPlay, once there's one.
+let airplay = false;
+onStart.push(() => {
+  if (!onIphone()) return;
+  $('p-cast').hidden = true;
+  $('p-cast').title = 'AirPlay';
+  $('p-cast').setAttribute('aria-label', 'AirPlay');
+  video.setAttribute('x-webkit-airplay', 'allow');
+  video.addEventListener('webkitplaybacktargetavailabilitychanged', (e) => { airplay = e.availability === 'available'; showPlay(); });
+});
+
 let told = '', telling = 0;
 function showPlay() {
   if (!state.info) return;   // The page is only just opening.
   const film = !!(P.info && P.info.video);
   $('p-small').hidden = !film || !P.plays || !canShrink();
-  if (state.info.android) {
+  if (onIphone()) $('p-cast').hidden = !airplay || !P.plays;
+  if (inApp()) {
     // It's told once for all that happens at a time.
     clearTimeout(telling);
     telling = setTimeout(tellPhone, 50);
-  } else if (tab) tellBrowser(film);
+  }
+  if (tab && !state.info.android) tellBrowser(film);
 }
 
 function tellPhone() {

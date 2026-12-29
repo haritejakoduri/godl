@@ -9,6 +9,8 @@ pub trait Conn: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Conn for T {}
 
 pub use imp::{Listener, connect, server_pid};
+#[cfg(unix)]
+mod memory;
 
 /// [`connect`], for something that ought to answer at once.
 pub async fn connect_quickly(path: &Path) -> io::Result<Box<dyn Conn>> {
@@ -21,25 +23,38 @@ mod imp {
 
     use tokio::net::{UnixListener, UnixStream};
 
-    use super::Conn;
+    use super::{Conn, memory};
+    use crate::paths;
 
-    pub struct Listener(UnixListener);
+    pub enum Listener {
+        Socket(UnixListener),
+        Memory(memory::Listener),
+    }
 
     impl Listener {
         /// Only this user may connect, whichever directory the socket is
         /// in: whoever can may start, delete and read downloads.
         pub fn bind(path: &Path) -> io::Result<Self> {
+            if paths::on_iphone() {
+                return Ok(Self::Memory(memory::Listener::bind(path)));
+            }
             let l = UnixListener::bind(path)?;
             fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-            Ok(Self(l))
+            Ok(Self::Socket(l))
         }
 
         pub async fn accept(&self) -> io::Result<Box<dyn Conn>> {
-            Ok(Box::new(self.0.accept().await?.0))
+            match self {
+                Self::Socket(l) => Ok(Box::new(l.accept().await?.0)),
+                Self::Memory(l) => l.accept().await,
+            }
         }
     }
 
     pub async fn connect(path: &Path) -> io::Result<Box<dyn Conn>> {
+        if paths::on_iphone() {
+            return memory::connect(path);
+        }
         Ok(Box::new(UnixStream::connect(path).await?))
     }
 

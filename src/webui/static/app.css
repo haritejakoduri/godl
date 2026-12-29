@@ -161,7 +161,7 @@ body {
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
-[hidden], .app .not-app, html:not(.app) .only-app { display: none !important; }
+[hidden], .app .not-app, html:not(.app) body:not(.ios) .only-app, .ios .not-ios, body:not(.ios) .only-ios { display: none !important; }
 h1, h2, p, ul, dl, dd, fieldset, legend { margin: 0; padding: 0; border: 0; }
 ul { list-style: none; }
 h1, h2:focus, h1:focus { outline: 0; }
@@ -452,6 +452,8 @@ button.x { text-align: left; }
 .none .cta { max-width: 280px; margin: 20px auto 0; }
 .goes-on { height: 1px; }
 /* Hundreds of them are drawn more plainly. */
+/* A long press selects, and nothing else. */
+.ios .list { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .many .dl { box-shadow: 0 6px 14px -8px rgba(3, 24, 74, 0.5); }
 .many .dl::after, .many .card::after { display: none; }
 .many .w, .many .w .back, .many .w .front { transition: none; animation: none !important; }
@@ -561,6 +563,7 @@ button.x { text-align: left; }
 .seg button { position: relative; display: flex; flex: 1 1 0; flex-direction: column; align-items: center; justify-content: center; min-width: 0; min-height: 60px; font-size: 13px; font-weight: 640; line-height: 1; border-radius: 30px; }
 .seg .i { width: 25px; height: 25px; margin-bottom: 6px; }
 .drop { position: absolute; left: 4px; top: 4px; bottom: 4px; width: calc((100% - 8px) / 3); border-radius: 30px; background: var(--pick); box-shadow: var(--knob-edge); transition: transform 0.55s cubic-bezier(0.34, 1.45, 0.4, 1); }
+.ios .drop { width: calc((100% - 8px) / 2); }   /* files and torrents */
 .sheet > .hint { margin: 10px 6px 0; }
 .ways .lab { margin: 0 0 8px 6px; }
 .ways .hint { margin: 10px 6px 0; }

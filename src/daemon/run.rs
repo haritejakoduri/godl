@@ -355,6 +355,7 @@ const LOOK_TIMEOUT: Duration = Duration::from_secs(60);
 /// What a link to a video leads to, asked as a download with these options
 /// would.
 pub async fn look_at_video(link: &str, options: &JobOptions, picture: bool) -> Result<Preview> {
+    process::possible()?;
     // The first time, this downloads it.
     let exe = ytdlp::ensure(&|_| {}).await.context("getting yt-dlp")?;
     let mut args = ytdlp_auth_args(options);

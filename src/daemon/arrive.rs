@@ -54,7 +54,7 @@ impl Daemon {
             JobType::Url if output.parent() == Some(&home) => {
                 let name = paths::base_name(&j.output);
                 // It's what comes out of it that's wanted.
-                let kind = kinds::of(&name).filter(|_| !(s.unpack && unpack::is_archive(output)));
+                let kind = kinds::of_one(&name).filter(|_| !(s.unpack && unpack::is_archive(output)));
                 if let Some(kind) = kind {
                     j.output = paths::to_string(&folder(kind).join(name));
                 }

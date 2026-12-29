@@ -147,8 +147,8 @@ const langName = (code) => {
 };
 
 const TYPES = Object.entries({
-  film: 'mkv mp4 m4v webm avi mov ts m2ts mpg mpeg wmv flv 3gp ogv vob',
-  note: 'mp3 flac m4a m4b ogg opus oga wav aac wma aiff ape',
+  film: 'mkv mp4 m4v webm avi mov ts m2ts mpg mpeg wmv flv 3gp ogv vob divx xvid asf f4v m1v m2v mpe m2p m2t mts tp trp evo mk3d mxf rm rmvb ogm qt dv 3g2 3gpp wtv amv',
+  note: 'mp3 flac m4a m4b ogg opus oga wav aac wma aiff ape aif aifc mka weba m4r mp2 mpa ac3 eac3 ec3 dts dtshd thd mlp amr awb caf au w64 wv tta tak shn mpc spx dsf dff ra',
   picture: 'jpg jpeg png gif webp avif heic bmp tif tiff svg raw dng cr2 nef psd',
   zip: 'zip tar gz tgz bz2 xz txz zst 7z rar lz lz4 cab',
   disc: 'iso img dmg vhd vhdx vmdk qcow2 wim',
@@ -2901,6 +2901,7 @@ const P = {
   whole: false,      // the browser can go anywhere in it by itself
   audio: 0, subs: -1, cues: null, seeking: false,
   told: 0,           // where it was when that was last kept
+  soft: null, tried: false,   // played by soft.js, and whether that was tried
 };
 const video = $('p-video');
 let subTrack = null;
@@ -2943,9 +2944,11 @@ function endPlayer() {
 
 // Taking the address away drops the connection, which stops godl's ffmpeg.
 function reset() {
+  const { soft } = P;
   // The app's web view keeps the connection, so godl is told.
   if (P.id) api('DELETE', 'api/play/' + P.id).catch(() => {});
-  Object.assign(P, { id: null, info: null, plays: false, direct: false, convert: false, whole: false, offset: 0, audio: 0, subs: -1, cues: null, seeking: false, told: 0 });
+  Object.assign(P, { id: null, info: null, plays: false, direct: false, convert: false, whole: false, offset: 0, audio: 0, subs: -1, cues: null, seeking: false, told: 0, soft: null, tried: false });
+  if (soft) soft.close();
   halt();
   video.removeAttribute('src');
   video.load();
@@ -2953,6 +2956,7 @@ function reset() {
   showTime();
   playerWait('');
   $('player').className = 'player' + (P.req && P.req.kind === 'channel' ? ' live' : '');
+  $('p-full').hidden = false;
   $('p-fallback').hidden = $('p-ext').hidden = $('p-audio-wrap').hidden = $('p-subs-wrap').hidden = $('p-note').hidden = true;
 }
 
@@ -3005,8 +3009,7 @@ async function startSession() {
   showFiles();
   $('player').classList.toggle('music', !r.video);
   $('p-ext').hidden = onIphone() && !playedFile();
-  $('p-audio').replaceChildren(...r.audio.map((t) => el('option', { value: String(t.index), text: trackLabel(t, 'Track') })));
-  $('p-audio-wrap').hidden = r.audio.length < 2 || onIphone();
+  showSounds();
   $('p-subs').replaceChildren(el('option', { value: '-1', text: 'No subtitles' }), ...r.subs.map((t) => el('option', { value: String(t.index), disabled: !t.text, text: trackLabel(t, 'Subtitles') + (t.text ? '' : ' (not supported)') })));
   $('p-subs-wrap').hidden = r.subs.length === 0;
   showTime();
@@ -3017,6 +3020,10 @@ async function startSession() {
   // Of a file as it is, the browser says itself if it can't.
   P.plays = !v || (v.mime ? video.canPlayType(v.mime) !== '' || !!(window.MediaSource && MediaSource.isTypeSupported(v.mime)) || (r.direct && inApp()) : r.direct);
   const [ext] = /\.\w+$/.exec(r.file || r.name || '') || [''];
+  // Back from the TV, it goes on from there.
+  const at = req.from || r.at || keptPlace();
+  delete req.from;
+  if (inApp() && (onIphone() ? !iphonePlays(ext) : !!v && (OLD.includes(v.codec) || v.mixed || !P.plays)) && await playOld(at)) return;
   if (onIphone() && !iphonePlays(ext)) {
     P.plays = false;
     showFallback('iOS can’t play ' + ext + ' files', 'godl can’t convert them on an ' + thisThing() + ', but another app, such as VLC, can play it as it is.', true);
@@ -3027,12 +3034,81 @@ async function startSession() {
     showFallback(browserName() + ' can’t show ' + v.codec.toUpperCase() + ' video', 'godl can’t convert it here, but another app can play it as it is.', true);
     return;
   }
-  // Back from the TV, it goes on from there.
-  const at = req.from || r.at || keptPlace();
-  delete req.from;
-  P.told = at;
-  if (at) toast('Going on from ' + clock(at));
+  goingOn(at);
   load(at);
+}
+function goingOn(at) {
+  P.told = at;
+  if (at >= 1) toast('Going on from ' + clock(at));
+}
+
+// ---------- what a phone doesn't know ----------
+//
+// Old kinds of video, which no phone's browser shows and its ffmpeg can't
+// convert. soft.js decodes them in the page.
+
+const OLD = 'mpeg4 msmpeg4v1 msmpeg4v2 msmpeg4v3 mpeg1video mpeg2video wmv1 wmv2 wmv3 vc1 h263 flv1 vp6 vp6f vp6a mjpeg dvvideo'.split(' ');
+
+// Answers whether there's nothing more to do: it plays, or it's been said
+// why not, or it was closed meanwhile.
+async function playOld(at, asFilm) {
+  const { id, info: r } = P;
+  if (P.tried) return false;
+  P.tried = true;
+  // Of these, ffprobe has said it all: there's no chip for them.
+  if (r.video && ['hevc', 'av1'].includes(r.video.codec) && !onIphone()) { tooMuch(r.video.codec.toUpperCase()); return true; }
+  if (!asFilm) playerWait('Loading…');
+  let soft;
+  try {
+    const { playSoftly } = await import('./soft.js');
+    if (P.id !== id) return true;
+    P.soft = soft = playSoftly('api/play/' + id + '/file', video, !!r.video);
+    await soft.soft.open(at, onIphone() ? undefined : P.audio);
+    if (asFilm && !soft.soft.v) throw new Error('There’s no picture in it');
+  } catch (err) {
+    if (P.id !== id) return true;
+    if (soft) soft.close();
+    P.soft = null;
+    if (asFilm) return false;
+    playerWait('');
+    if (err.name === 'read') { P.plays = false; showFallback('It couldn’t be read', err.message, true); }
+    if (err.name === 'much') tooMuch(err.message);
+    return err.name === 'read' || err.name === 'much';
+  }
+  soft.wear();
+  Object.assign(P, { plays: true, direct: false, whole: true, offset: 0, audio: soft.soft.track });
+  // An iPhone only now hears what's in it.
+  r.video = soft.soft.v ? r.video || {} : null;
+  if (!r.audio.length) r.audio = soft.soft.tracks;
+  $('player').classList.toggle('music', !r.video);
+  $('p-full').hidden = !$('player').requestFullscreen;
+  showSounds();
+  goingOn(at);
+  if (soft.soft.sounds.length && !soft.soft.a) toast('It plays without its sound: godl can’t decode ' + soft.soft.sounds[0].name.toUpperCase() + ' here. Another app may.', true);
+  applyCues();
+  video.play().catch(() => {});
+  return true;
+}
+function tooMuch(what) {
+  P.plays = false;
+  showFallback('This video is too much for this ' + thisThing(), (/^\d/.test(what) ? 'It’s ' + what + ', which is more than it can decode.' : 'It’s in ' + what + ', and this ' + thisThing() + ' has no chip for that.') + ' Another app, such as VLC, may still manage.', true);
+}
+video.addEventListener('softerror', () => {
+  keepPlace();
+  P.plays = false;
+  showFallback('It can’t go on', P.soft.soft.error, true);
+});
+video.addEventListener('slow', () => playAside('This ' + thisThing() + ' can’t keep up', 'The picture stays behind the sound, even with parts of it left out. Another app, such as VLC, may do better.'));
+// The sound of a film may play without its picture, and nobody says why.
+video.addEventListener('loadeddata', () => {
+  if (inApp() && P.direct && P.info.video && !P.soft && !video.videoWidth) playOld(now(), true);
+});
+
+function showSounds() {
+  const { audio } = P.info;
+  $('p-audio').replaceChildren(...audio.map((t) => el('option', { value: String(t.index), text: trackLabel(t, 'Track') })));
+  $('p-audio').value = String(P.audio);
+  $('p-audio-wrap').hidden = audio.length < 2 || (onIphone() && !P.soft);
 }
 
 // Has godl convert the picture, which takes a computer that can keep up.
@@ -3041,9 +3117,12 @@ function convertIt() {
   toast(browserName() + ' can’t show this video as it is, so godl converts it. If it keeps stopping, play it in another app.');
 }
 
-// Going by its name. What's in it only shows when it's played.
-const IPHONE_PLAYS = '.mp4 .m4v .mov .3gp .mp3 .m4a .m4b .aac .wav .aiff .flac'.split(' ');
-const IPHONE_MAY = new Map([['.webm', 'video/webm'], ['.ogv', 'video/ogg'], ['.ogg', 'audio/ogg'], ['.oga', 'audio/ogg'], ['.opus', 'audio/ogg; codecs=opus']]);
+// Going by its name: what Apple says it plays. What's in it only shows when
+// it's played.
+const IPHONE_PLAYS = '.mp4 .m4v .mov .qt .3gp .3gpp .3g2 .mp3 .m4a .m4b .m4r .aac .wav .aiff .aif .aifc .caf .flac .ac3 .eac3 .ec3'.split(' ');
+// What only some versions do, which the web view knows.
+const IPHONE_MAY = new Map([['.webm', 'video/webm'], ['.weba', 'audio/webm'], ['.ogv', 'video/ogg'], ['.ogg', 'audio/ogg'], ['.oga', 'audio/ogg'], ['.opus', 'audio/ogg; codecs=opus'],
+  ['.amr', 'audio/amr'], ['.au', 'audio/basic'], ['.mp2', 'audio/mpeg; codecs=mp2']]);
 function iphonePlays(ext) {
   const e = ext.toLowerCase(), may = IPHONE_MAY.get(e);
   return !e || IPHONE_PLAYS.includes(e) || (!!may && video.canPlayType(may) !== '');
@@ -3191,6 +3270,7 @@ video.addEventListener('error', async () => {
   else if (why) showFallback('It couldn’t be read', why, true);
   // It may have thought it could.
   else if (was && P.info.converts && !P.convert) { convertIt(); load(at); }
+  else if (was && inApp() && await playOld(at)) return;
   else showFallback(browserName() + ' couldn’t play it', 'Another app may know the format.', true);
 });
 const browserName = () => (inApp() ? 'This app' : 'This browser');
@@ -3237,7 +3317,7 @@ function playPause() {
   if (video.paused) video.play().catch(() => {}); else halt();
 }
 $('p-play').addEventListener('click', playPause);
-$('p-audio').addEventListener('change', (e) => { P.audio = +e.target.value; load(now()); });
+$('p-audio').addEventListener('change', (e) => { P.audio = +e.target.value; if (P.soft) P.soft.soft.listen(P.audio); else load(now()); });
 
 function showVolume() {
   const v = video.muted ? 0 : video.volume;
@@ -3261,7 +3341,7 @@ function fullScreen() {
   const all = $('player');
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   else if (all.requestFullscreen) all.requestFullscreen().catch(() => {});
-  else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();   // an iPhone has its own player for that
+  else if (!P.soft && video.webkitEnterFullscreen) video.webkitEnterFullscreen();   // an iPhone has its own player for that
 }
 $('p-full').addEventListener('click', fullScreen);
 document.addEventListener('fullscreenchange', () => {
@@ -3372,6 +3452,7 @@ function parseVTT(text) {
 }
 
 function applyCues() {
+  if (P.soft) { showCues(); return; }
   if (!subTrack) {
     if (!P.cues) return;
     subTrack = video.addTextTrack('subtitles', 'Subtitles');
@@ -3386,8 +3467,10 @@ function applyCues() {
   showCues();
 }
 function showCues() {
-  $('p-cues').replaceChildren(...[...(subTrack.activeCues || [])].map((c) => el('p', {}, el('span', {}, c.getCueAsHTML()))));
+  const t = now(), on = P.soft ? (P.cues || []).filter((c) => c.start <= t && c.end > t).map((c) => new VTTCue(c.start, c.end, c.text)) : [...((subTrack && subTrack.activeCues) || [])];
+  $('p-cues').replaceChildren(...on.map((c) => el('p', {}, el('span', {}, c.getCueAsHTML()))));
 }
+video.addEventListener('timeupdate', () => { if (P.soft && (P.cues || $('p-cues').firstChild)) showCues(); });
 // An iPhone's own player shows them only if they're the browser's to draw.
 video.addEventListener('webkitbeginfullscreen', () => { if (P.cues) subTrack.mode = 'showing'; });
 video.addEventListener('webkitendfullscreen', () => { if (P.cues) subTrack.mode = 'hidden'; });
@@ -3407,12 +3490,17 @@ if (window.ResizeObserver) new ResizeObserver(placeCues).observe($('p-stage'));
 $('p-ext').addEventListener('click', () => {
   if (!$('p-fallback').hidden) return;
   if (onIphone()) { halt(); shareFiles([playedFile()]); return; }
+  playAside('Play it in another app', '');
+});
+// Over a film that can be gone back to.
+function playAside(title, why) {
+  if (!$('p-fallback').hidden) return;
   openLayer(() => {
     // It may have stopped playing here since.
     if (P.plays) { $('p-fallback').hidden = true; $('player').classList.remove('aside'); stir(); }
   });
-  showFallback('Play it in another app', '', true);
-});
+  showFallback(title, why, true);
+}
 
 // What's being played as a file where godl is, or "" if it's on its way or
 // somewhere else.
@@ -3469,7 +3557,10 @@ async function showFallback(title, why, links) {
   $('player').classList.add('aside');
   $('player').classList.remove('hushed');
   if (!links) return;
-  if (onIphone()) { $('p-links').replaceChildren(...iphoneWays()); return; }
+  if (onIphone()) {
+    $('p-links').replaceChildren(...iphoneWays(), ...(P.plays ? [el('div', { class: 'acts' }, button('Back to the video', 'back', closeLayer))] : []));
+    return;
+  }
   // Not for a page that's open on another device.
   const path = /^(localhost|127\.[\d.]+|\[::1\])$/i.test(location.hostname) ? playedFile() : '';
   if (path) { $('p-links').replaceChildren(...fileWays(path)); return; }

@@ -21,8 +21,8 @@ use tokio::net::TcpListener;
 use super::{Daemon, FileEntry, files};
 use crate::{
     httpserve::{self, random_token, same},
+    kinds::is_media,
     store::JobStatus,
-    webui::is_media,
 };
 
 pub(super) struct StreamServer {

@@ -4,9 +4,10 @@ use chrono::{DateTime, Local, TimeZone};
 
 use crate::{
     daemon::protocol::{Cmd, JobView},
-    format, paths, refusal,
+    format,
+    kinds::{is_media, is_sound},
+    paths, refusal,
     store::{Job, JobStatus, JobType},
-    webui::{is_media, is_sound},
 };
 
 /// The part of the list a job is in.

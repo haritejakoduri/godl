@@ -361,7 +361,10 @@ final class PageController: UIViewController, WKNavigationDelegate, WKUIDelegate
         case "godl-small":
             web.evaluateJavaScript("document.getElementById('p-video').webkitSetPresentationMode('picture-in-picture');0", completionHandler: nil)
         case "godl-playing":
-            // The page tells iOS itself what's playing.
+            // The page tells iOS itself what's playing. But when it draws a film by itself, nothing else keeps the screen on.
+            let p = with.removingPercentEncoding.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } as? [String: Any]
+            let has = { (what: String) in p?[what] as? Bool == true }
+            UIApplication.shared.isIdleTimerDisabled = has("own") && has("film") && !has("paused")
             dress()
         default:
             break

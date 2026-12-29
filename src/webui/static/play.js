@@ -12,7 +12,7 @@ let appShrinks = false;   // whether the phone has small windows
 
 const appleWindow = () => !!video.webkitSupportsPresentationMode && video.webkitSupportsPresentationMode('picture-in-picture');
 const inSmall = () => document.pictureInPictureElement === video || video.webkitPresentationMode === 'picture-in-picture';
-const canShrink = () => (state.info.android ? appShrinks : !!(document.pictureInPictureEnabled && video.requestPictureInPicture) || appleWindow());
+const canShrink = () => (state.info.android ? appShrinks : !P.soft && (!!(document.pictureInPictureEnabled && video.requestPictureInPicture) || appleWindow()));
 
 async function shrink() {
   if (state.info.android) { location.href = 'godl-small:'; return; }
@@ -73,7 +73,7 @@ function showPlay() {
   if (!state.info) return;   // The page is only just opening.
   const film = !!(P.info && P.info.video);
   $('p-small').hidden = !film || !P.plays || !canShrink();
-  if (onIphone()) $('p-cast').hidden = !airplay || !P.plays;
+  if (onIphone()) $('p-cast').hidden = !airplay || !P.plays || !!P.soft;
   if (inApp()) {
     // It's told once for all that happens at a time.
     clearTimeout(telling);
@@ -84,9 +84,11 @@ function showPlay() {
 
 function tellPhone() {
   const on = !!P.id && P.plays && !$('player').hidden;
+  // With "own", the sound and the picture are the page's, and what the web
+  // view does for a video of its own is left to the app.
   const stands = on ? {
     title: $('p-title').textContent, film: !!P.info.video, paused: video.paused, at: Math.round(now() * 1000), length: Math.round(duration() * 1000),
-    wide: video.videoWidth, high: video.videoHeight, next: !!nextTo(1), previous: !!nextTo(-1),
+    own: !!P.soft, wide: video.videoWidth, high: video.videoHeight, next: !!nextTo(1), previous: !!nextTo(-1),
   } : {};
   const say = encodeURIComponent(JSON.stringify(stands));
   if (say === told) return;
@@ -114,6 +116,24 @@ function tellBrowser(film) {
   }
 }
 for (const e of ['play', 'playing', 'pause', 'seeked', 'loadedmetadata', 'durationchange', 'resize', 'emptied', 'error', 'ended']) video.addEventListener(e, showPlay);
+
+// ---------- keeping up ----------
+//
+// Some films are more than a phone can decode in time, which shows in the
+// pictures it leaves out. It goes on, but there may be a better way.
+
+let frames = [0, 0], lagging = 0;
+video.addEventListener('emptied', () => { frames = [0, 0]; lagging = 0; });
+setInterval(() => {
+  if (!P.id || !inApp() || P.soft || video.paused || document.hidden || !video.videoWidth || !video.getVideoPlaybackQuality) return;
+  const q = video.getVideoPlaybackQuality(), all = q.totalVideoFrames - frames[0], lost = q.droppedVideoFrames - frames[1];
+  frames = [q.totalVideoFrames, q.droppedVideoFrames];
+  if (lagging < 0 || all < 10) return;
+  lagging = lost > all / 2 ? lagging + 1 : 0;
+  if (lagging < 6) return;
+  lagging = -1;   // Once is enough.
+  toast('This ' + thisThing() + ' can hardly keep up with this video. Another app, such as VLC, may do better.', true);
+}, 1000);
 
 // ---------- out of sight ----------
 //

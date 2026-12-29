@@ -157,6 +157,32 @@ async fn serves_the_page() {
     assert_eq!(s.status(Method::GET, "/nope", &[]).await, 404);
 }
 
+/// Only the script of the worker that decodes films may run WebAssembly.
+#[tokio::test]
+async fn the_decoder_has_a_policy_of_its_own() {
+    use std::io::Read;
+
+    let s = site(guard(network(), vec![], Router::new().fallback(static_files))).await;
+    let policy = |r: &reqwest::Response| r.headers()["content-security-policy"].to_str().unwrap().to_string();
+    for path in ["/", "/app.js", "/soft.js", "/libav/1/nope"] {
+        let r = s.ask(Method::GET, path, &[LOGIN]).await;
+        assert!(policy(&r).starts_with("default-src 'self'; media-src") && !policy(&r).contains("eval"), "{path}");
+    }
+    assert!(DECODER.len() == 2);
+    for (name, kind, data) in DECODER {
+        assert_eq!(s.status(Method::GET, &format!("/{name}"), &[]).await, 401, "{name}");
+        let r = s.ask(Method::GET, &format!("/{name}"), &[LOGIN]).await;
+        assert_eq!((r.headers()["content-type"].to_str().unwrap(), r.headers()["content-encoding"].as_bytes()), (*kind, &b"gzip"[..]));
+        assert_eq!(policy(&r), "default-src 'none'; script-src 'wasm-unsafe-eval'; connect-src 'self'");
+        let mut whole = vec![];
+        flate2::read::GzDecoder::new(*data).read_to_end(&mut whole).unwrap();
+        // Whoever wants its licences finds them where the page says.
+        assert!(if name.ends_with("mjs") { whole.starts_with(b"/*!\n * libav.js") } else { whole.starts_with(b"\0asm") }, "{name}");
+    }
+    assert!(all_of("soft.js").contains(&format!("'{}'", DECODER[0].0)));
+    assert!(all_of("licenses.txt").contains(DECODER[0].0));
+}
+
 /// Everything in the folder is compiled in, and what a browser needs to
 /// install the page is open to it.
 #[test]

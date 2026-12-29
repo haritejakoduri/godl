@@ -29,6 +29,8 @@ use tokio::{
 };
 use tokio_util::{io::ReaderStream, sync::CancellationToken};
 
+use crate::kinds;
+
 const COPY_SIZE: usize = 128 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// For a client that connects and then sends its request byte by byte,
@@ -276,8 +278,38 @@ pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     all.filter_map(|c| c.trim().split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v)
 }
 
+/// Film and sound that the table below doesn't know, or by a name that
+/// browsers don't go by.
+const PLAYS: &[(&str, &str)] = &[
+    ("m4b m4r", "audio/mp4"),
+    ("mpa", "audio/mpeg"),
+    ("eac3 ec3", "audio/eac3"),
+    ("thd mlp", "audio/vnd.dolby.mlp"),
+    ("amr", "audio/amr"),
+    ("awb", "audio/amr-wb"),
+    ("ape", "audio/x-ape"),
+    ("wv", "audio/x-wavpack"),
+    ("tta", "audio/x-tta"),
+    ("tak", "audio/x-tak"),
+    ("shn", "audio/x-shorten"),
+    ("mpc", "audio/x-musepack"),
+    ("dsf", "audio/x-dsf"),
+    ("dff", "audio/x-dff"),
+    ("w64", "audio/x-w64"),
+    ("xvid", "video/x-msvideo"),
+    ("ogm", "video/ogg"),
+    ("m2p evo", "video/mpeg"),
+    ("tp trp", "video/mp2t"),
+    ("wtv", "video/x-ms-wtv"),
+    ("amv", "video/x-amv"),
+];
+
 /// What a file of this name is served as.
 pub fn content_type(name: &str) -> String {
+    let ext = kinds::extension(name);
+    if let Some((_, kind)) = PLAYS.iter().find(|(all, _)| all.split(' ').any(|e| e == ext)) {
+        return kind.to_string();
+    }
     match mime_guess::from_path(name).first() {
         Some(m) if m.type_() == mime_guess::mime::TEXT => format!("{m}; charset=utf-8"),
         Some(m) => m.to_string(),
@@ -382,6 +414,19 @@ pub async fn file(method: &Method, headers: &HeaderMap, path: &Path) -> Response
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Safari goes by it.
+    #[test]
+    fn film_and_sound_are_served_as_such() {
+        for (kind, top) in [("film", "video/"), ("note", "audio/")] {
+            let (_, all) = kinds::TYPES.iter().find(|(k, _)| *k == kind).unwrap();
+            for ext in all.split_ascii_whitespace() {
+                let is = content_type(&format!("a.{ext}"));
+                assert!(is.starts_with(top) || ["mxf", "rm", "rmvb"].contains(&ext), "{ext}: {is}");
+            }
+        }
+        assert_eq!((content_type("a.M4B"), content_type("notes")), ("audio/mp4".into(), "application/octet-stream".into()));
+    }
 
     #[test]
     fn ranges() {

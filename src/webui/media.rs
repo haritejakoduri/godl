@@ -12,7 +12,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use super::live::Channel;
-use crate::store::nullable;
+use crate::{
+    kinds::{extension, is_sound},
+    store::nullable,
+};
 
 #[derive(Clone, Debug)]
 pub enum Input {
@@ -90,24 +93,6 @@ impl Source {
     }
 }
 
-const FILM: &[&str] = &["mkv", "mp4", "m4v", "webm", "avi", "mov", "wmv", "flv", "ts", "m2ts", "mpg", "mpeg", "ogv"];
-const SOUND: &[&str] = &["mp3", "flac", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav"];
-
-fn extension(name: &str) -> String {
-    name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default()
-}
-
-/// Whether it's named like something to play.
-pub fn is_media(name: &str) -> bool {
-    let ext = extension(name);
-    FILM.iter().chain(SOUND).any(|e| *e == ext)
-}
-
-/// Whether it's one of those with only sound in it.
-pub fn is_sound(name: &str) -> bool {
-    SOUND.contains(&&extension(name)[..])
-}
-
 /// What the page needs to know before it can play something.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Info {
@@ -132,6 +117,10 @@ pub struct Video {
     pub height: i64,
     /// What the page asks the browser whether it can decode.
     pub mime: String,
+    /// Its pictures aren't stored in the order they're shown in, and an AVI
+    /// doesn't say when each is. Copied into an MP4, they'd come mixed up.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mixed: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -176,6 +165,7 @@ struct Stream {
     level: i64,
     width: i64,
     height: i64,
+    has_b_frames: i64,
     pix_fmt: String,
     channels: i64,
     tags: HashMap<String, String>,
@@ -183,6 +173,8 @@ struct Stream {
 }
 
 const TEXT_SUBS: &[&str] = &["subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"];
+
+const STILLS: &[&str] = &["mjpeg", "png", "bmp", "gif", "webp"];
 
 impl Info {
     fn from_probe(name: &str, p: Probed) -> Self {
@@ -196,11 +188,14 @@ impl Info {
                 codec: s.codec_name.clone(),
                 ..Default::default()
             };
+            // Cover art counts as video too, and so do the pictures of an
+            // audiobook's chapters, which aren't marked.
+            let still = s.disposition.get("attached_pic") == Some(&1) || (is_sound(name) && STILLS.contains(&s.codec_name.as_str()));
             match s.codec_type.as_str() {
-                // Cover art counts as video too.
-                "video" if info.video.is_none() && s.disposition.get("attached_pic") != Some(&1) => {
+                "video" if info.video.is_none() && !still => {
                     let mime = video_mime(&s.codec_name, &s.profile, s.level, &s.pix_fmt);
-                    info.video = Some(Video { codec: s.codec_name, width: s.width, height: s.height, mime });
+                    let mixed = s.codec_name == "h264" && s.has_b_frames > 0 && name.to_lowercase().ends_with(".avi");
+                    info.video = Some(Video { codec: s.codec_name, width: s.width, height: s.height, mime, mixed });
                 }
                 "audio" => info.audio.push(Track { channels: s.channels, ..track(&info.audio) }),
                 "subtitle" => info.subs.push(Track { text: TEXT_SUBS.contains(&s.codec_name.as_str()), ..track(&info.subs) }),
@@ -220,8 +215,7 @@ impl Info {
     /// What its name says, where ffprobe can't read it. Whether the browser
     /// can play it only shows when it tries.
     pub fn unseen(name: &str) -> Self {
-        let sound = SOUND.contains(&extension(name).as_str());
-        Info { name: name.into(), video: (!sound).then(Video::default), direct: true, ..Default::default() }
+        Info { name: name.into(), video: (!is_sound(name)).then(Video::default), direct: true, ..Default::default() }
     }
 }
 
@@ -229,7 +223,8 @@ impl Info {
 /// of sound to make: it plays the first track and offers no other.
 /// Whether it can decode the picture is for the page to ask it.
 fn direct_playable(name: &str, audio: &[Track]) -> bool {
-    let reads = ["mp4", "m4v", "webm", "mp3", "m4a", "ogg", "opus", "flac", "wav"].contains(&extension(name).as_str());
+    let reads =
+        ["mp4", "m4v", "webm", "weba", "mp3", "m4a", "m4b", "m4r", "ogg", "oga", "opus", "flac", "wav"].contains(&extension(name).as_str());
     let plays = |t: &Track| ["aac", "mp3", "opus", "vorbis", "flac", "pcm_s16le", "pcm_s24le"].contains(&t.codec.as_str());
     reads && audio.len() < 2 && audio.iter().all(plays)
 }
@@ -396,6 +391,30 @@ fn probe_args(src: &Source) -> Vec<String> {
     a.0
 }
 
+/// Whether how long it is has to be found by going through it. These have
+/// no header that says so: ffprobe makes a guess from how dense the sound is
+/// at the start, or none.
+pub fn unmeasured(src: &Source, info: &Info) -> bool {
+    const BARE: &[&str] = &["aac", "ac3", "eac3", "ec3", "dts", "dtshd", "thd", "mlp", "amr", "awb", "mp2", "mpa"];
+    let file = matches!(src.input, Input::File(_)) && info.video.is_none() && !info.audio.is_empty();
+    file && (info.duration <= 0.0 || BARE.contains(&extension(&src.name).as_str()))
+}
+
+/// Goes through a file's sound without decoding it. How far it got is told
+/// to [`measured`].
+pub fn measure_args(src: &Source) -> Vec<String> {
+    let mut a = ffmpeg(src, 0.0, To::Time);
+    a.add(["-map", "0:a:0", "-c", "copy", "-progress", "pipe:1", "-f", "null", "-"]);
+    a.0
+}
+
+/// In seconds.
+pub fn measured(progress: &[u8]) -> Option<f64> {
+    let text = String::from_utf8_lossy(progress);
+    let last = text.lines().rev().find_map(|l| l.strip_prefix("out_time_us="))?;
+    last.trim().parse::<f64>().ok().map(|us| us / 1e6).filter(|s| *s > 0.0)
+}
+
 /// Asks ffprobe for the last keyframe before `t`. A copied stream can
 /// only begin on one, so that's where one "from `t`" really starts.
 pub fn keyframe_args(src: &Source, t: f64) -> Vec<String> {
@@ -436,7 +455,7 @@ pub fn stream_args(src: &Source, info: &Info, audio: usize, seek: f64, convert: 
         }
     }
     a.add(["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]);
-    fragments(&mut a, src);
+    fragments(&mut a, src, info.video.is_some());
     a.add(["pipe:1"]);
     a.0
 }
@@ -484,17 +503,21 @@ pub fn keyframes_args(src: &Source, times: impl Iterator<Item = f64>) -> Vec<Str
     a.0
 }
 
-/// Whether it's a transport stream. Those tell what their sound is in every
-/// packet, and not up front, which is where an MP4 has it.
+/// Whether it's a transport stream, or AAC with nothing around it. Those
+/// tell what their sound is in every packet, and not up front, which is
+/// where an MP4 has it.
 fn in_transport(src: &Source) -> bool {
-    src.channel.is_some() || ["ts", "m2ts", "mts"].contains(&extension(&src.name).as_str())
+    src.channel.is_some() || ["ts", "m2ts", "mts", "m2t", "tp", "trp", "aac"].contains(&extension(&src.name).as_str())
 }
 
 /// An MP4 that can be played while it's made.
-fn fragments(a: &mut Args, src: &Source) {
+fn fragments(a: &mut Args, src: &Source, picture: bool) {
     if src.channel.is_some() {
         // Sent on every second, however far apart its keyframes are.
         a.add(["-frag_duration", "1000000", "-max_muxing_queue_size", "4096"]);
+    } else if !picture {
+        // Without keyframes to cut at, it would all come at the very end.
+        a.add(["-frag_duration", "1000000"]);
     }
     let start = if in_transport(src) { "delay_moov" } else { "empty_moov" };
     a.add(["-movflags", &format!("frag_keyframe+{start}+default_base_moof"), "-f", "mp4"]);
@@ -580,7 +603,7 @@ pub fn tv_args(src: &Source, info: &Info, audio: usize, seek: f64, pack: Pack, c
     }
     a.add(["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]);
     match pack {
-        Pack::Mp4 => fragments(&mut a, src),
+        Pack::Mp4 => fragments(&mut a, src, info.video.is_some()),
         Pack::Ts => {
             a.add(["-f", "mpegts"]);
         }
@@ -676,6 +699,8 @@ pub fn command(exe: &Path, args: Vec<String>) -> tokio::process::Command {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn track(codec: &str) -> Track {
@@ -699,6 +724,21 @@ mod tests {
         let a = stream_args(&src, &info, 0, 61.5, true).join(" ");
         assert!(a.contains("-ss 61.500") && a.contains("-c:v libx264") && a.contains("-c:a aac"), "{a}");
         assert!(!a.contains("hvc1"), "{a}");
+    }
+
+    #[test]
+    fn sound_alone() {
+        let info = |codec| Info { audio: vec![track(codec)], ..Default::default() };
+        let args = |name: &str, codec, at| {
+            stream_args(&Source::file(name.into(), format!("/m/{name}").into()), &info(codec), 0, at, false).join(" ")
+        };
+        let a = args("a.ape", "ape", 61.5);
+        assert!(a.contains("-ss 61.500 -i /m/a.ape -map 0:a:0 -c:a aac -b:a 160k -ac 2") && a.contains("+empty_moov+"), "{a}");
+        assert!(a.contains("-frag_duration"), "it plays while it's made: {a}");
+        let a = args("a.aac", "aac", 0.0);
+        assert!(a.contains("-c:a copy -bsf:a aac_adtstoasc") && a.contains("+delay_moov+"), "{a}");
+        let a = film_args(&Source::file("a.dts".into(), "/m/a.dts".into()), &info("dts"), 0, 12.0, None).join(" ");
+        assert!(a.contains("-map 0:a:0 -c:a aac") && a.contains("-frag_duration") && !a.contains("0:v"), "{a}");
     }
 
     #[test]
@@ -761,7 +801,7 @@ mod tests {
         let info = Info::from_probe("film.mkv", serde_json::from_str(p).unwrap());
         assert_eq!(
             serde_json::to_value(&info).unwrap(),
-            serde_json::json!({
+            json!({
                 "name": "film.mkv", "duration": 125.5, "direct": false,
                 "video": {"codec": "h264", "width": 1920, "height": 1080, "mime": "video/mp4; codecs=\"avc1.640028\""},
                 "audio": [{"index": 0, "language": "hin", "title": "", "codec": "eac3", "channels": 6}],
@@ -774,6 +814,44 @@ mod tests {
     }
 
     #[test]
+    fn an_avi_can_have_its_pictures_mixed_up() {
+        let mixed = |name: &str, codec: &str, b: i64| {
+            let p = json!({"streams": [{"codec_type": "video", "codec_name": codec, "has_b_frames": b}]});
+            Info::from_probe(name, serde_json::from_value(p).unwrap()).video.unwrap().mixed
+        };
+        assert!(mixed("Film.AVI", "h264", 2));
+        assert!(!mixed("film.avi", "h264", 0) && !mixed("film.flv", "h264", 2) && !mixed("film.avi", "mpeg4", 1));
+    }
+
+    #[test]
+    fn covers_arent_films() {
+        let info = |name: &str, codec: &str, attached: i64| {
+            let p = json!({"streams": [
+                {"codec_type": "audio", "codec_name": "ape"},
+                {"codec_type": "video", "codec_name": codec, "disposition": {"attached_pic": attached}},
+            ]});
+            Info::from_probe(name, serde_json::from_value(p).unwrap())
+        };
+        assert!(info("a.ape", "mjpeg", 1).video.is_none() && info("a.mkv", "png", 1).video.is_none());
+        assert!(info("a.m4b", "mjpeg", 0).video.is_none(), "a chapter's picture");
+        assert!(info("a.avi", "mjpeg", 0).video.is_some() && info("a.mka", "h264", 0).video.is_some());
+    }
+
+    #[test]
+    fn how_long_sound_is() {
+        let info = |duration| Info { duration, audio: vec![track("dts")], ..Default::default() };
+        let file = |name: &str| Source::file(name.into(), format!("/m/{name}").into());
+        assert!(unmeasured(&file("a.DTS"), &info(9.0)) && unmeasured(&file("a.ape"), &info(0.0)));
+        assert!(!unmeasured(&file("a.ape"), &info(9.0)) && !unmeasured(&file("a.dts"), &Info::default()));
+        assert!(!unmeasured(&Source::url("a.dts".into(), "https://x/a.dts".into()), &info(9.0)), "it would all be fetched");
+        let film = Info { video: Some(Video::default()), ..info(0.0) };
+        assert!(!unmeasured(&file("a.dts"), &film));
+        assert!(measure_args(&file("a.dts")).join(" ").contains("-i /m/a.dts -map 0:a:0 -c copy"));
+        assert_eq!(measured(b"out_time_us=500000\nprogress=continue\nout_time_us=2500000\nprogress=end\n"), Some(2.5));
+        assert_eq!((measured(b""), measured(b"out_time_us=N/A\n")), (None, None));
+    }
+
+    #[test]
     fn what_a_browser_plays_as_it_is() {
         for (name, audio, want) in [
             ("a.mp4", vec!["aac"], true),
@@ -782,6 +860,11 @@ mod tests {
             ("a.mp4", vec!["aac", "aac"], false),
             ("a.mp4", vec!["ac3"], false),
             ("a.mkv", vec!["aac"], false),
+            ("a.m4b", vec!["aac"], true),
+            ("a.m4a", vec!["alac"], false),
+            ("a.weba", vec!["opus"], true),
+            ("a.wav", vec!["dts"], false),
+            ("a.ape", vec!["ape"], false),
         ] {
             assert_eq!(direct_playable(name, &audio.iter().map(|c| track(c)).collect::<Vec<_>>()), want, "{name} {audio:?}");
         }

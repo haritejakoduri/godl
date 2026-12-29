@@ -8,10 +8,11 @@ use serde::Serialize;
 use crate::{
     cast::{Phase, Showed},
     daemon::protocol::{Cmd, JobView},
-    format, paths,
+    format,
+    kinds::is_media,
+    paths,
     store::{Job, JobStatus},
     summary::{self, Summary},
-    webui::is_media,
 };
 
 /// A folder others can open, and the address it has for them.

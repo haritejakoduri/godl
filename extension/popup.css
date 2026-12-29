@@ -1,0 +1,72 @@
+/* Water and glass, as on godl's own page. */
+@font-face { font-family: "Google Sans Flex"; src: url(font.woff2) format("woff2"); font-weight: 400 800; font-display: block; }
+
+:root {
+  color-scheme: light dark;
+  --ink: #05234d; --soft: #1d4271; --back: linear-gradient(160deg, #f2faff, #cde9ff); --base: #cde9ff;
+  --well: rgba(255, 255, 255, 0.62); --edge: inset 0 2px 6px rgba(3, 24, 74, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.45);
+  --hair: rgba(5, 35, 77, 0.12); --go: #0b4fc4; --ring: #1b7bf2; --ok: #04562a; --bad: #a00d16;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #f2f8ff; --soft: #d9e8fd; --back: linear-gradient(160deg, #123a7c, #071f4d); --base: #071f4d;
+    --well: rgba(3, 16, 46, 0.34); --edge: inset 0 2px 6px rgba(0, 4, 20, 0.4), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+    --hair: rgba(255, 255, 255, 0.14); --go: #b9dcff; --ring: #8ccbff; --ok: #7ce6a4; --bad: #ffc4bf;
+  }
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { background: var(--base); }
+body { width: 360px; padding: 16px 16px 14px; color: var(--ink); background: var(--back); font: 450 16px/1.4 "Google Sans Flex", system-ui, sans-serif; }
+.alone body { width: auto; min-height: 100vh; }
+[hidden] { display: none !important; }
+button, select, input { border: 0; color: inherit; background: none; font: inherit; }
+button, select { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.i { flex: none; width: 24px; height: 24px; fill: currentColor; }
+
+header { display: flex; align-items: center; padding: 0 6px; }
+.logo { width: 28px; height: 28px; color: var(--go); fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+h1 { flex: 1; margin-left: 9px; font-size: 20px; font-weight: 720; line-height: 1.4; }
+#says { font-size: 14px; font-weight: 640; color: var(--ok); }
+h2 { margin: 18px 6px 6px; font-size: 15px; font-weight: 700; }
+
+.well { margin-top: 12px; border-radius: 24px; background: var(--well); box-shadow: var(--edge); }
+.what { display: flex; align-items: center; padding: 10px; }
+.what > div { min-width: 0; margin: 0 6px; }
+.what b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: 650; line-height: 1.22; overflow-wrap: anywhere; }
+.what span { display: block; margin-top: 3px; font-size: 14px; color: var(--soft); }
+.what img { flex: none; width: 112px; height: 64px; margin-right: 6px; border-radius: 14px; object-fit: cover; }
+
+.to { position: relative; display: flex; align-items: center; min-height: 56px; padding: 0 12px 0 18px; }
+.to b { flex: none; font-weight: 620; }
+.to em { flex: 1; min-width: 0; margin: 0 4px 0 12px; overflow: hidden; font-style: normal; color: var(--soft); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.to select { position: absolute; left: 0; top: 0; width: 100%; height: 100%; opacity: 0; }
+.to:focus-within { outline: 3px solid var(--ring); }
+.to option { color: #05234d; background: #fff; }
+
+.cta { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 56px; margin-top: 14px; padding: 0 20px; border-radius: 28px; color: #fff; font-size: 18px; font-weight: 700; background: linear-gradient(180deg, #d9480f, #c23303); box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.5), 0 10px 20px -10px rgba(120, 30, 0, 0.8); }
+.cta .i { margin-right: 9px; }
+.cta.done { color: var(--ok); background: var(--well); box-shadow: var(--edge); }
+.quiet { display: block; width: 100%; min-height: 44px; margin-top: 6px; color: var(--go); font-weight: 640; }
+
+ul { max-height: 250px; overflow-y: auto; list-style: none; }
+li { position: relative; display: flex; align-items: center; min-height: 62px; padding: 6px 8px 6px 12px; }
+li + li::before { content: ""; position: absolute; left: 72px; right: 18px; top: 0; height: 1px; background: var(--hair); }
+.t { display: flex; align-items: center; justify-content: center; flex: none; width: 46px; height: 46px; border-radius: 16px; color: #fff; background: var(--c, #5a6c86); box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.55), inset 0 -6px 10px -4px rgba(0, 0, 0, 0.22); }
+[data-k=film] { --c: #e5434b; } [data-k=note] { --c: #c93b8e; } [data-k=doc] { --c: #2a6be8; } [data-k=zip] { --c: #9a6b00; }
+[data-k=disc] { --c: #6a57d6; } [data-k=app] { --c: #23883f; } [data-k=torrent] { --c: #0b8099; }
+.x { flex: 1; min-width: 0; margin: 0 6px 0 12px; }
+.x b { display: block; overflow: hidden; font-weight: 650; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.x span { display: block; font-size: 14px; color: var(--soft); }
+.rb { display: flex; align-items: center; justify-content: center; flex: none; width: 44px; height: 44px; border-radius: 22px; }
+.rb:hover { background: var(--well); }
+.rb.done { color: var(--ok); }
+
+.note { margin: 12px 6px 0; font-size: 14px; line-height: 1.4; color: var(--soft); }
+.note.err { color: var(--bad); font-weight: 600; }
+.lead { margin: 14px 6px 0; }
+.number { margin: 26px 0 22px; font-size: 56px; font-weight: 760; line-height: 1; letter-spacing: 0.02em; text-align: center; font-variant-numeric: tabular-nums; font-variation-settings: "ROND" 100; }
+.port { display: flex; align-items: center; padding: 4px 8px 4px 18px; }
+.port span { flex: 1; font-weight: 620; }
+.port input { width: 110px; height: 44px; padding: 0 14px; border-radius: 22px; background: var(--well); box-shadow: var(--edge); text-align: right; }

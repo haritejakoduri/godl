@@ -155,7 +155,7 @@ mod tests {
     fn job(status: JobStatus, speed_bps: f64, eta_seconds: i64) -> JobView {
         let mut job = Job::new("a".into(), JobType::Url, String::new(), String::new());
         (job.status, job.bytes_done, job.bytes_total) = (status, 10, if eta_seconds < 0 { -1 } else { 40 });
-        JobView { job, speed_bps, eta_seconds, upload_bps: 0.0, ratio: 0.0, phase: String::new(), retry_in: 0 }
+        JobView { job, speed_bps, eta_seconds, upload_bps: 0.0, ratio: 0.0, phase: String::new(), retry_in: 0, due: 0 }
     }
 
     #[test]

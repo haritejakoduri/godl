@@ -96,16 +96,27 @@ async fn accept(
     }
 }
 
+/// Among a request's extensions: closes the connection it came over, even
+/// while the other side takes none of what's sent.
+#[derive(Clone, Default)]
+pub struct Hangup(pub CancellationToken);
+
 async fn connection(sock: impl AsyncRead + AsyncWrite + Unpin, app: Router, stop: CancellationToken) {
+    let hangup = Hangup::default();
+    let app = app.layer(axum::Extension(hangup.clone()));
     let mut http = hyper::server::conn::http1::Builder::new();
     http.timer(TokioTimer::new()).header_read_timeout(REQUEST_TIMEOUT);
     let mut conn = std::pin::pin!(http.serve_connection(TokioIo::new(sock), TowerToHyperService::new(app)));
     tokio::select! {
         _ = conn.as_mut() => return,
+        _ = hangup.0.cancelled() => return,
         _ = stop.cancelled() => {}
     }
     conn.as_mut().graceful_shutdown();
-    let _ = conn.await;
+    tokio::select! {
+        _ = conn => {}
+        _ = hangup.0.cancelled() => {}
+    }
 }
 
 /// 128 random bits, as the credential in a URL.

@@ -1,8 +1,13 @@
 //! The background process that owns every download. The command line,
 //! the dashboard, the tray and the web page are all clients of it.
 
+mod arrive;
+mod casting;
 pub mod client;
+mod devices;
 mod files;
+mod follow;
+mod hold;
 mod ipc;
 mod jobs;
 mod parts;
@@ -14,6 +19,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 mod torbox;
+mod tv;
 mod web;
 mod webapi;
 #[cfg(test)]
@@ -22,14 +28,14 @@ mod webtests;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex, RwLock, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    sync::{OnceCell, broadcast},
+    sync::{Notify, OnceCell, broadcast},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -92,14 +98,26 @@ pub struct Daemon {
     /// place on a settings change, so running downloads feel it.
     global_limiter: Arc<Limiter>,
 
+    /// Whether the network is one that costs. Only a phone says so.
+    metered: AtomicBool,
+    /// Has [`Daemon::keep_hours`] look at what waits.
+    look_again: Notify,
+
     logs: broadcast::Sender<LogLine>,
     stream_server: OnceCell<StreamServer>,
     web: web::Web,
+    tv: tv::Tv,
+    pub(crate) follower: follow::Follower,
+    /// What's playing on the TV.
+    pub cast: crate::cast::Caster,
+    pub(crate) devices: Arc<crate::devices::Devices>,
     /// Ends [`Daemon::serve`]. Jobs cut off by it stay "active" in the
     /// store, which is how the next daemon knows to resume them.
     stop: CancellationToken,
     #[cfg(test)]
     torbox_url: std::sync::OnceLock<String>,
+    #[cfg(test)]
+    downloads: std::sync::OnceLock<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -123,10 +141,12 @@ impl Daemon {
 
     fn build(data_dir: PathBuf, db: &Path, connections: Book, torrents: Engine, timing: Timing) -> Result<Arc<Self>> {
         let store = Store::open(db)?;
+        let devices = crate::devices::Devices::open(&data_dir, db)?;
         let settings = store.settings()?;
         let d = Self {
             store,
             torrents,
+            tv: tv::Tv::new(&data_dir),
             data_dir,
             connections,
             timing,
@@ -136,12 +156,19 @@ impl Daemon {
             retrying: Default::default(),
             global_limiter: Limiter::shared(0),
             settings: RwLock::new(Settings::default()),
+            metered: AtomicBool::new(false),
+            look_again: Notify::new(),
             logs: broadcast::channel(1024).0,
             stream_server: OnceCell::new(),
             web: Default::default(),
+            follower: Default::default(),
+            cast: Default::default(),
+            devices,
             stop: CancellationToken::new(),
             #[cfg(test)]
             torbox_url: Default::default(),
+            #[cfg(test)]
+            downloads: Default::default(),
         };
         d.adopt_settings(settings);
         Ok(Arc::new(d))
@@ -156,10 +183,15 @@ impl Daemon {
         }
         let _ = std::fs::remove_file(&sock); // left by a killed daemon
         let listener = ipc::Listener::bind(&sock).with_context(|| format!("listening on {}", sock.display()))?;
+        #[cfg(target_os = "android")]
+        self.network(crate::android::metered());
         self.resume_interrupted();
+        tokio::spawn(self.clone().follow_all());
+        tokio::spawn(self.clone().keep_hours());
         if let Err(e) = self.sync_web(&self.settings()).await {
             crate::log!("{e:#}");
         }
+        self.start_devices().await;
         loop {
             let conn = tokio::select! {
                 c = listener.accept() => c,
@@ -178,7 +210,9 @@ impl Daemon {
             }
         }
         let _ = std::fs::remove_file(&sock);
+        self.cast.stop().await;
         self.close_web().await;
+        self.devices.stop();
         self.torrents.close().await;
         Ok(())
     }
@@ -309,6 +343,7 @@ impl Daemon {
                 let s = self.apply_settings(req.settings.context("settings is required")?).await?;
                 Response { settings: Some(s), ..Response::ok() }
             }
+            Cmd::Follow => Response { follows: self.follow(req.follow.context("what about them?")?).await?, ..Response::ok() },
             Cmd::Subscribe => bail!("subscribe needs a connection of its own"),
         })
     }
@@ -333,6 +368,9 @@ impl Daemon {
     fn view(&self, job: Job) -> JobView {
         let rt = self.runtime(&job.id);
         let mut v = view(job, rt.as_deref());
+        if let Some((due, why)) = self.why_waiting(&v.job) {
+            (v.due, v.phase) = (due, why);
+        }
         if v.job.status == JobStatus::Seeding
             && let Some(s) = self.seeding.lock().unwrap().get(&v.job.id)
         {
@@ -390,7 +428,7 @@ fn view(mut job: Job, rt: Option<&Runtime>) -> JobView {
             eta_seconds = ((job.bytes_total - job.bytes_done) as f64 / speed_bps) as i64;
         }
     }
-    JobView { job, speed_bps, eta_seconds, upload_bps: 0.0, ratio: 0.0, phase, retry_in: 0 }
+    JobView { job, speed_bps, eta_seconds, upload_bps: 0.0, ratio: 0.0, phase, retry_in: 0, due: 0 }
 }
 
 fn encode(r: &Response) -> Result<Vec<u8>> {

@@ -38,7 +38,7 @@ pub struct Setting {
     pub edit: Edit,
     /// Starts a group.
     heading: &'static str,
-    shown: fn(&Settings) -> bool,
+    pub shown: fn(&Settings) -> bool,
 }
 
 const fn setting(label: &'static str, help: &'static str, edit: Edit) -> Setting {
@@ -50,6 +50,27 @@ fn whole(v: &str, min: i64, max: i64, what: &str) -> Result<i64> {
         Ok(n) if (min..=max).contains(&n) => Ok(n),
         _ => bail!("It must be {what}."),
     }
+}
+
+fn clock(m: i64) -> String {
+    let h = m / 60;
+    format!("{}:{:02} {}", (h + 11) % 12 + 1, m % 60, if h < 12 { "AM" } else { "PM" })
+}
+
+/// A time as a minute of the day: "11 PM", "11:30 pm", "23:30".
+fn minute(v: &str) -> Result<i64> {
+    let v = v.trim().to_lowercase();
+    let half = ["am", "pm"].iter().position(|h| v.ends_with(h));
+    let (h, m) = match &v[..v.len() - if half.is_some() { 2 } else { 0 }].trim_end() {
+        t if t.contains(':') => t.split_once(':').unwrap_or_default(),
+        t => (*t, "0"),
+    };
+    let time = match (h.parse::<i64>(), m.parse::<i64>(), half) {
+        (Ok(h @ 1..=12), Ok(m @ 0..=59), Some(half)) => Some((h % 12 + 12 * half as i64) * 60 + m),
+        (Ok(h @ 0..=23), Ok(m @ 0..=59), None) => Some(h * 60 + m),
+        _ => None,
+    };
+    time.ok_or_else(|| anyhow::anyhow!("It must be a time, such as 11:00 PM."))
 }
 
 fn rate(v: &str) -> Result<String> {
@@ -106,6 +127,27 @@ pub const ALL: &[Setting] = &[
         Edit::Toggle(|s| &mut s.notify_on_complete),
     ),
     setting("Show godl beside the clock", "In the tray, or the menu bar of a Mac.", Edit::Toggle(|s| &mut s.show_tray)),
+    Setting {
+        heading: "When to download",
+        ..setting("Only at set times", "Outside of them, downloads wait.", Edit::Toggle(|s| &mut s.hours_on))
+    },
+    Setting {
+        shown: |s| s.hours_on,
+        ..setting("From", "Such as 11:00 PM.", Edit::Text(|s| clock(s.hours_from), |s, v| minute(v).map(|m| s.hours_from = m)))
+    },
+    Setting {
+        shown: |s| s.hours_on,
+        ..setting("To", "Such as 7:00 AM.", Edit::Text(|s| clock(s.hours_to), |s, v| minute(v).map(|m| s.hours_to = m)))
+    },
+    Setting {
+        heading: "Once it’s here",
+        ..setting("Unpack ZIP, RAR and 7z", "Into a folder of its own, beside it.", Edit::Toggle(|s| &mut s.unpack))
+    },
+    Setting {
+        shown: |s| s.unpack,
+        ..setting("Delete the archive afterwards", "If it could be unpacked.", Edit::Toggle(|s| &mut s.unpack_clean))
+    },
+    setting("Sort into folders", "Videos, music, documents and so on.", Edit::Toggle(|s| &mut s.sort)),
     Setting {
         heading: "From other devices",
         ..setting("The page in a browser", "“godl web” opens it. Off, nothing is listening.", Edit::Toggle(|s| &mut s.webui))
@@ -272,5 +314,22 @@ impl SettingsTab {
             None if self.err.is_empty() => page.text("Opening…"),
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_of_the_day() {
+        for (typed, m) in [("11 PM", 1380), ("11:30pm", 1410), ("23:05", 1385), ("7", 420), ("12:00 am", 0), ("12 PM", 720), ("0:00", 0)] {
+            assert_eq!(minute(typed).unwrap(), m, "{typed}");
+            assert_eq!(minute(&clock(m)).unwrap(), m);
+        }
+        for wrong in ["", "pm", "13 PM", "24:00", "7:60", "ज़:१", "0 am"] {
+            assert!(minute(wrong).is_err(), "{wrong}");
+        }
+        assert_eq!((clock(1380), clock(5)), ("11:00 PM".into(), "12:05 AM".into()));
     }
 }

@@ -1,5 +1,6 @@
 package io.github.haritejakoduri.godl;
 
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -12,6 +13,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaScannerConnection;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
@@ -37,10 +41,12 @@ public final class DaemonService extends Service {
     private static final String GOING = "downloads", READY = "ready", FAILED = "failed";
     /** The message that stays while there's something to do. Of the others there's one for each download, and a heading for several. */
     private static final int ONGOING = 1, ONE = 2, HEADING = 3;
-    private static final String PAUSE = "pause", RESUME = "resume", AGAIN = "again", UNSHARE = "unshare";
+    private static final String PAUSE = "pause", RESUME = "resume", AGAIN = "again", UNSHARE = "unshare", DUE = "due";
     private static final long EVERY_MS = 3000, WATCHED_MS = 1000;
     /** How many times in a row there has to be nothing to do. */
     private static final int IDLE = 3;
+    /** How long the phone is kept awake for something that's due to start. */
+    private static final long DUE_MS = 30_000;
     private static final int PICTURE_PX = 512;
 
     private static final ExecutorService PICTURES = Executors.newSingleThreadExecutor();
@@ -56,9 +62,14 @@ public final class DaemonService extends Service {
     private volatile boolean pausedHere;
     /** Whether Android has been told that this mustn't be stopped, which takes a message. */
     private boolean inFront;
+    /** When the phone is to wake up for a download that waits, in Unix time, or 0. */
+    private long alarm;
+    private ConnectivityManager.NetworkCallback network;
     private volatile JSONObject last = new JSONObject();
     private PowerManager.WakeLock awake;
     private WifiManager.WifiLock wifi;
+    /** Lets through what TVs answer, which is only looked for from the app's window. */
+    private WifiManager.MulticastLock nearby;
     private NotificationManager messages;
 
     /** Called when the app comes on screen, and with null when it goes. */
@@ -88,8 +99,10 @@ public final class DaemonService extends Service {
         messages.createNotificationChannel(new NotificationChannel(READY, "Ready to open", NotificationManager.IMPORTANCE_DEFAULT));
         messages.createNotificationChannel(new NotificationChannel(FAILED, "Didn’t arrive", NotificationManager.IMPORTANCE_DEFAULT));
         awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "godl:downloads");
-        wifi = ((WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE))
-                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "godl:downloads");
+        WifiManager wlan = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        wifi = wlan.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "godl:downloads");
+        nearby = wlan.createMulticastLock("godl:tv");
+        nearby.setReferenceCounted(false);
         new Thread(this::watch, "watch").start();
     }
 
@@ -103,6 +116,9 @@ public final class DaemonService extends Service {
         if (action != null && !action.isEmpty()) {
             String job = intent.getStringExtra(MainActivity.JOB);
             pausedHere = PAUSE.equals(action);
+            if (DUE.equals(action)) {
+                getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "godl:due").acquire(DUE_MS);
+            }
             if (job != null) {
                 messages.cancel(job, ONE);
             }
@@ -111,6 +127,7 @@ public final class DaemonService extends Service {
                     Native.open(this);
                     switch (action) {
                         case AGAIN: Native.again(job); break;
+                        case DUE: Native.look(); break;
                         case UNSHARE: Native.unshare(); break;
                         default: Native.all(RESUME.equals(action));
                     }
@@ -133,6 +150,13 @@ public final class DaemonService extends Service {
             stopSelf();
             return;
         }
+        network = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onCapabilitiesChanged(Network n, NetworkCapabilities c) {
+                Native.network(!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
+            }
+        };
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network);
         String said = "";
         int was = -1;
         for (int idle = 0; !stopped && idle <= IDLE;) {
@@ -141,7 +165,11 @@ public final class DaemonService extends Service {
             JSONObject status = parse(now);
             // -1 if godl can't say, as while it stops.
             int busy = status.optInt("busy", -1);
-            hold(busy > 0);
+            // While all there is waits for its time, the phone may sleep.
+            long waits = status.optLong("waits");
+            hold(busy > 0 && waits == 0);
+            wake(busy > 0 ? Math.max(waits, 0) : 0);
+            hear(w != null);
             if (busy > 0 && !now.equals(said)) {
                 said = now;
                 last = status;
@@ -156,6 +184,7 @@ public final class DaemonService extends Service {
                 Updates.busy(this, busy > 0);
             }
             news(Native.ended());
+            Follows.plan(this);
             if (busy > 0 && w != null) {
                 w.runOnUiThread(w::mayTell);
             }
@@ -169,6 +198,20 @@ public final class DaemonService extends Service {
             }
         }
         stopSelf();
+    }
+
+    /** Has Android wake the phone at a time, about, or no more if it's 0. */
+    private void wake(long at) {
+        if (at == alarm) {
+            return;
+        }
+        alarm = at;
+        AlarmManager alarms = getSystemService(AlarmManager.class);
+        if (at > 0) {
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at * 1000, does(DUE, null));
+        } else {
+            alarms.cancel(does(DUE, null));
+        }
     }
 
     private static JSONObject parse(String json) {
@@ -186,6 +229,14 @@ public final class DaemonService extends Service {
         } else if ((!on || stopped) && awake.isHeld()) {
             awake.release();
             wifi.release();
+        }
+    }
+
+    private synchronized void hear(boolean on) {
+        if (on && !stopped) {
+            nearby.acquire();
+        } else {
+            nearby.release();
         }
     }
 
@@ -325,14 +376,18 @@ public final class DaemonService extends Service {
     private Notification here(JSONObject d, List<File> files, Bitmap picture) {
         String id = d.optString("id");
         boolean plays = d.optBoolean("plays");
-        PendingIntent open = app(this, number(id), plays ? MainActivity.WATCH : MainActivity.SHOW, id);
+        // Of a video that's only listed there's nothing to open yet.
+        boolean listed = d.optBoolean("listed");
+        PendingIntent open = listed ? app(this, number(id), null, null) : app(this, number(id), plays ? MainActivity.WATCH : MainActivity.SHOW, id);
         Notification.Builder b = message(this, READY, d.optString("title"), d.optString("text"))
                 .setLargeIcon(picture)
                 .setContentIntent(open)
                 .setOnlyAlertOnce(true)
                 .setGroup(READY)
                 .setAutoCancel(true);
-        button(b, plays ? "Watch" : "Open", plays ? open : app(this, number(id), MainActivity.OPEN, id));
+        if (!listed) {
+            button(b, plays ? "Watch" : "Open", plays ? open : app(this, number(id), MainActivity.OPEN, id));
+        }
         if (!files.isEmpty() && files.size() <= Files.MOST) {
             button(b, "Share", PendingIntent.getActivity(this, number(id), Files.share(this, files),
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
@@ -418,6 +473,10 @@ public final class DaemonService extends Service {
         stopped = true;
         running = false;
         hold(false);
+        hear(false);
+        if (network != null) {
+            getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
+        }
         Updates.left(this);
         synchronized (TURN) {
             TURN.notifyAll();

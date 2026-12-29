@@ -4,7 +4,10 @@
 use std::{
     collections::HashSet,
     panic::AssertUnwindSafe,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -23,11 +26,16 @@ const PERSIST_BYTES: i64 = 8 << 20;
 /// The shortest stretch a speed is measured over.
 const SPEED_INTERVAL: Duration = Duration::from_millis(200);
 
+/// How the phase of one that's here and being unpacked begins.
+pub(super) const UNPACKING: &str = "unpacking";
+
 /// A running job's live state.
 pub(super) struct Runtime {
     pub cancel: CancellationToken,
     /// Cancelled once the job's final state is stored.
     pub ended: CancellationToken,
+    /// It's stopped to wait again, and not by the user.
+    pub again: AtomicBool,
     pub live: Mutex<Live>,
 }
 
@@ -45,6 +53,14 @@ pub(super) struct Live {
     persisted: Option<(Instant, i64)>,
 }
 
+impl Live {
+    /// How many files it comes to, as far as that's known.
+    pub fn count(&self) -> i64 {
+        let chosen = self.parts.as_ref().map_or(0, |p| p.files.iter().filter(|f| f.selected).count());
+        self.files.max(chosen) as i64
+    }
+}
+
 impl Runtime {
     pub fn new(j: &Job) -> Arc<Self> {
         let live = Live {
@@ -57,7 +73,12 @@ impl Runtime {
             measured: (Instant::now(), j.bytes_done),
             persisted: None,
         };
-        Arc::new(Self { cancel: CancellationToken::new(), ended: CancellationToken::new(), live: Mutex::new(live) })
+        Arc::new(Self {
+            cancel: CancellationToken::new(),
+            ended: CancellationToken::new(),
+            again: AtomicBool::new(false),
+            live: Mutex::new(live),
+        })
     }
 
     pub fn set_phase(&self, p: impl Into<String>) {
@@ -66,8 +87,19 @@ impl Runtime {
 
     /// Stops the job and waits until it has.
     pub async fn stop(&self) {
+        self.again.store(false, Ordering::SeqCst);
         self.cancel.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(5), self.ended.cancelled()).await;
+    }
+}
+
+impl Runtime {
+    /// Stops the job for now: it goes back to those that wait.
+    pub fn put_back(&self) {
+        if !self.cancel.is_cancelled() {
+            self.again.store(true, Ordering::SeqCst);
+            self.cancel.cancel();
+        }
     }
 }
 
@@ -79,13 +111,19 @@ impl Daemon {
     /// Starts queued jobs, oldest first, for as long as there's room.
     /// Called whenever a job is queued, one ends, or the limit changes.
     pub(super) fn start_queued(self: &Arc<Self>) {
+        self.fill();
+        // What's left may be waiting for a time.
+        self.look_at_held();
+    }
+
+    pub(super) fn fill(self: &Arc<Self>) {
         let _one_at_a_time = self.starting.lock().unwrap();
         // One attempt per job: if the store can't record a job as active
         // it stays queued, and would be offered again for ever.
         let mut tried = HashSet::new();
         while !self.full() {
             let Ok(queued) = self.store.queued_jobs() else { return };
-            let next = queued.into_iter().find(|j| !tried.contains(&j.id) && self.runtime(&j.id).is_none());
+            let next = queued.into_iter().find(|j| !tried.contains(&j.id) && self.runtime(&j.id).is_none() && self.held(j).is_none());
             let Some(j) = next else { return };
             tried.insert(j.id.clone());
             self.launch(j);
@@ -98,6 +136,8 @@ impl Daemon {
         if let Ok(j) = self.store.job(id)
             && j.status == JobStatus::Queued
             && self.runtime(id).is_none()
+            // Asked for by itself, it needn't wait for anything.
+            && let Ok(j) = self.store.modify_job(id, |j| (j.options.now, j.options.start_at) = (true, 0)).or(Ok::<_, ()>(j))
         {
             self.launch(j);
         }
@@ -120,7 +160,13 @@ impl Daemon {
         let d = self.clone();
         tokio::spawn(async move {
             // One job hitting a bug mustn't take the others down.
-            let r = AssertUnwindSafe(d.run(&j, &rt)).catch_unwind().await.unwrap_or_else(|p| {
+            let work = async {
+                if !j.options.unpacking {
+                    d.run(&j, &rt).await?;
+                }
+                d.unpack(&j.id, &rt).await
+            };
+            let r = AssertUnwindSafe(work).catch_unwind().await.unwrap_or_else(|p| {
                 let what = p.downcast_ref::<String>().map(String::as_str).or(p.downcast_ref::<&str>().copied());
                 Err(anyhow!("internal error: {}", what.unwrap_or("unknown")))
             });

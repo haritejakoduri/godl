@@ -5,7 +5,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -55,6 +55,7 @@ impl Daemon {
             options: req.options,
             ..Job::new(self.store.new_id()?, kind, req.source, req.output)
         };
+        self.sort(&mut j, &self.settings());
         self.store.create_job(&mut j)?;
         Ok(j)
     }
@@ -76,16 +77,22 @@ impl Daemon {
                 job.resume_offset = l.done;
             }
             job.error_msg.clear();
+            let unpacked = std::mem::take(&mut job.options.unpacking);
             match &result {
                 Ok(()) => {
                     job.status = JobStatus::Completed;
                     job.retry_count = 0;
                     job.options.fresh = true;
                     job.options.ended = Local::now().timestamp();
-                    let parts = l.parts.as_ref().map_or(0, |p| p.files.iter().filter(|f| f.selected).count());
-                    job.options.files = l.files.max(parts) as i64;
+                    // After a restart only the unpacking was still to do.
+                    let before = if unpacked { job.options.files } else { 0 };
+                    job.options.files = l.count().max(before);
                 }
-                Err(e) if canceled::is_canceled(e) || rt.cancel.is_cancelled() => job.status = JobStatus::Paused,
+                Err(e) if canceled::is_canceled(e) || rt.cancel.is_cancelled() => {
+                    let again = rt.again.load(Ordering::SeqCst);
+                    job.status = if again { JobStatus::Queued } else { JobStatus::Paused };
+                    job.options.now &= again;
+                }
                 Err(e) => {
                     job.status = JobStatus::Failed;
                     job.error_msg = format!("{e:#}");
@@ -104,6 +111,7 @@ impl Daemon {
             }
         });
         let Ok(job) = stored else { return };
+        let tell = self.followed(&job).unwrap_or(settings.notify_on_complete);
         let here = job.status == JobStatus::Completed;
         // One that's tried again by itself is no news yet.
         let over = here || (job.status == JobStatus::Failed && retry.is_none());
@@ -113,10 +121,10 @@ impl Daemon {
             if here {
                 disk::wait(|| super::files::roots(&job).iter().for_each(|r| super::files::walk(r, &mut files)));
             }
-            crate::android::ended(&job, &files, settings.notify_on_complete);
+            crate::android::ended(&job, &files, tell);
         }
         #[cfg(not(target_os = "android"))]
-        if over && settings.notify_on_complete {
+        if over && tell {
             let (title, mut text) = if here { summary::is_here(&job) } else { summary::isnt_here(&job) };
             if !here {
                 text += ". Open godl to try again.";
@@ -161,6 +169,7 @@ impl Daemon {
                             // It may have finished this very moment.
                             if matches!(j.status, JobStatus::Active | JobStatus::Queued) {
                                 j.status = JobStatus::Paused;
+                                (j.options.now, j.options.start_at) = (false, 0);
                             }
                         })?;
                     }
@@ -207,6 +216,7 @@ impl Daemon {
     /// Notes that the user has opened what a job downloaded.
     pub(super) fn seen(&self, id: &str) -> Result<Job> {
         let job = self.job(id)?;
+        self.follower.changed();
         if job.options.fresh { self.store.modify_job(id, |j| j.options.fresh = false) } else { Ok(job) }
     }
 
@@ -230,6 +240,9 @@ impl Daemon {
         if matches!(job.status, JobStatus::Active | JobStatus::Queued) {
             bail!("job {id} is already {}", job.status);
         }
+        if job.options.channel != 0 && job.status == JobStatus::Completed {
+            bail!("what was recorded can’t be recorded again");
+        }
         // In case what went wrong was TorBox's copy. Waited for, or it
         // could take the copy about to be added with it.
         if let Some(forget) = self.forget_torbox(&job) {
@@ -238,6 +251,7 @@ impl Daemon {
         self.store.modify_job(id, |j| {
             start_over(j);
             j.options.torbox_id = 0;
+            j.options.now = false;
             j.retry_count = 0;
         })?;
         self.start_queued();
@@ -256,7 +270,9 @@ impl Daemon {
         // Canceling a finished torrent's upload leaves it completed.
         let was = self.job(id)?.status;
         self.halt(id).await;
-        if was != JobStatus::Seeding {
+        // Nor does stopping one from being unpacked undo that it's here.
+        let here = was == JobStatus::Active && self.job(id)?.status == JobStatus::Completed;
+        if was != JobStatus::Seeding && !here {
             self.store.update_status(id, JobStatus::Canceled, "")?;
         }
         self.job(id)
@@ -275,6 +291,7 @@ impl Daemon {
             tokio::spawn(forget);
         }
         self.store.delete_job(id)?;
+        self.follower.changed();
         Ok(job)
     }
 }
@@ -290,7 +307,12 @@ fn start_over(job: &mut Job) {
     job.status = JobStatus::Queued;
     if matches!(job.kind, JobType::Url | JobType::WebDav) {
         disk::wait(|| delete_files(job));
+    } else {
+        disk::wait(|| delete_unpacked(job));
     }
+    job.options.unpacking = false;
+    job.options.unpacked.clear();
+    job.options.note.clear();
     if job.kind == JobType::WebDav {
         job.resolved_paths.clear();
         job.options.begun.clear();
@@ -299,10 +321,14 @@ fn start_over(job: &mut Job) {
 
 /// Deletes what a job wrote. Files already gone are fine.
 pub(super) fn delete_files(job: &Job) {
+    delete_unpacked(job);
     match job.kind {
         JobType::Url => {
             delete(Path::new(&job.output));
             delete(&downloader::sidecar_path(Path::new(&job.output)));
+            if job.options.channel != 0 {
+                delete(&super::tv::unfinished(job));
+            }
         }
         // The output directory is shared; only what the torrent added to
         // it may go. Nothing recorded means it never got that far.
@@ -325,6 +351,14 @@ pub(super) fn delete_files(job: &Job) {
                 }
             }
         }
+    }
+}
+
+/// Deletes the folders that a job's archives were unpacked into. They were
+/// new then, so all that's in them came with it.
+fn delete_unpacked(job: &Job) {
+    for dir in &job.options.unpacked {
+        let _ = fs::remove_dir_all(dir);
     }
 }
 

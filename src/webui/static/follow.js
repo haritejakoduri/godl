@@ -1,0 +1,245 @@
+'use strict';
+
+// Channels and playlists whose new videos come by themselves: a button in
+// the form for a new download, a line in Watch, and pages of their own
+// below that. See src/daemon/follow.rs for what's behind it.
+
+const F = { all: [], mark: null, shown: '', looking: false };
+const followOf = (id) => F.all.find((f) => f.id === id);
+const news = (n) => el('span', { class: 'news-n n', text: n + ' new' });
+
+function face(f) {
+  const box = el('span', { class: 'face', 'aria-hidden': 'true' }, icon(f && f.playlist ? 'list' : 'person'));
+  if (f && f.picture) box.append(el('img', { src: 'api/follows/' + encodeURIComponent(f.id) + '/picture', alt: '', onerror: (e) => e.target.remove() }));
+  return box;
+}
+
+const qualityOf = (f) => (f.quality ? QUALITY[f.quality] || f.quality : 'its own');
+const keepIs = (n) => (n ? 'Last ' + n : 'All');
+
+// ---------- what's known of them ----------
+
+async function loadFollows() {
+  try {
+    F.all = await api('GET', 'api/follows');
+    renderFollows();
+  } catch { F.mark = null; /* with the next word from the feed */ }
+}
+
+// Asks for something, and shows how it is then.
+async function followDo(what) {
+  try {
+    const some = await api('POST', 'api/follows/do', what);
+    if (what.do === 'remove') F.all = F.all.filter((f) => f.id !== what.id);
+    else F.all = F.all.map((f) => some.find((s) => s.id === f.id) || f);
+    renderFollows();
+    return some;
+  } catch (e) {
+    toast(e.message, true);
+    // A switch goes back to how it is.
+    renderFollows();
+    return null;
+  }
+}
+
+onFeed.push((data) => {
+  if (data.follow !== F.mark) {
+    F.mark = data.follow;
+    loadFollows();
+  } else renderFollows();
+});
+
+// ---------- the pages ----------
+
+function renderFollows() {
+  if (here.view === 'new') renderFollowNew();
+  if (here.view === 'watch' && here.name === 'follow') renderFollowPage();
+
+  const n = F.all.reduce((sum, f) => sum + f.new, 0), latest = F.all.find((f) => f.new) || F.all[0];
+  const key = JSON.stringify([n, latest && [latest.id, latest.picture]]);
+  if ($('watch-following').key !== key) {
+    $('watch-following').key = key;
+    const text = latest ? el('b', { text: 'Following' }) : el('b', { text: 'Follow a channel' }, el('small', { text: 'Its new videos come by themselves' }));
+    $('watch-following').replaceChildren(el('a', { class: 'gl line follows', href: '#watch/follow' }, face(latest), text, n ? news(n) : null, icon('next')));
+  }
+  const some = [];
+  for (const f of F.all) for (const v of f.videos) if (v.new) some.push([f, v]);
+  some.sort((a, b) => b[1].found - a[1].found);
+  $('watch-new').hidden = !some.length;
+  const now = JSON.stringify(some.slice(0, 12).map(([f, v]) => [f.id, v.id, ago(v.found)]));
+  if ($('follow-new').key === now) return;
+  $('follow-new').key = now;
+  $('follow-new').replaceChildren(...some.slice(0, 12).map(([f, v]) => el('button', { type: 'button', class: 'film', onclick: () => openVideo(f, v) },
+    el('span', { class: 'pic', 'data-k': 'film' }, f.picture ? el('img', { src: 'api/follows/' + encodeURIComponent(f.id) + '/picture', alt: '' }) : null, icon('play')),
+    el('b', { text: v.title || v.link }), el('small', { text: joined([f.name, ago(v.found)]) }))));
+}
+
+// Plays it if it's here, or else goes to where it is or can be had.
+function openVideo(f, v) {
+  const j = state.jobs.get(v.job);
+  if (j && playable(j)) play(j);
+  else go(j ? address('downloads', j.id) : address('watch', 'follow', f.id));
+}
+
+function renderFollowPage() {
+  const f = followOf(here.at[1]), one = !!here.at[1];
+  if (one && !f) {
+    if (F.mark !== null && F.shown) { go('#watch/follow', true); }
+    return;
+  }
+  for (const [id, on] of [['follow-videos', one && f.videos.length], ['follow-set', one], ['follow-all', !one && F.all.length], ['follow-none', !one && !F.all.length]]) $(id).hidden = !on;
+  if (one) return renderFollowed(f);
+  $('follow-note').textContent = F.all.length ? 'godl looks for new videos every few hours. Videos from before you followed are left alone.' : '';
+  const list = $('follow-all').firstElementChild, key = JSON.stringify(F.all.map((g) => [g.id, g.name, g.picture, g.new, g.auto, g.quality, g.error]));
+  if (list.key === key) return;
+  list.key = key;
+  list.replaceChildren(...F.all.map((g) => {
+    const says = g.error ? 'Couldn’t look: ' + g.error : joined([g.playlist ? 'A playlist' : 'New videos', g.auto ? qualityOf(g).replace('Sound', 'sound') : 'only listed']);
+    return el('li', { class: 'row' }, face(g), el('a', { class: 'x', href: address('watch', 'follow', g.id) }, el('b', { text: g.name }), el('span', { text: says })),
+      g.new ? news(g.new) : null, el('span', { class: 'rb on-to', 'aria-hidden': 'true' }, icon('next')));
+  }));
+}
+
+function renderFollowed(f) {
+  if (F.shown !== f.id) { F.shown = f.id; renderHead(); }
+  $('follow-auto').checked = f.auto;
+  $('follow-auto').parentNode.querySelector('small').textContent = f.auto ? '' : 'They’re only listed here.';
+  $('follow-tell').checked = f.tell;
+  $('follow-quality').querySelector('em').textContent = qualityOf(f);
+  $('follow-keep').querySelector('small').textContent = f.keep ? 'Older ones are deleted by themselves' : '';
+  $('follow-keep').querySelector('em').textContent = keepIs(f.keep);
+  $('follow-note').textContent = F.looking ? 'Having a look…' : joined([f.error ? 'Couldn’t look ' + ago(f.checked) + ': ' + f.error : 'Looked ' + ago(f.checked),
+    !f.videos.length && 'What was there before you followed is left alone']) + (f.error ? '' : '.');
+
+  const list = $('follow-videos').firstElementChild;
+  const rows = f.videos.map((v) => [v, state.jobs.get(v.job)]);
+  const line = ([v, j]) => joined([v.new && 'New', v.duration > 0 && lengthIs(v.duration), j && !ready(j) ? jobLine(j) : j && unseen(j) ? unseenLine(j) : ago(v.found)]);
+  const key = JSON.stringify([f.id, f.keep > 0, rows.map((r) => [r[0].id, r[0].kept, r[1] && r[1].status, line(r)])]);
+  // Not under the finger that is on it.
+  if (list.key === key) return;
+  list.key = key;
+  const had = [...list.children].findIndex((li) => li.contains(document.activeElement));
+  list.replaceChildren(...rows.map((r) => {
+    const [v, j] = r, name = v.title || v.link, own = el('b', { text: name }), about = el('span', { text: line(r) });
+    const get = () => followDo({ do: 'download', id: f.id, video: v.id });
+    const x = j ? el('button', { type: 'button', class: 'x', onclick: () => openVideo(f, v) }, own, about) : el('a', { class: 'x', href: v.link, target: '_blank', rel: 'noopener noreferrer' }, own, about);
+    const keeps = j && f.keep ? round(v.kept ? 'Don’t keep “' + name + '” for good' : 'Keep “' + name + '” for good', v.kept ? 'starred' : 'star',
+      () => followDo({ do: 'keep', id: f.id, video: v.id, on: !v.kept }), v.kept ? 'kept' : '') : null;
+    const does = !j ? round('Download “' + name + '”', 'download', get) : playable(j) ? round('Watch “' + name + '”', 'play', () => openVideo(f, v)) : null;
+    return el('li', { class: 'row' }, tile(j && ready(j) ? jobKind(j) : 'film'), x, keeps, does);
+  }));
+  if (had >= 0 && list.children[had]) (list.children[had].querySelector('.rb') || list.children[had].querySelector('.x')).focus({ preventScroll: true });
+}
+
+// Those seen once on its page aren't new the next time.
+function leaveFollowed() {
+  const f = followOf(F.shown);
+  F.shown = '';
+  if (f && f.new) followDo({ do: 'seen', id: f.id });
+}
+
+addPage('watch', 'follow', {
+  title: ([id]) => (id ? (followOf(id) || { name: 'Following' }).name : 'Following'),
+  tools: ([id]) => [id ? round('More', 'more', (e) => followMenu(e.currentTarget, id), 'gl') : round('Follow another', 'plus', followAnother, 'gl')],
+  open: ([id]) => {
+    if (F.shown && F.shown !== id) leaveFollowed();
+    renderFollowPage();
+  },
+  close: leaveFollowed,
+});
+
+function followMenu(by, id) {
+  const f = followOf(id);
+  if (!f) return;
+  openMenu(by, [
+    { text: 'Look for new videos now', icon: 'retry', do: () => lookNow(f) },
+    { text: 'Open its page', icon: 'open', now: true, do: () => window.open(f.link, '_blank', 'noopener') },
+    null,
+    { text: 'Stop following', icon: 'close', bad: true, do: () => unfollow(f) },
+  ]);
+}
+
+async function lookNow(f) {
+  F.looking = true;
+  renderFollows();
+  const some = await api('POST', 'api/follows/do', { do: 'check', id: f.id }).catch((e) => { toast(e.message, true); });
+  F.looking = false;
+  await loadFollows();
+  if (some && !some[0].new) toast('Nothing new');
+}
+
+async function unfollow(f) {
+  if (!await ask('Stop following ' + f.name + '?', 'New videos don’t come any more. Those you have stay.', [['Stop following', true, 'chip bad']])) return;
+  F.shown = '';
+  if (await followDo({ do: 'remove', id: f.id })) {
+    toast('You don’t follow ' + f.name + ' any more');
+    if (here.at[1] === f.id) goUp('#watch/follow');
+  }
+}
+
+const setFollow = (to) => followDo(Object.assign({ do: 'change', id: F.shown }, to));
+$('follow-auto').addEventListener('change', (e) => setFollow({ auto: e.target.checked }));
+$('follow-tell').addEventListener('change', (e) => setFollow({ tell: e.target.checked }));
+$('follow-quality').addEventListener('click', (e) => {
+  const f = followOf(F.shown);
+  openMenu(e.currentTarget, state.info.presets.map((p) => ({ text: QUALITY[p.name] || p.name, on: p.name === f.quality, do: () => setFollow({ format: p.format }) })));
+});
+$('follow-keep').addEventListener('click', (e) => {
+  const f = followOf(F.shown);
+  openMenu(e.currentTarget, [...new Set([0, 3, 5, 10, 20, 50, f.keep])].sort((a, b) => a - b).map((n) => ({ text: n ? 'The last ' + n : 'All of them', on: n === f.keep, do: () => keepLast(f, n) })));
+});
+async function keepLast(f, n) {
+  const over = f.videos.filter((v) => !v.kept && state.jobs.has(v.job) && ready(state.jobs.get(v.job))).length - n;
+  if (n && over > 0 && !await ask('Keep only the last ' + n + '?', (over === 1 ? 'The oldest one' : 'The oldest ' + over) + ' that godl downloaded from ' + f.name + ' will be deleted. One you’re half-way through stays.', [['Delete the older ones', true, 'chip bad']])) return;
+  setFollow({ keep: n });
+}
+
+// ---------- following another ----------
+
+async function follow(body, what) {
+  toast('Having a look at ' + what + '…');
+  const [f] = await api('POST', 'api/follows', body);
+  F.all = [...F.all.filter((g) => g.id !== f.id), f];
+  toast('You follow ' + f.name + ' now');
+  return f;
+}
+
+async function followAnother() {
+  const link = el('input', { type: 'url', placeholder: 'https://…', spellcheck: 'false', autocapitalize: 'off', 'aria-label': 'Its link' });
+  link.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ask.close(true); } });
+  setTimeout(() => link.focus());
+  const yes = await ask('Follow a channel', 'Paste the link of a channel or a playlist, or of any video of the channel’s.', [['Follow', true, 'chip']], [el('div', { class: 'well field' }, link)]);
+  const url = link.value.trim();
+  if (!yes || !url) return;
+  try {
+    const f = await follow({ links: [url] }, hostOf(url) || url);
+    if (here.view === 'watch' && here.name === 'follow') go(address('watch', 'follow', f.id));
+  } catch (e) { toast(e.message, true); }
+}
+$('follow-none').querySelector('button').addEventListener('click', followAnother);
+
+// In the form for a new download: whose video it is, or the list itself.
+const whoseNew = () => (kind === 'social' && newLinks().length === 1 && look.of && look.of.follow) || null;
+const isFollowed = (w) => F.all.find((f) => (w.link && f.link.indexOf(w.link) === 0) || (f.name === w.name && hostOf(f.link) === hostOf(w.link || newLinks()[0])));
+let followBusy = false;
+function renderFollowNew() {
+  const w = whoseNew(), b = $('new-follow'), f = w && isFollowed(w);
+  b.hidden = !w;
+  b.disabled = followBusy;
+  if (w) b.replaceChildren(icon(f ? 'check' : 'follow'), el('span', { text: (f ? 'You follow ' : 'Follow ') + (w.name || 'this list') }));
+}
+onNew.push(renderFollowNew);
+$('new-follow').addEventListener('click', async () => {
+  const w = whoseNew(), old = w && isFollowed(w);
+  if (!w) return;
+  if (old) { go(address('watch', 'follow', old.id)); return; }
+  followBusy = true;
+  renderFollowNew();
+  try {
+    const f = await follow(Object.assign(newJobs('social', [w.link || newLinks()[0]]), { single: false }), w.name || 'it');
+    // One who gave a video's link may want that too.
+    if (!w.link && here.view === 'new') go(address('watch', 'follow', f.id), true);
+  } catch (e) { say($('new-msg'), e.message, 'err'); }
+  followBusy = false;
+  renderFollowNew();
+});

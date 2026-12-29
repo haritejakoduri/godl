@@ -1,12 +1,12 @@
 //! Reading and changing the daemon's settings.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
 
 use super::{Daemon, client, web};
 use crate::{
-    limiter,
+    kinds, limiter,
     store::{JobOptions, Settings, VIA_P2P, VIA_TORBOX},
     torbox,
 };
@@ -39,6 +39,14 @@ impl Daemon {
         }
         if s.auto_retry_max_attempts < 1 {
             bail!("auto-retry max attempts must be at least 1");
+        }
+        if ![s.hours_from, s.hours_to].iter().all(|m| (0..24 * 60).contains(m)) || (s.hours_on && s.hours_from == s.hours_to) {
+            bail!("the times to download at need a beginning and another end");
+        }
+        for (kind, dir) in &s.sort_folders {
+            if !kinds::is_kind(kind) || !(dir.is_empty() || Path::new(dir).is_absolute()) {
+                bail!("{dir:?} can't be the folder for {kind:?}");
+            }
         }
         web::validate(&s)?;
         self.check_torbox_key(&mut s).await?;

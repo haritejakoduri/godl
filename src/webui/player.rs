@@ -1,6 +1,8 @@
 //! The page's player: what a file or link contains, the stream itself,
 //! its subtitles, and links for playing it somewhere else.
 
+mod showing;
+
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -14,11 +16,12 @@ use axum::{
     Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use futures_util::future::BoxFuture;
+use http_body_util::BodyExt;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -28,15 +31,19 @@ use tokio::{
     time::timeout,
 };
 
+pub use self::showing::Showing;
+#[cfg(all(test, unix))]
+pub use self::showing::try_out;
 use super::{
     Failure, Input as Json, OrStatus, Reply, json, link,
+    live::{self, Channel, Lives},
     media::{self, Info, Input, Place, Source},
     relay::Relay,
 };
 use crate::{
     ffmpeg,
     ghrelease::exe_name,
-    httpserve::{self, random_token, text},
+    httpserve::{self, Hangup, random_token, text},
     httpx::{self, Transfer},
     jsruntime,
     store::nullable,
@@ -61,7 +68,7 @@ const MAX_SUBS: u64 = 16 << 20;
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct OpenRequest {
-    /// "job", "webdav" or "link".
+    /// "job", "webdav", "link" or "channel".
     pub kind: String,
     #[serde(deserialize_with = "nullable")]
     pub job: String,
@@ -80,9 +87,16 @@ pub struct OpenRequest {
     /// A browser on this machine whose sign-in yt-dlp may use.
     #[serde(deserialize_with = "nullable")]
     cookies: String,
+    /// A TV channel in the user's list.
+    #[serde(deserialize_with = "nullable")]
+    pub channel: i64,
+    /// Whether the browser reads HLS by itself, as Apple's do, which don't
+    /// play a stream without an end any other way.
+    #[serde(deserialize_with = "nullable")]
+    pub hls: bool,
 }
 
-/// Finds what a "job" or "webdav" request means.
+/// Finds what any request but a "link" means.
 type Resolve = Box<dyn Fn(OpenRequest) -> BoxFuture<'static, Result<Source>> + Send + Sync>;
 /// Keeps where a job's file was left, of how many seconds.
 type Leave = Box<dyn Fn(&Place, f64, f64) + Send + Sync>;
@@ -92,12 +106,16 @@ pub struct Player {
     leave: Leave,
     /// Holds ffmpeg and ffprobe; unset, they're found or fetched.
     tools: Option<PathBuf>,
-    /// The Android app's ffmpeg only puts downloads together. Its web view
-    /// is handed files as they are, to play what it can.
-    bare: bool,
+    /// The Android app: its yt-dlp is only for downloads, and what its
+    /// ffprobe can't read, its web view may still play.
+    app: bool,
     open: Mutex<Open>,
     slots: Arc<Semaphore>,
     relay: Relay,
+    lives: Lives,
+    /// What was in each channel, and when. It rarely changes, and finding
+    /// out takes a few seconds.
+    channels: Mutex<HashMap<i64, (Instant, Info, bool)>>,
 }
 
 #[derive(Default)]
@@ -114,6 +132,49 @@ struct Session {
     relayed: OnceCell<Source>,
     /// For handing on a source that lives elsewhere.
     client: Transfer,
+    /// What the page is being sent of it.
+    sent: Sent,
+}
+
+/// The answers a player still gets. Android's web view keeps those it's done
+/// with, without taking any more of them, and so ffmpeg would stay.
+#[derive(Default)]
+struct Sent(Mutex<Vec<Going>>);
+
+struct Going {
+    alive: std::sync::Weak<()>,
+    connection: Hangup,
+    /// Which of the page's loads asked for it.
+    load: String,
+}
+
+impl Sent {
+    /// Ends them, but for those of this load: a browser may ask for the same
+    /// thing again, and cutting off the first would only have it ask once more.
+    fn end(&self, but: Option<&str>) {
+        self.0.lock().unwrap().retain(|g| {
+            let stays = but == Some(g.load.as_str());
+            // By now the connection may be used for something else.
+            if !stays && g.alive.strong_count() > 0 {
+                g.connection.0.cancel();
+            }
+            stays
+        });
+    }
+
+    fn add(&self, r: Response, connection: Option<Hangup>, load: &str) -> Response {
+        let Some(connection) = connection else { return r };
+        let going = Arc::new(());
+        let mut all = self.0.lock().unwrap();
+        all.retain(|g| g.alive.strong_count() > 0);
+        all.push(Going { alive: Arc::downgrade(&going), connection, load: load.into() });
+        r.map(|body| {
+            Body::new(body.map_frame(move |f| {
+                let _ = &going;
+                f
+            }))
+        })
+    }
 }
 
 impl Open {
@@ -150,34 +211,84 @@ impl Player {
             resolve: Box::new(move |r| Box::pin(resolve(r))),
             leave: Box::new(leave),
             tools: None,
-            bare: cfg!(target_os = "android"),
+            app: cfg!(target_os = "android"),
             open: Default::default(),
             slots: Arc::new(Semaphore::new(MAX_STREAMS)),
             relay: Default::default(),
+            lives: Default::default(),
+            channels: Default::default(),
         }
     }
 
     /// The player's API, and the links under [`super::LINK_PREFIX`],
     /// which work without logging in.
-    pub fn routes(self) -> Router {
+    pub fn routes(self: Arc<Self>) -> Router {
         Router::new()
             .route("/api/play/open", post(open))
+            .route("/api/play/{id}", delete(close))
             .route("/api/play/{id}/stream", get(stream))
             .route("/api/play/{id}/file", get(file))
             .route("/api/play/{id}/seek", get(seek))
             .route("/api/play/{id}/subs", get(subs))
             .route("/api/play/{id}/at", post(left_at))
             .route("/api/play/{id}/link", post(make_link))
+            .route("/api/play/{id}/hls/{name}", get(hls))
             .route("/s/{token}/{name}", get(shared))
-            .with_state(Arc::new(self))
+            .with_state(self)
     }
 
     async fn tool(&self, name: &str) -> Reply<PathBuf> {
-        let dir = match &self.tools {
-            Some(d) => d.clone(),
-            None => ffmpeg::ensure(&|_| {}).await.context("getting ffmpeg").or_status(StatusCode::BAD_GATEWAY)?,
+        match &self.tools {
+            Some(d) => Ok(d.join(exe_name(name))),
+            None => ffmpeg::program(name).await.context("getting ffmpeg").or_status(StatusCode::BAD_GATEWAY),
+        }
+    }
+
+    /// Finds out what a channel sends, and has ffmpeg read it through godl.
+    async fn tune(&self, mut src: Source, hls: bool) -> Result<(Source, Info)> {
+        let Some(c) = src.channel.clone() else { bail!("that's not a channel") };
+        if let Some(relay) = &c.relay {
+            src.input = Input::Url(self.lives.url(relay).await?);
+            if hls && relay.is_hls().await? {
+                return Ok((src.clone(), Info { name: src.name, video: Some(Default::default()), ..Default::default() }.of_channel()));
+            }
+        }
+        let known = self.channels.lock().unwrap().get(&c.id).filter(|(at, ..)| at.elapsed() < LINK_TTL).cloned();
+        let (info, slow) = match known {
+            Some((_, i, slow)) => (i, slow),
+            None => {
+                let exe = self.tool("ffprobe").await.map_err(|Failure(_, e)| e)?;
+                let vague = |i: &Info| i.video.as_ref().map_or(i.audio.is_empty(), |v| v.width == 0);
+                let mut found = media::probe(&exe, &src).await.map_err(|e| off_air(&src, e))?;
+                let slow = vague(&found);
+                if slow {
+                    src.channel = Some(Channel { slow, ..c.clone() });
+                    found = media::probe(&exe, &src).await.map_err(|e| off_air(&src, e))?;
+                }
+                if vague(&found) {
+                    bail!("{} doesn’t send anything right now", src.name);
+                }
+                let found = found.of_channel();
+                self.channels.lock().unwrap().insert(c.id, (Instant::now(), found.clone(), slow));
+                (found, slow)
+            }
         };
-        Ok(dir.join(exe_name(name)))
+        src.channel = Some(Channel { slow, ..c });
+        Ok((src, info))
+    }
+
+    /// Like [`Self::pipe`], for a channel: with an end to the waiting, and
+    /// the reason that the channel itself gave.
+    async fn pipe_channel(&self, src: &Source, kind: &'static str, args: Vec<String>) -> Reply {
+        let sent = timeout(PROBE_TIMEOUT, self.pipe(kind, args)).await;
+        let sent = sent.context("the channel doesn’t send anything").or_status(StatusCode::BAD_GATEWAY).and_then(|r| r);
+        sent.map_err(|Failure(status, e)| {
+            if let Some(c) = &src.channel {
+                // It may not be what it was.
+                self.channels.lock().unwrap().remove(&c.id);
+            }
+            Failure(status, off_air(src, e))
+        })
     }
 
     fn session(&self, id: &str) -> Reply<Arc<Session>> {
@@ -208,6 +319,11 @@ impl Player {
     /// Answers with what ffmpeg writes. A client that stops reading stops
     /// ffmpeg, and one that leaves ends it.
     async fn pipe(&self, kind: &'static str, args: Vec<String>) -> Reply {
+        self.pipe_in(kind, args, None).await
+    }
+
+    /// Runs ffmpeg in a folder that has something for it.
+    async fn pipe_in(&self, kind: &'static str, args: Vec<String>, dir: Option<&std::path::Path>) -> Reply {
         let exe = self.tool("ffmpeg").await?;
         // A stream just left, for another language say, takes a moment to
         // notice.
@@ -215,7 +331,11 @@ impl Player {
             let e = anyhow!("too many videos are playing at once — close one and try again");
             return Err(Failure(StatusCode::SERVICE_UNAVAILABLE, e));
         };
-        let child = media::command(&exe, args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let mut command = media::command(&exe, args);
+        if let Some(d) = dir {
+            command.current_dir(d);
+        }
+        let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let mut child = child.context("starting ffmpeg").or_status(StatusCode::BAD_GATEWAY)?;
         let mut out = child.stdout.take().expect("piped");
         let errors = tokio::spawn(tail(child.stderr.take().expect("piped")));
@@ -247,6 +367,15 @@ impl Player {
     }
 }
 
+/// Why a channel can't be played, without its address, which may have a
+/// login in it.
+fn off_air(src: &Source, e: anyhow::Error) -> anyhow::Error {
+    match src.channel.as_ref().and_then(|c| c.relay.as_ref()?.why()) {
+        Some(why) => anyhow!("{}: {why}", src.name),
+        None => anyhow!("{}", format!("{e:#}").replace(&src.address(), &src.name)),
+    }
+}
+
 /// Reads to the end, keeping the last few KB.
 async fn tail(mut from: impl AsyncRead + Unpin) -> Vec<u8> {
     let mut buf = vec![];
@@ -263,11 +392,13 @@ static BROWSER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z]+(\+[A-
 async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
     // Before the clock starts: the first time, this downloads ffmpeg, and
     // yt-dlp for a link, which is no fault of the source.
-    let ffprobe = if p.bare { None } else { Some(p.tool("ffprobe").await?) };
+    // A channel that's played as it is needs none.
+    let ffprobe = if req.kind == "channel" { Default::default() } else { p.tool("ffprobe").await? };
+    let hls = req.hls;
     let (src, info) = if req.kind == "link" {
-        let Some(ffprobe) = ffprobe else {
+        if p.app {
             return Err(anyhow!("the app can't play from other sites")).or_status(StatusCode::NOT_IMPLEMENTED);
-        };
+        }
         let url = req.link.trim();
         if !url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
             return Err(anyhow!("that doesn't look like a web link")).or_status(StatusCode::BAD_REQUEST);
@@ -285,9 +416,12 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
     } else {
         let find = async {
             let src = (p.resolve)(req).await?;
-            let info = match &ffprobe {
-                Some(exe) => media::probe(exe, &src).await?,
-                None => Info::unseen(&src.name),
+            if src.channel.is_some() {
+                return p.tune(src, hls).await;
+            }
+            let info = match media::probe(&ffprobe, &src).await {
+                Err(_) if p.app => Info::unseen(&src.name),
+                found => found?,
             };
             anyhow::Ok((src, info))
         };
@@ -299,8 +433,14 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
 
     let client = Transfer::new(src.insecure).or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
     let (file, at) = src.place.as_ref().map_or_else(Default::default, |p| (p.file.clone(), p.at));
-    let session = Session { src, info: info.clone(), relayed: OnceCell::new(), client };
+    let session = Session { src, info: info.clone(), relayed: OnceCell::new(), client, sent: Default::default() };
+    // Told only where it's what was asked for and it can be had.
+    let hls = match session.src.channel.as_ref().and_then(|c| c.relay.as_ref()) {
+        Some(relay) => hls && relay.is_hls().await.unwrap_or(false),
+        None => false,
+    };
     let id = p.open.lock().unwrap().add(session);
+    let hls = if hls { format!("/api/play/{id}/hls/{}", live::MAIN) } else { String::new() };
 
     #[derive(Serialize)]
     struct Opened {
@@ -310,8 +450,11 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
         /// Which of the job's files it is, and where it was left.
         file: String,
         at: f64,
+        /// A channel's playlist, for a browser that reads those.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        hls: String,
     }
-    Ok(json(Opened { id, info, file, at }))
+    Ok(json(Opened { id, info, file, at, hls }))
 }
 
 #[derive(Default, Deserialize)]
@@ -341,53 +484,86 @@ fn seconds(q: &HashMap<String, String>) -> f64 {
     Some(number(q, "t")).filter(|t: &f64| t.is_finite()).unwrap_or(0.0).max(0.0)
 }
 
-async fn stream(State(p): This, Path(id): Path<String>, Query(q): Params) -> Reply {
+async fn stream(State(p): This, Path(id): Path<String>, Query(q): Params, on: Extensions) -> Reply {
     let s = p.session(&id)?;
+    // A player shows one at a time.
+    let load = q.get("n").map_or("", String::as_str);
+    s.sent.end(Some(load));
     let args = media::stream_args(p.input(&s).await?, &s.info, number(&q, "audio"), seconds(&q));
-    p.pipe("video/mp4", args).await
+    let r = match s.src.channel {
+        Some(_) => p.pipe_channel(&s.src, "video/mp4", args).await,
+        None => p.pipe("video/mp4", args).await,
+    }?;
+    Ok(s.sent.add(r, on.get().cloned(), load))
+}
+
+/// The page has closed it. What was opened stays known, for the TV say.
+async fn close(State(p): This, Path(id): Path<String>) -> Reply {
+    if let Ok(s) = p.session(&id) {
+        s.sent.end(None);
+    }
+    Ok(json(serde_json::json!({ "ok": true })))
+}
+
+/// A channel's own playlist and what it names.
+async fn hls(State(p): This, Path((id, name)): Path<(String, String)>, method: Method, headers: HeaderMap) -> Reply {
+    let s = p.session(&id)?;
+    let relay = s.src.channel.as_ref().and_then(|c| c.relay.as_ref()).context("not a channel").or_status(StatusCode::NOT_FOUND)?;
+    Ok(relay.serve(&name, false, &method, &headers).await)
 }
 
 /// The source as it is, for what the browser can play directly.
-async fn file(State(p): This, Path(id): Path<String>, method: Method, headers: HeaderMap) -> Reply {
-    p.session(&id)?.original(method, headers).await
+async fn file(State(p): This, Path(id): Path<String>, method: Method, headers: HeaderMap, on: Extensions) -> Reply {
+    let s = p.session(&id)?;
+    let r = s.original(method, headers).await?;
+    Ok(s.sent.add(r, on.get().cloned(), ""))
 }
 
 /// Where a stream asked to start at `t` really starts, which the page
 /// needs to show the right time and line subtitles up.
 async fn seek(State(p): This, Path(id): Path<String>, Query(q): Params) -> Reply {
-    let s = p.session(&id)?;
-    let t = seconds(&q);
-    let find = async {
-        let args = media::keyframe_args(p.input(&s).await.ok()?, t);
-        let out = media::run(&p.tool("ffprobe").await.ok()?, args).await.ok()?;
-        let first = String::from_utf8_lossy(&out).lines().next()?.trim().trim_end_matches(',').parse::<f64>().ok()?;
-        (0.0..=t).contains(&first).then_some(first)
-    };
-    let found = if t > 0.0 && s.info.video.is_some() { timeout(SEEK_TIMEOUT, find).await.ok().flatten() } else { None };
-    Ok(json(serde_json::json!({ "start": found.unwrap_or(t) })))
+    let start = p.keyframe(&*p.session(&id)?, seconds(&q)).await;
+    Ok(json(serde_json::json!({ "start": start })))
 }
 
 async fn subs(State(p): This, Path(id): Path<String>, Query(q): Params) -> Reply {
-    const KIND: &str = "text/vtt; charset=utf-8";
-    let s = p.session(&id)?;
     let n = q.get("track").and_then(|n| n.parse::<usize>().ok()).unwrap_or(usize::MAX);
-    let track = s.info.subs.get(n).context("no such subtitle track").or_status(StatusCode::NOT_FOUND)?;
-    if !track.text {
-        return Err(anyhow!("picture-based subtitles can't be shown in the browser")).or_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    p.subtitles(&*p.session(&id)?, n).await
+}
+
+impl Player {
+    async fn keyframe(&self, s: &Session, t: f64) -> f64 {
+        let find = async {
+            let args = media::keyframe_args(self.input(s).await.ok()?, t);
+            let out = media::run(&self.tool("ffprobe").await.ok()?, args).await.ok()?;
+            let first = String::from_utf8_lossy(&out).lines().next()?.trim().trim_end_matches(',').parse::<f64>().ok()?;
+            (0.0..=t).contains(&first).then_some(first)
+        };
+        let found = if t > 0.0 && s.info.video.is_some() { timeout(SEEK_TIMEOUT, find).await.ok().flatten() } else { None };
+        found.unwrap_or(t)
     }
-    let Some(url) = s.src.link.as_ref().and_then(|l| l.subs.get(n)) else {
-        return p.pipe(KIND, media::subs_args(&s.src, n)).await;
-    };
-    let fetch = async {
-        let resp = s.client.send(|c| c.get(url)).await?;
-        if !resp.status().is_success() {
-            bail!("the site answered {}", httpx::status_text(resp.status()));
+
+    /// A track of text as WebVTT.
+    async fn subtitles(&self, s: &Session, n: usize) -> Reply {
+        const KIND: &str = "text/vtt; charset=utf-8";
+        let track = s.info.subs.get(n).context("no such subtitle track").or_status(StatusCode::NOT_FOUND)?;
+        if !track.text {
+            return Err(anyhow!("picture-based subtitles can't be shown in the browser")).or_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
         }
-        Ok(resp)
-    };
-    let resp = fetch.await.or_status(StatusCode::BAD_GATEWAY)?;
-    let body = http_body_util::Limited::new(reqwest::Body::from(resp), MAX_SUBS as usize);
-    Ok(([(header::CONTENT_TYPE, KIND)], Body::new(body)).into_response())
+        let Some(url) = s.src.link.as_ref().and_then(|l| l.subs.get(n)) else {
+            return self.pipe(KIND, media::subs_args(&s.src, n)).await;
+        };
+        let fetch = async {
+            let resp = s.client.send(|c| c.get(url)).await?;
+            if !resp.status().is_success() {
+                bail!("the site answered {}", httpx::status_text(resp.status()));
+            }
+            Ok(resp)
+        };
+        let resp = fetch.await.or_status(StatusCode::BAD_GATEWAY)?;
+        let body = http_body_util::Limited::new(reqwest::Body::from(resp), MAX_SUBS as usize);
+        Ok(([(header::CONTENT_TYPE, KIND)], Body::new(body)).into_response())
+    }
 }
 
 async fn make_link(State(p): This, Path(id): Path<String>) -> Reply {
@@ -395,6 +571,17 @@ async fn make_link(State(p): This, Path(id): Path<String>) -> Reply {
     let token = random_token();
     p.open.lock().unwrap().links.insert(token.clone(), (Instant::now(), id));
     let remote = s.src.link.is_some();
+    if let Some(c) = &s.src.channel {
+        let at = format!("{}{token}/", super::LINK_PREFIX);
+        let name = utf8_percent_encode(&format!("{}.ts", s.src.name), NON_ALPHANUMERIC).to_string();
+        let mut out = serde_json::json!({ "stream": at.clone() + &name, "remote": true, "live": true });
+        if let Some(relay) = &c.relay
+            && relay.is_hls().await.unwrap_or(false)
+        {
+            out["hls"] = (at + live::MAIN).into();
+        }
+        return Ok(json(out));
+    }
     let name = s.src.name.rsplit('/').next().unwrap_or_default().to_string() + if remote { ".mkv" } else { "" };
     let stream = format!("{}{token}/{}", super::LINK_PREFIX, utf8_percent_encode(&name, NON_ALPHANUMERIC));
     let mut out = serde_json::json!({ "stream": stream, "remote": remote });
@@ -408,7 +595,7 @@ async fn make_link(State(p): This, Path(id): Path<String>) -> Reply {
 /// token is all it takes: such an app can't log in.
 async fn shared(
     State(p): This,
-    Path((token, _)): Path<(String, String)>,
+    Path((token, name)): Path<(String, String)>,
     Query(q): Params,
     method: Method,
     headers: HeaderMap,
@@ -426,6 +613,17 @@ async fn shared(
         return text(StatusCode::NOT_FOUND, "godl: this link has expired — make a new one from the web interface");
     };
     let answer = async {
+        if let Some(c) = &s.src.channel {
+            let own = name == live::MAIN || name.starts_with("part-");
+            let mut r = match &c.relay {
+                Some(relay) if own => relay.serve(&name, false, &method, &headers).await,
+                _ if method == Method::HEAD => [(header::CONTENT_TYPE, "video/mp2t")].into_response(),
+                _ => p.pipe_channel(&s.src, "video/mp2t", media::channel_args(&s.src, 0.0)).await?,
+            };
+            // A TV's player is a page of somebody else's.
+            r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+            return Ok(r);
+        }
         if s.src.link.is_some() {
             return p.pipe("video/x-matroska", media::remux_args(p.input(&s).await?)).await;
         }
@@ -505,7 +703,7 @@ mod tests {
         rig_with(ffmpeg, false).await
     }
 
-    async fn rig_with(ffmpeg: &str, bare: bool) -> Rig {
+    async fn rig_with(ffmpeg: &str, app: bool) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let probe = r#"case "$*" in
             */broken*) echo '/broken: Invalid data' >&2; exit 1 ;;
@@ -532,10 +730,10 @@ mod tests {
             move |p, at, length| l.lock().unwrap().push(format!("{} {} {at} {length}", p.job, p.file)),
         );
         p.tools = Some(dir.path().into());
-        p.bare = bare;
+        p.app = app;
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
-        Rig { base, dir, left, _server: httpserve::Server::start(l, None, p.routes()) }
+        Rig { base, dir, left, _server: httpserve::Server::start(l, None, Arc::new(p).routes()) }
     }
 
     impl Rig {
@@ -601,9 +799,11 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn without_ffmpeg_files_are_handed_over_as_they_are() {
+    async fn the_app_tries_what_ffprobe_cannot_read() {
         let r = rig_with("exit 1", true).await;
-        let f = r.dir.path().join("film");
+        let (_, info) = r.post("/api/play/open", json!({ "kind": "job", "path": "/x" })).await;
+        assert_eq!((&info["duration"], info["subs"].as_array().unwrap().len()), (&json!(9.0), 2), "what it can, it does: {info}");
+        let f = r.dir.path().join("broken film");
         std::fs::write(&f, "moving").unwrap();
         let (_, info) = r.post("/api/play/open", json!({ "kind": "job", "path": f })).await;
         assert_eq!((&info["direct"], &info["video"]["codec"], &info["name"]), (&json!(true), &json!(""), &json!("a b.mp4")), "{info}");
@@ -616,12 +816,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_viewer_who_leaves_ends_ffmpeg() {
         let r = rig(r#"echo $$ >> "$(dirname "$0")/pids"; echo start; exec sleep 60"#).await;
-        let id = r.open("/x").await;
-        let url = format!("/api/play/{id}/stream");
+        let viewer = async || format!("/api/play/{}/stream", r.open("/x").await);
         let mut held = vec![];
         for _ in 0..MAX_STREAMS {
-            held.push(r.get(&url).await);
+            held.push(r.get(&viewer().await).await);
         }
+        let url = viewer().await;
         assert_eq!(r.get(&url).await.status(), 503);
         drop(held);
         assert_eq!(r.get(&url).await.status(), 200, "a slot is free again");
@@ -634,6 +834,43 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_viewer_who_holds_on_gets_one_stream() {
+        // More than fits in between, so that ffmpeg waits for whoever reads.
+        let r = rig(r#"echo $$ >> "$(dirname "$0")/pids"; exec cat /dev/zero"#).await;
+        let id = r.open("/x").await;
+        let url = format!("/api/play/{id}/stream");
+        let mut held = vec![];
+        for n in 0..MAX_STREAMS + 2 {
+            let got = r.get(&format!("{url}?n={n}")).await;
+            assert_eq!(got.status(), 200);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            held.push(got);
+        }
+        let running = || {
+            let pids = std::fs::read_to_string(r.dir.path().join("pids")).unwrap();
+            // SAFETY: signal 0 only asks whether the process exists.
+            pids.lines().filter(|p| unsafe { libc::kill(p.parse().unwrap(), 0) } == 0).count()
+        };
+        let until = async |n: usize| {
+            let start = Instant::now();
+            while running() != n {
+                assert!(start.elapsed() < Duration::from_secs(5), "{} of ffmpeg, not {n}", running());
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        until(1).await;
+        // The browser itself asking twice for the same.
+        held.push(r.get(&format!("{url}?n={}", MAX_STREAMS + 1)).await);
+        until(2).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        until(2).await;
+        let closed = reqwest::Client::new().delete(format!("{}/api/play/{id}", r.base)).send().await.unwrap();
+        assert_eq!(closed.status(), 200);
+        until(0).await;
+        assert_eq!(r.get(&url).await.status(), 200, "it can be gone on with");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -682,7 +919,13 @@ mod tests {
         let mut o = Open::default();
         let add = |o: &mut Open| {
             let src = Source::file("a".into(), "/a".into());
-            o.add(Session { src, info: Info::default(), relayed: OnceCell::new(), client: Transfer::new(false).unwrap() })
+            o.add(Session {
+                src,
+                info: Info::default(),
+                relayed: OnceCell::new(),
+                client: Transfer::new(false).unwrap(),
+                sent: Default::default(),
+            })
         };
         let first = add(&mut o);
         let second = add(&mut o);

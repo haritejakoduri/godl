@@ -1,0 +1,33 @@
+/* Channels and playlists one follows: see follow.js. */
+
+.face { position: relative; display: flex; align-items: center; justify-content: center; flex: none; width: 62px; height: 62px; overflow: hidden; border-radius: 50%; color: #fff; background: linear-gradient(160deg, #2f8df2, #0e4fc4); }
+.face img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; }
+.face .i { width: 30px; height: 30px; }
+.news-n { flex: none; margin: 0 4px 0 8px; padding: 5px 11px; border-radius: 14px; color: #fff; background: #1259cf; font-size: 14px; font-weight: 700; line-height: 18px; }
+#follow-all .row { min-height: 82px; }
+#follow-all .row + .row::before { left: 90px; }
+#follow-all .x b, #follow-videos .x b { word-break: normal; }
+#follow-videos .x b { -webkit-line-clamp: 2; }
+#follow-videos .rb.kept { color: var(--go); }
+#watch-follow > .card { margin: 0 0 12px; }
+#follow-none { padding: 26px 20px; text-align: center; }
+#follow-none p { margin: 0 0 16px; }
+
+.follows { min-height: 66px; margin-top: 12px; padding-left: 14px; border-radius: 33px; }
+.follows .face { width: 42px; height: 42px; margin-right: 12px; }
+.follows .face .i { width: 22px; height: 22px; }
+#follow-new .pic img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; }
+#follow-new .pic .i { position: relative; filter: drop-shadow(0 2px 5px rgba(3, 24, 74, 0.6)); }
+
+#new-follow { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 52px; margin-top: 6px; }
+#new-follow[hidden] { display: none; }
+#new-follow .i { flex: none; width: 22px; height: 22px; margin-right: 8px; }
+
+/* The two shelves beside each other on a computer. */
+@media (max-width: 1099px) { #watch-new { display: none; } }
+@media (min-width: 1100px) {
+  #watch-home:not([hidden]) { display: flex; flex-wrap: wrap; margin: 0 -14px; }
+  #watch-home > * { flex: 1 1 100%; min-width: 0; padding: 0 14px; }
+  #watch-home > #watch-going, #watch-home > #watch-new { flex: 1 1 0; }
+  #watch-home .shelf { margin: 0; padding: 0 0 6px; }
+}

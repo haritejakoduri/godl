@@ -1,0 +1,188 @@
+//! What downloads wait for besides a free place: Wi-Fi, a time of their
+//! own, or the hours that all of them are kept to.
+
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
+
+use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Timelike};
+
+use super::{Daemon, queue::UNPACKING};
+use crate::store::{Job, JobStatus, Settings};
+
+/// How often what waits for a time is looked at. The clock can be set, and
+/// a computer can sleep for longer than it was told to.
+const LOOK: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Hold {
+    Wifi,
+    Until(DateTime<Local>),
+}
+
+impl Hold {
+    /// As in [`super::JobView::due`].
+    pub fn due(self) -> i64 {
+        match self {
+            Self::Wifi => -1,
+            Self::Until(t) => t.timestamp(),
+        }
+    }
+
+    /// "waiting for Wi-Fi", "starts at 11:00 PM".
+    pub fn words(self, now: DateTime<Local>) -> String {
+        let Self::Until(t) = self else { return "waiting for Wi-Fi".into() };
+        let time = t.format("%-I:%M %p");
+        match t.date_naive().signed_duration_since(now.date_naive()).num_days() {
+            ..=0 => format!("starts at {time}"),
+            1 => format!("starts tomorrow at {time}"),
+            2..=6 => format!("starts {} at {time}", t.format("%A")),
+            _ => format!("starts on {} at {time}", t.format("%-d %B")),
+        }
+    }
+}
+
+/// Whether minute `m` of a day is in the hours from one to another, which may
+/// go past midnight.
+fn within(from: i64, to: i64, m: i64) -> bool {
+    if from <= to { (from..to).contains(&m) } else { m >= from || m < to }
+}
+
+fn at(day: NaiveDate, minute: i64) -> Option<DateTime<Local>> {
+    let time = day.and_hms_opt((minute / 60) as u32, (minute % 60) as u32, 0)?;
+    // An hour that's left out in spring is over once the next begins.
+    Local.from_local_datetime(&time).earliest().or_else(|| Local.from_local_datetime(&(time + chrono::Duration::hours(1))).earliest())
+}
+
+/// When the hours next begin.
+fn opening(s: &Settings, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    let days = (0..3).filter_map(|n| now.date_naive().checked_add_days(Days::new(n)));
+    days.filter_map(|d| at(d, s.hours_from)).find(|t| *t > now)
+}
+
+/// What a job has to wait for, if anything.
+pub(super) fn hold(j: &Job, s: &Settings, metered: bool, now: DateTime<Local>) -> Option<Hold> {
+    let o = &j.options;
+    if o.now {
+        return None;
+    }
+    if o.start_at > now.timestamp() {
+        return Local.timestamp_opt(o.start_at, 0).single().map(Hold::Until);
+    }
+    let minute = i64::from(now.hour() * 60 + now.minute());
+    // One with a time of its own goes by that.
+    if s.hours_on && o.start_at == 0 && !within(s.hours_from, s.hours_to, minute) {
+        return opening(s, now).map(Hold::Until);
+    }
+    (metered && (s.wifi_only || o.wifi)).then_some(Hold::Wifi)
+}
+
+impl Daemon {
+    pub(super) fn held(&self, j: &Job) -> Option<Hold> {
+        hold(j, &self.settings.read().unwrap(), self.metered.load(Ordering::Relaxed), Local::now())
+    }
+
+    /// Told by a phone, whenever its network changes: whether it's one that
+    /// costs, as mobile data does.
+    pub fn network(&self, metered: bool) {
+        self.metered.store(metered, Ordering::Relaxed);
+        self.look_again.notify_one();
+    }
+
+    /// Looks at what waits, now. A phone that was asleep is woken for that.
+    pub fn look_at_held(&self) {
+        self.look_again.notify_one();
+    }
+
+    /// Starts what's due and stops what no longer may go on, for as long as
+    /// the daemon runs.
+    pub(super) async fn keep_hours(self: Arc<Self>) {
+        loop {
+            let again = self.mind_held().await;
+            tokio::select! {
+                _ = self.look_again.notified() => {}
+                _ = tokio::time::sleep(LOOK), if again => {}
+                _ = self.stop.cancelled() => return,
+            }
+        }
+    }
+
+    /// Does that once, and says whether time alone can change anything.
+    pub(super) async fn mind_held(self: &Arc<Self>) -> bool {
+        let settings = self.settings();
+        let running: Vec<_> = self.running.lock().unwrap().iter().map(|(id, rt)| (id.clone(), rt.clone())).collect();
+        for (id, rt) in &running {
+            // By then it's all here.
+            if !rt.live.lock().unwrap().phase.starts_with(UNPACKING) && self.store.job(id).is_ok_and(|j| self.held(&j).is_some()) {
+                rt.put_back();
+            }
+        }
+        if settings.wifi_only && self.metered.load(Ordering::Relaxed) {
+            let seeding: Vec<_> = self.seeding.lock().unwrap().keys().cloned().collect();
+            for id in seeding {
+                self.stop_seeding(&id).await;
+            }
+        }
+        self.fill();
+        let waits = self.store.queued_jobs().is_ok_and(|q| q.iter().any(|j| matches!(self.held(j), Some(Hold::Until(_)))));
+        waits || (settings.hours_on && !self.running.lock().unwrap().is_empty())
+    }
+
+    /// What [`super::JobView`] says of a job that waits.
+    pub(super) fn why_waiting(&self, j: &Job) -> Option<(i64, String)> {
+        let held = self.held(j).filter(|_| j.status == JobStatus::Queued)?;
+        Some((held.due(), held.words(Local::now())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::JobType;
+
+    fn time(day: u32, h: u32, m: u32) -> DateTime<Local> {
+        Local.with_ymd_and_hms(2026, 6, day, h, m, 0).unwrap()
+    }
+
+    #[test]
+    fn what_a_download_waits_for() {
+        let mut j = Job::new("a".into(), JobType::Url, "s".into(), "o".into());
+        let free = Settings::default();
+        let nights = Settings { hours_on: true, hours_from: 23 * 60, hours_to: 7 * 60, ..Default::default() };
+        let wifi = Settings { wifi_only: true, ..Default::default() };
+        let (noon, night) = (time(3, 12, 0), time(3, 23, 30));
+
+        assert_eq!(hold(&j, &free, true, noon), None);
+        assert_eq!(hold(&j, &wifi, false, noon), None);
+        assert_eq!(hold(&j, &wifi, true, noon), Some(Hold::Wifi));
+        assert_eq!(hold(&j, &nights, false, noon), Some(Hold::Until(time(3, 23, 0))));
+        assert_eq!([night, time(4, 0, 0), time(4, 6, 59)].map(|t| hold(&j, &nights, false, t)), [None; 3]);
+        assert_eq!(hold(&j, &nights, false, time(4, 7, 0)), Some(Hold::Until(time(4, 23, 0))));
+        let days = Settings { hours_from: 8 * 60, hours_to: 20 * 60, ..nights.clone() };
+        assert_eq!(hold(&j, &days, false, noon), None);
+        assert_eq!(hold(&j, &days, false, night), Some(Hold::Until(time(4, 8, 0))));
+
+        // Its own time goes before the hours, but isn't Wi-Fi.
+        j.options.start_at = time(3, 15, 0).timestamp();
+        assert_eq!(hold(&j, &nights, false, noon), Some(Hold::Until(time(3, 15, 0))));
+        assert_eq!(hold(&j, &nights, false, time(3, 15, 0)), None);
+        assert_eq!(hold(&j, &wifi, true, time(3, 15, 0)), Some(Hold::Wifi));
+        j.options.start_at = 0;
+        j.options.wifi = true;
+        assert_eq!(hold(&j, &free, true, noon), Some(Hold::Wifi));
+        j.options.now = true;
+        assert_eq!(hold(&j, &Settings { wifi_only: true, ..nights }, true, noon), None);
+    }
+
+    #[test]
+    fn says_when() {
+        let now = time(3, 12, 0); // a Wednesday
+        let words = |t| Hold::Until(t).words(now);
+        assert_eq!(words(time(3, 23, 0)), "starts at 11:00 PM");
+        assert_eq!(words(time(4, 0, 5)), "starts tomorrow at 12:05 AM");
+        assert_eq!(words(time(6, 7, 30)), "starts Saturday at 7:30 AM");
+        assert_eq!(words(time(20, 7, 0)), "starts on 20 June at 7:00 AM");
+        assert_eq!((Hold::Wifi.words(now).as_str(), Hold::Wifi.due()), ("waiting for Wi-Fi", -1));
+    }
+}

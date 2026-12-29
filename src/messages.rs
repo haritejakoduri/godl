@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::{
+    cast::{Phase, Showed},
     daemon::protocol::{Cmd, JobView},
     format, paths,
     store::{Job, JobStatus},
@@ -36,6 +37,9 @@ pub struct Status {
     pub sharing: bool,
     /// What's tried again next, if there's nothing else to do.
     pub again: Option<String>,
+    /// If all there is waits, when the first of it is due, in Unix time, or
+    /// -1 once there's Wi-Fi. Until then the phone may sleep. Otherwise 0.
+    pub waits: i64,
 }
 
 pub fn status(jobs: &[JobView], shared: Option<&Shared>) -> Status {
@@ -44,12 +48,18 @@ pub fn status(jobs: &[JobView], shared: Option<&Shared>) -> Status {
     let mut failed: Vec<_> = jobs.iter().filter(|j| j.retry_in > 0).collect();
     failed.sort_by_key(|j| j.retry_in);
     let next = failed.first().filter(|_| going == 0);
+    let idle = going == s.queued && failed.is_empty() && shared.is_none();
+    let queued = || jobs.iter().filter(|j| j.job.status == JobStatus::Queued);
+    // The earliest, and one that waits for Wi-Fi after all that have a time.
+    let first = queued().min_by_key(|j| if j.due < 0 { i64::MAX } else { j.due }).filter(|j| idle && j.due != 0);
 
     let (title, text) = if let Some(next) = next {
         let (name, more) = (next.job.name(), failed.len() - 1);
         (format!("Trying again in {}", wait(next.retry_in)), if more > 0 { format!("{name} and {more} more") } else { name })
     } else if let Some(f) = shared.filter(|_| going == 0) {
         (format!("Sharing {}", f.folder), f.address.clone())
+    } else if let Some(j) = first {
+        (s.headline(), capital(&j.phase))
     } else if going == 0 && s.paused > 0 {
         (s.headline(), if s.paused > 1 { format!("{} downloads", s.paused) } else { "1 download".into() })
     } else {
@@ -68,6 +78,28 @@ pub fn status(jobs: &[JobView], shared: Option<&Shared>) -> Status {
         can_resume: s.paused > 0,
         sharing: shared.is_some(),
         again: next.map(|j| j.job.id.clone()),
+        waits: first.map_or(0, |j| j.due),
+    }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+impl Status {
+    /// With what's playing on the TV, which the phone hands over.
+    pub fn with_tv(mut self, on: Option<Showed>) -> Self {
+        let Some(s) = on.filter(|s| s.phase != Phase::Failed) else { return self };
+        let tv = format!("On {}", s.tv.name);
+        if self.busy == 0 {
+            (self.title, self.text) = (tv, s.title);
+        } else {
+            self.text = [self.text, tv].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+        }
+        self.busy += 1;
+        self.waits = 0;
+        self
     }
 }
 
@@ -91,6 +123,8 @@ pub struct Ended {
     pub main: String,
     /// Whether that's something to watch or listen to.
     pub plays: bool,
+    /// It's not a download but new videos that are only listed.
+    pub listed: bool,
 }
 
 /// `files` are those it made, with their sizes.
@@ -106,9 +140,16 @@ pub fn ended(job: &Job, files: &[(PathBuf, i64)], tell: bool) -> Ended {
         text,
         tell,
         plays: is_media(&main),
+        listed: false,
         main,
         files: files.into_iter().map(|(p, _)| p).collect(),
     }
+}
+
+/// New videos of a channel that aren't downloaded by themselves.
+pub fn listed(id: &str, title: String, text: String) -> Ended {
+    let main = String::new();
+    Ended { id: format!("follow-{id}"), failed: false, title, text, tell: true, files: vec![], main, plays: false, listed: true }
 }
 
 /// What "Try again" is for one that failed: it goes on if part of it is
@@ -123,6 +164,17 @@ mod tests {
     use super::*;
     use crate::store::JobType;
 
+    #[test]
+    fn what_is_on_the_tv_keeps_the_app_going() {
+        let on = |phase| Some(Showed::made_up("Bedroom TV", "Dawn.mkv", phase));
+        let idle = status(&[], None).with_tv(on(Phase::Paused));
+        assert_eq!((idle.busy, idle.title.as_str(), idle.text.as_str()), (1, "On Bedroom TV", "Dawn.mkv"));
+        let both = status(&[view("a.iso", JobStatus::Queued, 0)], None).with_tv(on(Phase::Playing));
+        assert_eq!((both.busy, both.text.as_str()), (2, "On Bedroom TV"));
+        assert_eq!(both.waits, 0, "nor may the phone sleep");
+        assert_eq!(status(&[], None).with_tv(on(Phase::Failed)).busy, 0);
+    }
+
     fn job(name: &str, status: JobStatus) -> Job {
         let mut j = Job::new(name.into(), JobType::Url, format!("https://a.example/{name}"), format!("/x/Films/{name}"));
         j.status = status;
@@ -130,7 +182,16 @@ mod tests {
     }
 
     fn view(name: &str, status: JobStatus, retry_in: u64) -> JobView {
-        JobView { job: job(name, status), speed_bps: 0.0, eta_seconds: -1, upload_bps: 0.0, ratio: 0.0, phase: String::new(), retry_in }
+        JobView {
+            job: job(name, status),
+            speed_bps: 0.0,
+            eta_seconds: -1,
+            upload_bps: 0.0,
+            ratio: 0.0,
+            phase: String::new(),
+            retry_in,
+            due: 0,
+        }
     }
 
     #[test]
@@ -161,6 +222,16 @@ mod tests {
         let s = status(&[on, waits], None);
         assert_eq!((s.moving, s.part), (true, 250));
         assert_eq!(status(&[stopped], None).part, -1);
+
+        // The phone may sleep if all that's left waits for its time.
+        let held = |due, why: &str| JobView { due, phase: why.into(), ..view("h.iso", Queued, 0) };
+        let (wifi, night) = (held(-1, "waiting for Wi-Fi"), held(500, "starts at 11:00 PM"));
+        assert_eq!(says(&[&wifi], None), "1 | 1 waiting | Waiting for Wi-Fi | pause");
+        assert_eq!(says(&[&wifi, &night], None), "2 | 2 waiting | Starts at 11:00 PM | pause");
+        let waits = |jobs: &[&JobView], shared| status(&jobs.iter().map(|j| (*j).clone()).collect::<Vec<_>>(), shared).waits;
+        assert_eq!((waits(&[&wifi], None), waits(&[&wifi, &night], None)), (-1, 500));
+        assert_eq!((waits(&[&wifi, &tries], None), waits(&[&up, &night], None), waits(&[&night], Some(&films))), (0, 0, 0));
+        assert_eq!(waits(&[&night, &view("c.iso", Queued, 0)], None), 0, "one waits for a place alone");
     }
 
     #[test]

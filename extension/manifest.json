@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "godl",
+  "version": "1.0",
+  "description": "Hands videos, files and links to the godl on this computer.",
+  "homepage_url": "https://github.com/haritejakoduri/godl",
+  "minimum_chrome_version": "102",
+  "icons": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png" },
+  "action": {
+    "default_title": "godl",
+    "default_icon": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png" },
+    "default_popup": "popup.html"
+  },
+  "background": { "service_worker": "background.js", "scripts": ["common.js", "background.js"] },
+  "permissions": ["activeTab", "contextMenus", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; connect-src http://127.0.0.1:*; img-src 'self' https: data:"
+  },
+  "browser_specific_settings": { "gecko": { "id": "button@godl.haritejakoduri.github.io", "strict_min_version": "121.0" } }
+}

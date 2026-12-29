@@ -71,6 +71,9 @@ impl Daemon {
     }
 
     async fn run_url(self: &Arc<Self>, j: &Job, rt: &Arc<Runtime>) -> Result<()> {
+        if j.options.channel != 0 {
+            return self.run_recording(j, rt).await;
+        }
         // Read now rather than when the job was added, so a resume picks
         // up an updated cookies file.
         let headers = reqhdr::HeaderSet::build(&j.options.headers, &j.options.cookies_file)?;
@@ -128,13 +131,14 @@ impl Daemon {
         Selection::parse(&j.options.torrent_files)?;
         rt.set_phase("getting the torrent's details from peers");
         let meta = self.torrents.resolve(&j.source).await?;
+        let output = self.settle(j, meta.list(&Selection::default()).iter().map(|f| (&f.path[..], f.len)))?;
         self.store.modify_job(&j.id, |job| {
             job.info_hash = meta.info_hash.clone();
             job.resolved_paths = vec![paths::usable(&meta.name)];
         })?;
         // The choice may have been changed while peers were asked.
         let spec = self.store.job(&j.id)?.options.torrent_files;
-        let added = self.torrents.add(&j.id, meta, Path::new(&j.output), &Selection::parse(&spec)?, j.limit_rate).await;
+        let added = self.torrents.add(&j.id, meta, &output, &Selection::parse(&spec)?, j.limit_rate).await;
         added.map_err(|e| if spec.is_empty() { e } else { anyhow!("--files {spec:?} {e:#}") })?;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         loop {
@@ -162,11 +166,12 @@ impl Daemon {
         let is_dir = root.is_dir;
         let mut found = if is_dir { client.walk(&remote).await? } else { vec![root] };
         found.sort_by(|a, b| a.path.cmp(&b.path));
+        let output = self.settle(j, found.iter().map(|e| (&e.path[..], e.size.unwrap_or(0))))?;
         let part = |(index, e): (usize, webdav::Entry)| {
             let path = webdav_name(&remote, &e.path, is_dir);
             Part {
                 index,
-                local: under(Path::new(&j.output), &path),
+                local: under(&output, &path),
                 path,
                 remote: e.path,
                 len: e.size.unwrap_or(0),
@@ -209,6 +214,8 @@ impl Daemon {
     async fn download_social(&self, j: &Job, rt: &Runtime) -> Result<()> {
         let emit = |line: &str| self.log(&j.id, line);
         let exe = ytdlp::ensure(&emit).await?;
+        // Whether any of it was downloaded by this, or was there before.
+        let ours = AtomicBool::new(!j.options.begun.is_empty() || !j.resolved_paths.is_empty());
         let mut cmd = Command::new(exe);
         cmd.args(self.ytdlp_args(j).await).arg(&j.source);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -229,6 +236,7 @@ impl Daemon {
                 }
             } else {
                 if let Some(path) = begun(line) {
+                    ours.store(true, Ordering::Relaxed);
                     let _ = self.store.begin_file(&j.id, path);
                 } else if let Some(e) = ytdlp_error(line) {
                     *error.lock().unwrap() = e.into();
@@ -248,6 +256,9 @@ impl Daemon {
         // Its progress counts one stream at a time, and nothing at all if
         // the file was already there. What's on disk is the truth.
         let size = saved_size(&saved)?;
+        if !ours.into_inner() {
+            self.keep_followed(j);
+        }
         let mut l = rt.live.lock().unwrap();
         (l.done, l.total) = (size, size);
         Ok(())

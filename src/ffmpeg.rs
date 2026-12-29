@@ -52,6 +52,14 @@ pub async fn ensure(emit: Emit<'_>) -> Result<PathBuf> {
     ensure_in(&ghrelease::bin_dir()?, asset(), &paths::look_path, emit).await
 }
 
+/// ffmpeg or ffprobe itself.
+pub async fn program(name: &str) -> Result<PathBuf> {
+    if cfg!(target_os = "android") {
+        return paths::app_program(name);
+    }
+    Ok(ensure(&|_| {}).await?.join(ghrelease::exe_name(name)))
+}
+
 /// The installed archive's digest. The extracted binaries can't be hashed
 /// back to it, so it has to be remembered.
 fn version_file(bin: &Path) -> PathBuf {

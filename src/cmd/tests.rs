@@ -78,7 +78,7 @@ fn the_guide_is_self_contained() {
 #[test]
 fn the_guides_words_are_on_the_page() {
     let word = Regex::new("<b>([^<]+)</b>").unwrap();
-    let page: String = ["index.html", "app.js"].map(|f| String::from_utf8_lossy(crate::webui::asset(f).unwrap().1).into_owned()).concat();
+    let page = crate::webui::all_of("index.html") + &crate::webui::all_of(".js");
     let words: Vec<_> = word.captures_iter(&crate::guide::HTML).map(|c| c[1].to_string()).collect();
     assert!(words.len() > 50, "{words:?}");
     for w in words {

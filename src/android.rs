@@ -8,7 +8,10 @@
 use std::{
     os::fd::AsRawFd,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -17,7 +20,7 @@ use jni::{
     EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
     objects::{JClass, JObject, JString},
-    sys::jboolean,
+    sys::{jboolean, jlong},
 };
 use tokio::runtime::Runtime;
 
@@ -66,7 +69,16 @@ pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_start<'l>(
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_status<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) -> JString<'l> {
     env.with_env(|env| -> Result<_, Failure> {
-        let status = daemon().map(|d| messages::status(&d.snapshot(), d.shared().as_ref()));
+        let status = daemon().map(|d| messages::status(&d.snapshot(), d.shared().as_ref()).with_tv(d.cast.showed()));
+        // What goes to another device or comes from one keeps the app going too.
+        let moving = daemon().is_ok_and(|d| d.devices.busy());
+        let status = status.map(|s| {
+            if moving {
+                messages::Status { busy: s.busy + 1, title: if s.busy == 0 { "Files between your devices".into() } else { s.title }, ..s }
+            } else {
+                s
+            }
+        });
         Ok(env.new_string(status.map(|s| serde_json::to_string(&s).unwrap_or_default()).unwrap_or_default())?)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
@@ -91,6 +103,30 @@ pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_again<'l>(mut e
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// Whether the network costs, also from before the daemon runs.
+static METERED: AtomicBool = AtomicBool::new(false);
+
+pub fn metered() -> bool {
+    METERED.load(Ordering::Relaxed)
+}
+
+/// `static native void network(boolean metered)`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_network<'l>(_: EnvUnowned<'l>, _: JClass<'l>, metered: jboolean) {
+    METERED.store(metered, Ordering::Relaxed);
+    if let Ok(d) = daemon() {
+        d.network(metered);
+    }
+}
+
+/// `static native void look()`: starts what's due by now.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_look<'l>(_: EnvUnowned<'l>, _: JClass<'l>) {
+    if let Ok(d) = daemon() {
+        d.look_at_held();
+    }
+}
+
 /// `static native void unshare()`: ends the sharing of a folder.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_unshare<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) {
@@ -102,6 +138,30 @@ static ENDED: Mutex<Vec<messages::Ended>> = Mutex::new(vec![]);
 
 pub fn ended(job: &Job, files: &[(PathBuf, i64)], tell: bool) {
     ENDED.lock().unwrap().push(messages::ended(job, files, tell));
+}
+
+/// New videos of a channel that aren't downloaded by themselves.
+pub fn news(id: &str, title: String, text: String) {
+    ENDED.lock().unwrap().push(messages::listed(id, title, text));
+}
+
+/// `static native long followDue()`: when to look for new videos next, in
+/// Unix time, or 0.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_followDue<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) -> jlong {
+    env.with_env(|_| -> Result<_, Failure> { Ok(daemon().map_or(0, |d| d.follow_due())) }).resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `static native void follow()`: looks for them if it's time to, and
+/// returns once that's done.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_follow<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) {
+    env.with_env(|_| -> Result<_, Failure> {
+        let d = daemon()?;
+        RUNTIME.get().context("godl isn't running")?.block_on(d.follow_now());
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// `static native String ended()`: a list of [`messages::Ended`], those since

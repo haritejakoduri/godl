@@ -1,8 +1,8 @@
 [package]
 name = "godl"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.93"
 description = "A terminal download manager for HTTP(S), BitTorrent, yt-dlp sites and WebDAV"
 license = "MIT"
 repository = "https://github.com/haritejakoduri/godl"
@@ -38,6 +38,7 @@ clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 dav-server = { version = "0.12", default-features = false, features = ["localfs", "proppatch"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
+flate2 = "1"
 futures-util = "0.3"
 hex = "0.4"
 http = "1"
@@ -62,6 +63,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+socket2 = "0.6"
 subtle = "2"
 tar = { version = "0.4", default-features = false }
 thiserror = "2"
@@ -71,7 +73,9 @@ tokio-util = { version = "0.7", features = ["compat", "io", "rt"] }
 unicode-width = "0.2"
 url = "2"
 x509-parser = "0.18"
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2"] }
+rars = { version = "0.13", default-features = false }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "ppmd", "deflate"] }
 qrcodegen = "1"
 
 [target.'cfg(unix)'.dependencies]
@@ -99,6 +103,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 winreg = "0.56"
 
 [dev-dependencies]
+rars = { version = "0.13", default-features = false, features = ["write", "encryption"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress", "aes256"] }
 tempfile = "3"
 
 [profile.dev]
@@ -115,3 +121,4 @@ panic = "unwind"
 [patch.crates-io]
 librqbit = { path = "vendor/librqbit" }
 librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }
+librqbit-dualstack-sockets = { path = "vendor/librqbit-dualstack-sockets" }

@@ -37,7 +37,7 @@ use crate::{
 pub fn job(id: &str, status: JobStatus) -> JobView {
     let mut job = Job::new(id.into(), JobType::Url, format!("https://example.com/{id}"), format!("/d/{id}.bin"));
     job.status = status;
-    JobView { job, speed_bps: 0.0, eta_seconds: -1, upload_bps: 0.0, ratio: 0.0, phase: String::new(), retry_in: 0 }
+    JobView { job, speed_bps: 0.0, eta_seconds: -1, upload_bps: 0.0, ratio: 0.0, phase: String::new(), retry_in: 0, due: 0 }
 }
 
 fn torrent(id: &str) -> JobView {
@@ -805,7 +805,7 @@ fn videos_come_in_the_qualities_they_have() {
     let link = "https://youtube.com/watch?v=1&list=2";
     let video = |single, lines, count| {
         let sizes = [("best", 900 << 20), ("720p", 5 << 20)].into();
-        let p = Preview { name: "A talk".into(), duration: 3900.0, live: false, count, lines, sizes, picture: String::new() };
+        let p = Preview { name: "A talk".into(), duration: 3900.0, live: false, count, lines, sizes, ..Default::default() };
         Answer::Video { link: link.into(), single, found: Ok(p) }
     };
     let mut ui = adding(Settings::default());
@@ -1213,10 +1213,12 @@ fn settings_save_as_they_change() {
 #[test]
 fn a_saved_secret_is_never_shown() {
     let at = ALL.iter().position(|f| matches!(f.edit, Edit::Secret(_))).unwrap();
-    // One of those above it isn't there while failed ones are left alone.
+    // Some of those above it aren't there while what they belong to is off.
     let start = || {
-        let mut ui = settings(Settings { webui_password: "hunter2".into(), auto_retry: false, ..Default::default() });
-        ui.press(&"j".repeat(at - 1));
+        let set = Settings { webui_password: "hunter2".into(), auto_retry: false, ..Default::default() };
+        let above = ALL[..at].iter().filter(|f| (f.shown)(&set)).count();
+        let mut ui = settings(set);
+        ui.press(&"j".repeat(above));
         ui
     };
     let mut ui = start();
@@ -1270,7 +1272,7 @@ fn late_settings_are_ignored() {
 /// Whoever knows one of them knows the other.
 #[test]
 fn the_page_calls_things_the_same() {
-    let page = include_str!("../webui/static/index.html").to_string() + include_str!("../webui/static/app.js");
+    let page = crate::webui::all_of("index.html") + &crate::webui::all_of(".js");
     // These are only here: the page can't turn itself on.
     let own = ["The page in a browser", "Open it from my other devices"];
     for label in ALL.iter().map(|a| a.label).chain(super::page::SECTIONS).filter(|l| !own.contains(l)) {

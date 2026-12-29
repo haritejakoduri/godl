@@ -2,6 +2,7 @@
 
 mod add;
 mod connection;
+mod follow;
 mod guide;
 mod help;
 mod jobs;
@@ -42,6 +43,12 @@ enum Command {
     /// Download from a social/media site via yt-dlp, in the background like other jobs
     #[command(long_about = help::SOCIAL)]
     Social(add::Social),
+    /// Follow a channel or playlist, and have its new videos downloaded by themselves
+    #[command(long_about = help::FOLLOW, arg_required_else_help = true)]
+    Follow {
+        #[command(subcommand)]
+        action: follow::Action,
+    },
     /// Download via BitTorrent, from a magnet link or a .torrent file
     #[command(long_about = help::TORRENT)]
     Torrent(add::Torrent),
@@ -255,6 +262,7 @@ async fn dispatch(c: Command) -> Result<()> {
     match c {
         Command::Url(a) => a.run().await,
         Command::Social(a) => a.run().await,
+        Command::Follow { action } => action.run().await,
         Command::Torrent(a) => a.run().await,
         Command::Stream(a) => a.run().await,
         Command::Play(a) => a.run().await,

@@ -4,7 +4,7 @@
 //! and has to be able to talk to the old daemon to replace it.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt,
     path::Path,
     sync::{Mutex, MutexGuard},
@@ -16,6 +16,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params, types::Type as SqlTyp
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::paths;
+
+pub mod follow;
 
 macro_rules! string_enum {
     ($(#[$m:meta])* $name:ident { $($var:ident = $s:literal),* $(,)? }) => {
@@ -126,6 +128,41 @@ pub struct JobOptions {
     /// Where each film of its was left, the latest last.
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
     pub watched: Vec<Watched>,
+    /// The TV channel it records, and until when in Unix time, 0 being
+    /// until it's stopped (url).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub channel: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub until: i64,
+    /// The ID of the channel or playlist it's a new video of, and its name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub follow: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    /// Not before this, in Unix time.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub start_at: i64,
+    /// Only over Wi-Fi, whatever the settings say.
+    #[serde(skip_serializing_if = "is_false")]
+    pub wifi: bool,
+    /// The user wants it at once: neither the settings nor the two above
+    /// hold it back.
+    #[serde(skip_serializing_if = "is_false")]
+    pub now: bool,
+    /// Goes in the folder of its kind once it's known what it is (torrent,
+    /// webdav).
+    #[serde(skip_serializing_if = "is_false")]
+    pub sort: bool,
+    /// It's all here, and was being unpacked.
+    #[serde(skip_serializing_if = "is_false")]
+    pub unpacking: bool,
+    /// The folders it was unpacked into.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
+    pub unpacked: Vec<String>,
+    /// Something to know about one that's here, such as why it couldn't be
+    /// unpacked.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// How far a film has been watched, in seconds.
@@ -305,6 +342,21 @@ pub struct Settings {
     #[serde(rename = "TorBoxKeep")]
     pub torbox_keep: bool,
     pub show_tray: bool,
+    /// Downloads wait while a phone is on mobile data.
+    pub wifi_only: bool,
+    /// Downloads wait outside of these hours, in minutes of the day. They may
+    /// go past midnight.
+    pub hours_on: bool,
+    pub hours_from: i64,
+    pub hours_to: i64,
+    /// Unpack a ZIP, RAR or 7z once it's here, and delete it afterwards.
+    pub unpack: bool,
+    pub unpack_clean: bool,
+    /// Put each download in the folder of its kind, see `kinds`: the usual
+    /// one, or the one chosen for it here.
+    pub sort: bool,
+    #[serde(deserialize_with = "nullable")]
+    pub sort_folders: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -327,6 +379,14 @@ impl Default for Settings {
             torbox_default: false,
             torbox_keep: false,
             show_tray: true,
+            wifi_only: false,
+            hours_on: false,
+            hours_from: 23 * 60,
+            hours_to: 7 * 60,
+            unpack: false,
+            unpack_clean: false,
+            sort: false,
+            sort_folders: BTreeMap::new(),
         }
     }
 }
@@ -363,6 +423,16 @@ impl SettingValue for String {
         *self = v.to_string();
     }
 }
+impl SettingValue for BTreeMap<String, String> {
+    fn store(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+    fn load(&mut self, v: &str) {
+        if let Ok(m) = serde_json::from_str(v) {
+            *self = m;
+        }
+    }
+}
 
 impl Settings {
     pub fn torbox_ready(&self) -> bool {
@@ -371,7 +441,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 16] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 24] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -390,6 +460,14 @@ impl Settings {
             ("torbox_default", &mut self.torbox_default),
             ("torbox_keep", &mut self.torbox_keep),
             ("show_tray", &mut self.show_tray),
+            ("wifi_only", &mut self.wifi_only),
+            ("hours_on", &mut self.hours_on),
+            ("hours_from", &mut self.hours_from),
+            ("hours_to", &mut self.hours_to),
+            ("unpack", &mut self.unpack),
+            ("unpack_clean", &mut self.unpack_clean),
+            ("sort", &mut self.sort),
+            ("sort_folders", &mut self.sort_folders),
         ]
     }
 }
@@ -648,6 +726,7 @@ fn migrate(db: &Connection) -> Result<()> {
         );
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     )?;
+    crate::devices::tables(db)?;
     // Columns added after jobs first shipped without them.
     let have: Vec<String> =
         db.prepare("SELECT name FROM pragma_table_info('jobs')")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
@@ -666,7 +745,7 @@ fn migrate(db: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs(created_at);
          CREATE INDEX IF NOT EXISTS jobs_status_created_at ON jobs(status, created_at);",
     )?;
-    Ok(())
+    follow::migrate(db)
 }
 
 fn job_from_row(r: &Row) -> rusqlite::Result<Job> {
@@ -804,7 +883,14 @@ mod tests {
     fn settings_default_then_round_trip() {
         let (_t, s) = open();
         assert_eq!(s.settings().unwrap(), Settings::default());
-        let want = Settings { max_concurrent: 3, webui: true, webui_password: "p".into(), show_tray: false, ..Default::default() };
+        let want = Settings {
+            max_concurrent: 3,
+            webui: true,
+            webui_password: "p".into(),
+            show_tray: false,
+            sort_folders: [("film".into(), "/films".into())].into(),
+            ..Default::default()
+        };
         s.save_settings(&want).unwrap();
         assert_eq!(s.settings().unwrap(), want);
         s.exec("UPDATE settings SET value='junk' WHERE key='webui_port'");

@@ -4,7 +4,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::{Job, JobOptions, Settings, nullable};
+use crate::{
+    follow,
+    store::{Job, JobOptions, Settings, nullable},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +47,8 @@ pub enum Cmd {
     /// Every file of a torrent job, marked with whether it's chosen.
     TorrentChoice,
     SelectFiles,
+    /// See [`follow::Ask`].
+    Follow,
 }
 
 fn unset<T: Default + PartialEq>(v: &T) -> bool {
@@ -70,6 +75,8 @@ pub struct Request {
     pub options: JobOptions,
     #[serde(skip_serializing_if = "unset")]
     pub job_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow: Option<follow::Ask>,
     /// stream_torrent: from 1; 0 picks the largest media file.
     #[serde(skip_serializing_if = "unset")]
     pub file_index: usize,
@@ -128,6 +135,10 @@ pub struct JobView {
     /// Seconds until a failed job is tried again, if it's going to be.
     #[serde(default, skip_serializing_if = "unset")]
     pub retry_in: u64,
+    /// When one that waits is due, in Unix time, or -1 if that's once there's
+    /// Wi-Fi. The phase says it in words.
+    #[serde(default)]
+    pub due: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +190,9 @@ pub struct Response {
     pub line: String,
     #[serde(skip_serializing_if = "unset")]
     pub log_done: bool,
+    /// follow: all of them, or the one that was asked about.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub follows: Vec<follow::View>,
 }
 
 impl Response {

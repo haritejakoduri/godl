@@ -347,14 +347,15 @@ if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
 const address = (...parts) => '#' + parts.map(encodeURIComponent).join('/');
 function route() {
-  const [view, ...at] = location.hash.slice(1).split('/').filter(Boolean).map((s) => {
+  const [said, ...at] = location.hash.slice(1).split('/').filter(Boolean).map((s) => {
     try { return decodeURIComponent(s); } catch { return s; }
   });
-  if (PAGES[view]) {
-    const name = at.length && PAGES[view][at[0]] ? at[0] : '';
-    return { view, at: name ? at : [], hash: name ? location.hash : '#' + view, name, own: PAGES[view][name] || {} };
-  }
-  return Object.keys(VIEWS).includes(view) ? { view, at, hash: location.hash } : { view: 'downloads', at: [], hash: '#downloads' };
+  // Only names of ours: '#constructor' is something every object has.
+  const view = Object.keys(VIEWS).find((v) => v === said);
+  if (!view) return { view: 'downloads', at: [], hash: '#downloads' };
+  if (!Object.keys(PAGES).includes(view)) return { view, at, hash: location.hash };
+  const name = Object.keys(PAGES[view]).find((n) => n && n === at[0]) || '';
+  return { view, at: name ? at : [], hash: name ? location.hash : '#' + view, name, own: PAGES[view][name] || {} };
 }
 function go(hash, replace) {
   if (hash === here.hash) return;

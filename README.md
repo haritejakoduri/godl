@@ -79,9 +79,15 @@ To uninstall: **Settings → Apps → godl → Uninstall**.
 
 Download `godl-<version>-android.apk` on the phone and open it. Android
 asks once whether the browser or file manager you opened it with may
-install apps. A newer version installs over the old one and keeps your
-downloads and settings. The app isn't on Google Play, which doesn't allow
-apps that download from YouTube.
+install apps. The app isn't on Google Play, which doesn't allow apps that
+download from YouTube.
+
+It keeps itself up to date: every day it looks for a newer release, and
+gets it over Wi-Fi. For it to install that, Android wants your OK once —
+tap **Settings → Updates → Allow** in godl, or wait until there is one.
+From Android 12 on, updates then go in by themselves while godl isn't in
+use; before that, Android asks you each time. Your downloads and settings
+stay.
 
 ### Linux (Debian/Ubuntu)
 
@@ -831,6 +837,8 @@ works where there's a raw binary to swap in, though:
 - **Installed from the `.deb`** (Debian/Ubuntu) is left alone for the
   same reason, with no automatic path yet: run
   `sudo apt update && sudo apt upgrade` instead.
+- **The Android app** has no need of the command, it
+  [updates itself](#android).
 - Any other platform without a published raw binary falls back to
   pointing you at the Releases page too. The ones that do have one are
   listed in `RAW` in `src/selfupdate.rs`, which a test checks
@@ -933,9 +941,10 @@ master is what publishes a release.
 ANDROID_HOME=… ANDROID_NDK_HOME=… ./scripts/build-android.sh
 ```
 
-The app is `android/`: a window (`MainActivity`) on the web interface and
-a service (`DaemonService`) that keeps the process alive while there are
-downloads, and shows the notifications. godl itself is a library in it,
+The app is `android/`: a window (`MainActivity`) on the web interface, a
+service (`DaemonService`) that keeps the process alive while there are
+downloads, and shows the notifications, and what gets the app's own new
+versions from the Releases page (`Updates`). godl itself is a library in it,
 entered through `src/android.rs`. It's built with the SDK's own tools,
 without Gradle.
 

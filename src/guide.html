@@ -465,7 +465,7 @@ godl serve ~/Public --host 127.0.0.1 <span class="c"># only this computer, so wi
 <h2>Your phone</h2>
 <div class="by"><div>
 <h3>With Android</h3>
-<p>On the phone, download the file that ends in <code>.apk</code> from <a href="https://github.com/haritejakoduri/godl/releases">the Releases page</a>, and open it. It needs Android 8 or later. A newer one installs over it and keeps your downloads.</p>
+<p>On the phone, download the file that ends in <code>.apk</code> from <a href="https://github.com/haritejakoduri/godl/releases">the Releases page</a>, and open it. It needs Android 8 or later, and then <a href="#update">updates itself</a>.</p>
 <p>In your browser, a video app or any other, press Share and choose <strong>Download with godl</strong>. The link is then filled in already.</p>
 <p>While something is on the way, a message shows how much and for how long, with <b>Pause all</b> and <b>Add</b>. Once it’s here, the next one has <b>Watch</b> or <b>Open</b>, and <b>Share</b> to send it on.</p>
 </div>
@@ -527,6 +527,7 @@ godl web --off</pre></div>
 <div><dt><b>Try again when one fails</b></dt><dd>By itself, after a wait that grows each time. <b>How many times</b> says when it gives up.</dd></div>
 <div><dt><b>Tell me when one is ready</b></dt><dd>With a message, on a computer and on the phone. It also tells you when one has failed.</dd></div>
 <div><dt><b>Show godl beside the clock</b></dt><dd>An icon in the tray, or the menu bar of a Mac, with a menu to pause everything or open godl.</dd></div>
+<div><dt><b>Update godl automatically</b></dt><dd>In the Android app: see <a href="#update">Stay up to date</a>.</dd></div>
 <div><dt><b>Open this from my other devices</b></dt><dd>For <a href="#phone">phones and other computers</a>.</dd></div>
 <div><dt><b>Turn this page off</b></dt><dd><code>godl web</code> turns it on again.</dd></div>
 <div><dt><b>Fetch torrents through TorBox</b></dt><dd>Makes TorBox the usual choice. It’s there once you’ve connected your account with the key from torbox.app.</dd></div>
@@ -543,9 +544,12 @@ godl web --off</pre></div>
 <div><dt>Install script, on Linux or a Mac</dt><dd>Puts the new one in its place.</dd></div>
 <div><dt>Fedora, RHEL (.rpm)</dt><dd>Installs the new package, and asks for your sudo password.</dd></div>
 <div><dt>Debian, Ubuntu (.deb)</dt><dd>Leaves godl as it is. Get the new .deb from <a href="https://github.com/haritejakoduri/godl/releases">the Releases page</a>.</dd></div>
-<div><dt>Windows, Android</dt><dd>Get the new installer or app from there, too. It keeps your downloads and settings.</dd></div>
+<div><dt>Windows</dt><dd>Get the new installer from there, too. It keeps your downloads and settings.</dd></div>
 </dl>
-<p>Afterwards godl starts afresh the next time you use it, and downloads go on where they were. If it ever seems stuck, you can do that yourself:</p>
+<h3>With Android</h3>
+<p>The app looks for a new version every day, and gets it over Wi-Fi. Android wants your OK once before godl may install it: under <b>Settings</b>, tap <b>Allow</b>. From Android 12 on, new versions then go in by themselves while you aren’t using godl. On an older phone, Android asks you each time.</p>
+<h3>Afterwards</h3>
+<p>godl starts afresh the next time you use it, and downloads go on where they were. If it ever seems stuck, you can do that yourself:</p>
 <div class="term"><pre>godl restart</pre></div>
 </section>
 

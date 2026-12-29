@@ -41,7 +41,7 @@ cffi.tar.gz dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be $PY
 pycryptodomex.tar.gz e4dbc29e2575365d15e272f769329106277649aea081e2119cf43d66950f8f8f $PYPI/f3/c2/f5855412372e47d635599a97c00cfcf9fc40accac9436a11bf9ded19f859/pycryptodomex-3.24.2.tar.gz
 libffi.crate 319a4103987f73e2c7416271ccd709713b59725e32e4c5fef6acdfa3a4bc733c $CRATES/libffi-sys/libffi-sys-4.2.5.crate
 quickjs.crate a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940 $CRATES/rquickjs-sys/rquickjs-sys-0.15.0.crate
-ffmpeg.tar.xz 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz http://archive.ubuntu.com/ubuntu/pool/universe/f/ffmpeg/ffmpeg_9.0.2.orig.tar.xz
+ffmpeg.tar.xz 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz https://snapshot.ubuntu.com/ubuntu/20261227T000000Z/pool/universe/f/ffmpeg/ffmpeg_9.0.2.orig.tar.xz
 "
 
 ROOT="$PWD"

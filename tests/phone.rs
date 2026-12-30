@@ -122,7 +122,9 @@ fn as_the_iphone_app() {
     let refused = |(status, v): (u16, Value)| assert!(status >= 400 && v["error"] == cannot, "{status} {v}");
     refused(page.ask("POST", "/api/preview", video.clone()));
     refused(page.ask("POST", "/api/play/open", json!({ "kind": "link", "link": "https://video.example/watch" })));
-    refused(page.ask("POST", "/api/follows", json!({ "links": ["https://video.example/@a"] })));
+    // Feeds can be followed, and channels can't.
+    let (status, v) = page.ask("POST", "/api/follows", json!({ "links": ["https://www.youtube.com/@a"] }));
+    assert!(status >= 400 && v["error"].as_str().unwrap().contains("can follow podcasts"), "{status} {v}");
     refused(page.ask("POST", "/api/tv/record", json!({ "channel": 1 })));
     let (_, v) = page.ask("POST", "/api/jobs", video);
     assert!(v.to_string().contains(cannot), "{v}");

@@ -125,7 +125,7 @@ function renderFollowed(f) {
   $('follow-dir').querySelector('em').textContent = f.output || !state.info.settings.sort ? folderName(f.output) : folderName(kindFolder('film'));
   $('follow-keep').querySelector('small').textContent = f.keep ? 'Older ones are deleted by themselves' : '';
   $('follow-keep').querySelector('em').textContent = keepIs(f.keep);
-  $('follow-note').textContent = F.looking ? 'Having a look…' : joined([f.error ? 'Couldn’t look ' + ago(f.checked) + ': ' + f.error : 'Looked ' + ago(f.checked),
+  $('follow-note').textContent = F.looking ? 'Having a look…' : joined([f.error ? 'Couldn’t look ' + ago(f.checked) + ': ' + f.error : f.checked ? 'Looked ' + ago(f.checked) : 'It’ll have its first look soon',
     !f.videos.length && 'What was there before you followed is left alone']) + (f.error ? '' : '.');
 
   const list = $('follow-videos').firstElementChild;

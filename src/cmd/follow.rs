@@ -204,14 +204,15 @@ fn found(f: &View) -> String {
 
 fn row(f: &View) -> Vec<String> {
     let quality = if f.quality.is_empty() { &f.format } else { &f.quality };
-    let at = DateTime::from_timestamp(f.checked, 0).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string());
+    let at =
+        DateTime::from_timestamp(f.checked, 0).filter(|_| f.checked > 0).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string());
     vec![
         f.id.clone(),
         f.name.clone(),
         if f.error.is_empty() { f.new.to_string() } else { format!("couldn't look: {}", f.error) },
         if f.auto { quality.clone() } else { "only listed".into() },
         if f.keep > 0 { format!("last {}", f.keep) } else { "all".into() },
-        at.unwrap_or_default(),
+        at.unwrap_or_else(|| "not yet".into()),
     ]
 }
 

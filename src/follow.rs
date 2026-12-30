@@ -512,14 +512,15 @@ mod tests {
     fn where_its_feed_is() {
         let id = "UCabcdefghijklmnopqrstuv";
         let by = By { channel_url: format!("https://www.youtube.com/channel/{id}"), ..Default::default() };
-        let feed = Some(format!("https://www.youtube.com/feeds/videos.xml?channel_id={id}"));
+        let link = format!("https://www.youtube.com/feeds/videos.xml?channel_id={id}");
+        let feed = Some(link.clone());
         assert_eq!(feed_of("https://www.youtube.com/@k/videos", "", &by, false), feed);
         assert_eq!(feed_of("https://www.youtube.com/@k/videos", id, &By::default(), false), feed);
         assert_eq!(feed_of("https://vimeo.com/@k", id, &by, false), None);
         let list = feed_of("https://www.youtube.com/playlist?list=PLabcdefghijkl", id, &by, true).unwrap();
         assert!(list.ends_with("?playlist_id=PLabcdefghijkl"));
         assert_eq!(of_feed(&list).unwrap(), "https://www.youtube.com/playlist?list=PLabcdefghijkl");
-        assert_eq!(of_feed(&feed.unwrap()).unwrap(), format!("https://www.youtube.com/channel/{id}/videos"));
+        assert_eq!(of_feed(&link).unwrap(), format!("https://www.youtube.com/channel/{id}/videos"));
     }
 
     fn page(json: &str) -> Page {

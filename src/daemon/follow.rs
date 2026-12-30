@@ -924,7 +924,7 @@ echo ']}'
 
         async fn start(&self, f: impl FnOnce(&mut Add)) -> View {
             let output = self.out("").display().to_string();
-            let mut add = Add { link: "https://x.example/playlist/K".into(), output, ..Default::default() };
+            let mut add = Add { link: "http://127.0.0.1:9/playlist/K".into(), output, ..Default::default() };
             f(&mut add);
             self.follow(Ask::Add(Box::new(add))).await.unwrap().remove(0)
         }
@@ -1085,7 +1085,7 @@ echo ']}'
         let c = Channel::new().await;
         c.has("1");
         let one = c.start(|_| ()).await;
-        let two = c.start(|a| a.link = "https://x.example/playlist/L".into()).await;
+        let two = c.start(|a| a.link = "http://127.0.0.1:9/playlist/L".into()).await;
         let other = c.start(|a| a.link = "https://other.example/playlist/M".into()).await;
         let asked = || fs::read_to_string(c.dir.path().join("asked")).unwrap().lines().count();
         let (before, bot) = (asked(), c.dir.path().join("bot"));

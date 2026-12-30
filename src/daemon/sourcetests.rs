@@ -111,7 +111,7 @@ async fn a_channels_feed_saves_the_heavier_check() {
     let rig = sources().await;
     let now = Arc::new(Mutex::new(youtube_feed(&["new"])));
     let srv = feed_server(now.clone()).await;
-    let add = Add { link: "https://x.example/playlist/K".into(), output: rig.out("").display().to_string(), ..Default::default() };
+    let add = Add { link: "http://127.0.0.1:9/playlist/K".into(), output: rig.out("").display().to_string(), ..Default::default() };
     let id = rig.follows(Ask::Add(Box::new(add))).await.remove(0).id;
     rig.follow_now().await;
     let look = async || {

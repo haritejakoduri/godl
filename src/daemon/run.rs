@@ -471,7 +471,10 @@ impl Daemon {
                     args.extend(song);
                 }
             }
-            Err(e) if j.options.part.is_some() => return Err(e.context("only a part of a video needs ffmpeg")),
+            // yt-dlp finds an installed one by itself.
+            Err(e) if j.options.part.is_some() && paths::look_path("ffmpeg").is_none() => {
+                return Err(e.context("only a part of a video needs ffmpeg"));
+            }
             Err(e) => emit(&format!("warning: {e:#} — separately downloaded video/audio streams won't be merged")),
         }
         Ok(args)

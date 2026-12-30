@@ -199,7 +199,7 @@ fn pause_restart_resume_purge() {
     rig.wait("completed");
     assert_eq!(fs::read(rig.path("slow.bin")).unwrap(), content);
 
-    assert_eq!(rig.ok(&["remove", "--purge", &id]), format!("Removed {id} and deleted its downloaded file(s)\n"));
+    assert_eq!(rig.ok(&["remove", "--purge", &id]), format!("Removed {id}; what it downloaded is in the Trash\n"));
     assert!(!rig.path("slow.bin").exists());
     assert!(rig.ok(&["list"]).starts_with("No jobs yet."));
 }

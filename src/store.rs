@@ -401,8 +401,6 @@ pub struct Settings {
     pub look_up_names: bool,
     /// The user's own key for films (TMDB).
     pub film_key: String,
-    /// "" goes by the device, else "en", "te" or "hi".
-    pub language: String,
 }
 
 impl Default for Settings {
@@ -455,7 +453,6 @@ impl Default for Settings {
             clean_days: 7,
             look_up_names: false,
             film_key: String::new(),
-            language: String::new(),
         }
     }
 }
@@ -510,7 +507,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 46] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 45] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -558,7 +555,6 @@ impl Settings {
             ("clean_days", &mut self.clean_days),
             ("look_up_names", &mut self.look_up_names),
             ("film_key", &mut self.film_key),
-            ("language", &mut self.language),
         ]
     }
 }

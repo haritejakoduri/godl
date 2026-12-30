@@ -62,9 +62,6 @@ impl Daemon {
         if !(0..=1000).contains(&s.min_free) || !(1..=365).contains(&s.clean_days) {
             bail!("up to 1000 GB can be kept free, and watched films 1 to 365 days");
         }
-        if !matches!(&s.language[..], "" | "en" | "te" | "hi") {
-            bail!("godl doesn’t speak {:?} yet", s.language);
-        }
         for (kind, dir) in &s.sort_folders {
             if !kinds::is_kind(kind) || !(dir.is_empty() || Path::new(dir).is_absolute()) {
                 bail!("{dir:?} can't be the folder for {kind:?}");

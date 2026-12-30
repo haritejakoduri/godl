@@ -714,7 +714,9 @@ fills up as it comes in.
   What waits says why, and can be started anyway.
 - **Once it's here.** ZIP, RAR and 7z files can be unpacked, and each kind
   of file put in a folder of its own. Both are off until you turn them on.
-- **Saved where you are.** On a phone or a computer without godl, *Save it
+- **Saved where you are.** On a phone or a computer without godl, *Save to
+  device* on a finished download puts it on that device: several files as
+  one zip, or a single one by pressing it in the list. *Save it
   on this device too* in the settings has the browser save what you started
   there as soon as it's ready, while the page is open. It's each browser's
   own choice, and off until you turn it on.

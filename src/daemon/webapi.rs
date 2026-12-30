@@ -674,10 +674,20 @@ async fn save_list(State(w): This, Path(id): Path<String>) -> Reply {
     Ok(json(json!({ "ready": ready, "count": files.len(), "files": all })))
 }
 
-/// One of those, for the browser to keep as a file of its own.
+/// One of those, for the browser to keep as a file of its own, or with
+/// `all` every one of them, as a zip if they're several.
 async fn save_file(State(w): This, Path(id): Path<String>, Query(q): Params, method: Method, headers: HeaderMap) -> Reply {
-    let name = q.get("file").map_or("", |n| n);
-    let found = saves(&w.d, &id).await.or_status(NOT_FOUND)?.into_iter().find(|f| f.name == name);
+    let mut files = saves(&w.d, &id).await.or_status(NOT_FOUND)?;
+    if q.contains_key("all") && files.len() > 1 {
+        let name = w.d.job(&id).or_status(NOT_FOUND)?.name();
+        if method == Method::HEAD {
+            return Ok([(header::CONTENT_TYPE, "application/zip")].into_response());
+        }
+        let on_disk = files.into_iter().filter_map(|f| if let Origin::Disk(p) = f.from { Some((f.name, p)) } else { None });
+        return Ok(fileserver::zip_of(name.strip_suffix(".zip").unwrap_or(&name), on_disk.collect()));
+    }
+    let name = if q.contains_key("all") { files.first().map(|f| f.name.clone()) } else { q.get("file").cloned() }.unwrap_or_default();
+    let found = files.iter().position(|f| f.name == name).map(|i| files.swap_remove(i));
     let Some(Playable { from: Origin::Disk(path), .. }) = found else {
         return Err(anyhow!("that file isn't there any more")).or_status(NOT_FOUND);
     };

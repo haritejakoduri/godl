@@ -1447,10 +1447,11 @@ function renderDetail() {
   set(D, 'line', line, (v) => ($('d-line').textContent = v));
   set(D, 'error', j.status === 'failed' ? whyFailed(j) : '', (v) => { $('d-error').textContent = v; $('d-error').hidden = !v; });
 
-  const step = nextStep(j), opens = phoneFile(j), shares = phoneFiles(j).length > 0, plays = playable(j, D.data && D.data.files);
-  set(D, 'acts', [j.status, step && step.join(), opens, shares, plays, unseen(j) > 0, mine.list.length > 0].join('|'), () => {
+  const step = nextStep(j), opens = phoneFile(j), shares = phoneFiles(j).length > 0, plays = playable(j, D.data && D.data.files), saves = elsewhere() && ready(j);
+  set(D, 'acts', [j.status, step && step.join(), opens, shares, plays, saves, unseen(j) > 0, mine.list.length > 0].join('|'), () => {
     const acts = [];
     if (plays) acts.push(act(unseen(j) ? 'Go on' : kind === 'note' ? 'Play' : ready(j) ? 'Watch' : 'Watch now', 'play', () => play(now())));
+    if (saves) { const b = act('Save to device', 'download', () => saveHere(id)); b.title = 'Save it on this device'; acts.push(b); }
     if (opens) acts.push(act('Open', 'open', () => openFile(phoneFile(now()))));
     if (shares) acts.push(act('Share', 'share', () => shareFiles(phoneFiles(now()))));
     if (step && j.status !== 'canceled') acts.push(act(step[1], step[2] === 'play' && plays ? 'download' : step[2], () => jobAction([id], step[0])));
@@ -1589,7 +1590,7 @@ function fileText(f, off) {
 // is given, which hears of every one that's changed, or opened by `open`.
 // Torrents hold them in any order; by name they can be found. Updated in
 // place: there can be thousands, asked for every two seconds.
-function fileList(choose, open) {
+function fileList(choose, open, sign) {
   const where = el('p', { class: 'f-in' }), ul = el('ul', { class: 'files' });
   let rows = [], files = [], order = [], paths = [], anchor = null, dir = '', shown = null;
   const more = growing('li', () => shown && list.show(...shown));
@@ -1607,7 +1608,7 @@ function fileList(choose, open) {
       });
     }
     const what = el('div', {}, name, text, bar);
-    const inner = open ? el('button', { type: 'button', onclick: () => open(files[i]) }, what, icon('open'))
+    const inner = open ? el('button', { type: 'button', onclick: () => open(files[i]) }, what, icon(sign))
       : box ? el('label', {}, box, tick(), what) : el('div', {}, what);
     return { li: el('li', { class: 'file' }, inner), box, text, bar, last: {} };
   };
@@ -1666,11 +1667,11 @@ function renderFiles() {
   if (live) files.forEach((f) => { if (D.picks.has(f.index)) want(f, D.picks.get(f.index)); });
 
   // Built once for each of these, then only filled in.
-  const opens = !choosing && inApp() && j.status === 'completed';
-  const kind = [D.id, choosing, !!D.choice, others, opens].join();
+  const opens = !choosing && inApp() && j.status === 'completed', saves = !choosing && !j.unpacked && elsewhere() && ready(j);
+  const kind = [D.id, choosing, !!D.choice, others, opens, saves].join();
   if (box.dataset.kind !== kind || !box.children.length) {
     box.dataset.kind = kind;
-    const list = fileList(choosing ? (f, v) => (f ? want(f, v) : renderFiles()) : null, opens ? (f) => openFile(j.output + '/' + f.path) : null);
+    const list = fileList(choosing ? (f, v) => (f ? want(f, v) : renderFiles()) : null, opens ? (f) => openFile(j.output + '/' + f.path) : saves ? (f) => saveHere(j.id, f.path) : null, saves ? 'download' : 'open');
     const all = (v) => () => { D.view.files.forEach((f) => D.view.want(f, v)); renderFiles(); };
     const sum = el('strong');
     const head = el('div', { class: 'f-head' }, sum,

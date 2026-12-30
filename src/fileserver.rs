@@ -476,9 +476,26 @@ async fn zip(place: Arc<Place>, body: Body) -> Response {
         (_, Some(dir)) => last(dir),
         _ => "godl-download".into(),
     };
+    zipped(&name, move |out| write_zip(&place, &chosen, dir.as_deref(), out))
+}
+
+/// These files as one zip, each by the name it's to have in there.
+pub fn zip_of(name: &str, files: Vec<(String, PathBuf)>) -> Response {
+    zipped(name, move |out| {
+        let mut zip = zip::ZipWriter::new_stream(io::BufWriter::with_capacity(128 * 1024, out));
+        for (name, path) in files {
+            write_file(&mut zip, name, &path, &fs::metadata(&path)?)?;
+        }
+        zip.finish()?;
+        Ok(())
+    })
+}
+
+/// Sends a zip while it's being written.
+fn zipped(name: &str, write: impl FnOnce(Pipe) -> Result<()> + Send + 'static) -> Response {
     let (tx, mut rx) = mpsc::channel(4);
     tokio::task::spawn_blocking(move || {
-        if let Err(e) = write_zip(&place, &chosen, dir.as_deref(), Pipe(tx.clone())) {
+        if let Err(e) = write(Pipe(tx.clone())) {
             // Cuts the response short, so it doesn't pass for a whole one.
             let _ = tx.blocking_send(Err(io::Error::other(e)));
         }
@@ -564,6 +581,10 @@ fn add_to_zip<W: Write>(
     if !added.insert(name.clone()) {
         return Ok(());
     }
+    write_file(zip, name, path, &m)
+}
+
+fn write_file<W: Write>(zip: &mut zip::ZipWriter<zip::write::StreamWriter<W>>, name: String, path: &Path, m: &fs::Metadata) -> Result<()> {
     // What gets shared is mostly video and pictures, which don't shrink.
     let mut opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(m.len() >= u32::MAX as u64);
     if let Some(t) = m.modified().ok().and_then(dos_time) {

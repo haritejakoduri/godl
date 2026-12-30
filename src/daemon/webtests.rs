@@ -613,6 +613,11 @@ async fn a_finished_download_is_saved_by_the_browser() {
     let r = get("a b.zip").await;
     assert_eq!(r.headers()["content-disposition"], "attachment; filename*=UTF-8''a%20b%2Ezip");
     assert_eq!(r.text().await.unwrap(), "a b.zip");
+    // Of one there's no zip to make.
+    let url = format!("{}/api/jobs/z/save?all=1", b.base);
+    let r = reqwest::Client::new().get(url).header("cookie", &b.cookie).send().await.unwrap();
+    assert_eq!(r.headers()["content-disposition"], "attachment; filename*=UTF-8''a%20b%2Ezip");
+    assert_eq!(r.text().await.unwrap(), "a b.zip");
     for bad in ["../../data.db", "/etc/passwd", "", "a b/1.txt"] {
         assert_eq!(get(bad).await.status(), 404, "{bad}");
     }
@@ -620,6 +625,21 @@ async fn a_finished_download_is_saved_by_the_browser() {
     std::fs::remove_file(rig.out("a b.zip")).unwrap();
     assert_eq!(list().await.1["count"], 2);
     assert_eq!(get("a b/2.txt").await.text().await.unwrap(), "a b/2.txt");
+    // Several at once are one file, and the browser may ask about it first.
+    let all = async |method: reqwest::Method| {
+        let r = reqwest::Client::new().request(method, format!("{}/api/jobs/z/save?all=1", b.base)).header("cookie", &b.cookie);
+        let r = r.send().await.unwrap();
+        (r.status().as_u16(), r.headers().clone(), r.bytes().await.unwrap())
+    };
+    let (status, _, body) = all(reqwest::Method::HEAD).await;
+    assert!(status == 200 && body.is_empty());
+    let (_, headers, body) = all(reqwest::Method::GET).await;
+    assert!(headers["content-disposition"].to_str().unwrap().contains("\"a b.zip\""), "{headers:?}");
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(body)).unwrap();
+    let mut names: Vec<_> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["a b/1.txt", "a b/2.txt"]);
+    assert_eq!(std::io::read_to_string(zip.by_name("a b/2.txt").unwrap()).unwrap(), "a b/2.txt");
     for i in 0..30 {
         put(&format!("a b/more {i}.txt"));
     }

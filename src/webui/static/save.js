@@ -128,6 +128,22 @@ async function saveReady() {
   } finally { S.busy = false; }
 }
 
+// By hand, whatever is chosen above: all of a download, or one file of it.
+// Several come as one zip, as phones only take one at a time.
+async function saveHere(id, file) {
+  const to = 'api/jobs/' + encodeURIComponent(id) + '/save?' + (file ? 'file=' + encodeURIComponent(file) : 'all=1');
+  let r;
+  // What went wrong would otherwise be saved in its place, or take the page's.
+  try { r = await fetch(to, { method: 'HEAD' }); } catch { toast('Can’t reach godl. Is it still running?', true); return; }
+  if (!r.ok) { toast(r.status === 404 ? 'It’s no longer where godl saved it' : 'It couldn’t be saved. Open this page anew and try again.', true); return; }
+  if (!file && S.jobs[id] === 1) changeSaves(() => (S.jobs[id] = 2));
+  const a = el('a', { href: to, download: '', hidden: true });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  toast(/iPhone|iPad/.test(navigator.userAgent) ? 'Your browser may ask first. Then it’s in the Files app, under Downloads.' : 'It’s on its way to this device. Look in your browser’s downloads.');
+}
+
 let first = true;
 onFeed.push(() => {
   if (!elsewhere()) return;

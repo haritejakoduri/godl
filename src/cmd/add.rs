@@ -2,7 +2,8 @@
 
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, IsTerminal, Write},
+    sync::Arc,
     time::Duration,
 };
 
@@ -10,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use futures_util::StreamExt;
 
-use super::{FormatFlags, RequestFlags, interrupted, or_interrupted, out};
+use super::{FormatFlags, RequestFlags, interrupted, or_interrupted, out, sure};
 use crate::{
     browsers,
     daemon::{
@@ -18,9 +19,9 @@ use crate::{
         protocol::{Cmd, Request, Response},
         ytdlp_auth_args,
     },
-    folders, format, jobreq, jsruntime, limiter, proxy,
+    folders, format, jobreq, jsruntime, limiter, proxy, remote,
     reqhdr::HeaderSet,
-    social,
+    series, social,
     store::{JobOptions, JobStatus, VIA_P2P, VIA_TORBOX},
     torrent::Selection,
     urlname::{self, Playlist},
@@ -34,11 +35,33 @@ struct Links {
     /// Read links from this file, one per line ("-" for stdin); blank lines and # comments are skipped
     #[arg(short, long, value_name = "FILE", default_value = "", hide_default_value = true)]
     input_file: String,
+    /// Take brackets such as [01-50] in a link as they are; otherwise they stand for a link each, up to 1000
+    #[arg(long)]
+    as_is: bool,
 }
 
 impl Links {
-    /// One link, or any number along with -i.
+    /// Each link there is once ranges are written out.
     fn all(&self) -> Result<Vec<String>> {
+        let given = self.given()?;
+        if self.as_is {
+            return Ok(given);
+        }
+        let mut all = vec![];
+        for link in given {
+            match series::links(&link)? {
+                Some(some) => {
+                    println!("{} links: {} … {}", some.len(), remote::shown(&some[0]), remote::shown(&some[some.len() - 1]));
+                    all.extend(some);
+                }
+                None => all.push(link),
+            }
+        }
+        Ok(all)
+    }
+
+    /// One link, or any number along with -i.
+    fn given(&self) -> Result<Vec<String>> {
         let mut all = self.links.clone();
         if self.input_file.is_empty() {
             if all.len() != 1 {
@@ -92,7 +115,7 @@ async fn start(reqs: Vec<Request>) -> Result<()> {
     let total = reqs.len();
     let mut failed = 0;
     for req in reqs {
-        let (source, output) = (req.source.clone(), req.output.clone());
+        let (source, output) = (remote::shown(&req.source), req.output.clone());
         match (start_one(req).await, total) {
             (Ok(id), 1) => {
                 println!("Started job {id} -> {output}\nTrack it with \"godl status\" or \"godl list\".");
@@ -193,6 +216,24 @@ impl Url {
         }
         let to = save_to(self.output).await?;
         let mut reqs = vec![];
+        let keys = Arc::new(remote::Keys::own()?);
+        let (servers, mut files): (Vec<_>, Vec<_>) = files.into_iter().partition(|l| remote::is(l));
+        for link in servers {
+            match on_server(link, &keys).await? {
+                (link, None) => files.push(link),
+                (link, Some(names)) => {
+                    let one = |(source, output)| Request {
+                        source,
+                        output,
+                        concurrency: 1,
+                        limit_rate,
+                        options: options.clone(),
+                        ..Request::new(Cmd::AddUrl)
+                    };
+                    reqs.extend(jobreq::from_folder(&link, &names, &to)?.into_iter().map(one));
+                }
+            }
+        }
         if !videos.is_empty() {
             let output = folder(&jobreq::video_dir(&to)?)?;
             reqs.extend(videos.into_iter().map(|source| Request {
@@ -213,6 +254,40 @@ impl Url {
             bail!("{lists} link(s) lead to TV channels and weren't downloaded");
         }
         Ok(())
+    }
+}
+
+/// What an FTP or SFTP link leads to: a file, or a folder with these files.
+/// The login it needs is asked for, and put in the link for the daemon.
+async fn on_server(mut link: String, keys: &Arc<remote::Keys>) -> Result<(String, Option<Vec<String>>)> {
+    loop {
+        match remote::look(&link, keys).await {
+            Ok(remote::Look::File(_)) => return Ok((link, None)),
+            Ok(remote::Look::Folder(..)) => {
+                let files = remote::files(&link, keys).await?;
+                println!("{} files in {}", files.len(), remote::shown(&link));
+                return Ok((link, Some(files)));
+            }
+            Err(e) if e.is::<remote::NeedsLogin>() && std::io::stdin().is_terminal() => {
+                eprintln!("{}: {e}", remote::shown(&link));
+                eprint!("Username: ");
+                std::io::stderr().flush()?;
+                let mut user = String::new();
+                std::io::stdin().read_line(&mut user)?;
+                if user.trim().is_empty() {
+                    return Err(e);
+                }
+                link = remote::with_login(&link, user.trim(), &rpassword::prompt_password("Password: ")?)?;
+            }
+            Err(e) if e.is::<remote::NewKey>() => {
+                eprintln!("{e}.");
+                if !sure("Accept the new key?")? {
+                    bail!("{} wasn't downloaded", remote::shown(&link));
+                }
+                keys.forget(&link)?;
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 

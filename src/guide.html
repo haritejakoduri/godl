@@ -306,6 +306,15 @@ godl url https://example.com/big.iso -o ~/isos/big.iso <span class="c"># choose 
 godl url https://example.com/big.iso -c 8 <span class="c"># 8 pieces at once, not 4</span>
 godl url https://example.com/big.iso -R 2M <span class="c"># no faster than 2 MiB a second</span>
 godl url -i links.txt -o ~/Downloads/batch <span class="c"># a file with a link on each line, into one folder</span></pre></div>
+<h3>Many files with a number in their name</h3>
+<p>Write the first and the last number in brackets: <code>https://example.com/photo[01-50].jpg</code> stands for 50 files, and godl says which before you add them. <code>[a-f]</code> goes through letters, and <code>[0-100:10]</code> takes every tenth. If the brackets are part of the name, turn <b>Numbered files</b> off.</p>
+<div class="term"><pre>godl url "https://example.com/photo[01-50].jpg"
+godl url "https://example.com/a[1-2].jpg" --as-is <span class="c"># the brackets belong to the name</span></pre></div>
+<h3>From an FTP or SFTP server</h3>
+<p>Paste the link as for any download. If the server wants a username and a password, godl asks once and keeps them with its other passwords, never in the list. A link to a folder shows its files, for you to tick.</p>
+<p>An SFTP server has a key of its own. Should it ever show another one, godl doesn’t connect and tells you. Choose <b>Trust the server’s new key</b> only if whoever runs it says that it was changed.</p>
+<div class="term"><pre>godl url sftp://alice@nas.home/films/holiday.mkv
+godl url ftp://ftp.example.com/pub/photos/ <span class="c"># the whole folder</span></pre></div>
 <h3>Check that it’s whole</h3>
 <p>Some sites give a SHA-256 checksum, a long code that only the right file has. Put it into <b>SHA-256 checksum</b> under <b>More options</b>. If the file turns out to be another, godl says so and deletes it.</p>
 <div class="term"><pre>godl url https://example.com/big.iso --sha256 &lt;64-character-checksum&gt;</pre></div>
@@ -384,6 +393,8 @@ godl torrent &lt;magnet&gt; --p2p <span class="c"># directly, even if TorBox is 
 <ul>
 <li><b>Pause all</b> stops everything at once, when you need the connection for something else. <b>Resume all</b> goes on.</li>
 <li>If only a few may run at the same time, the others wait. <b>Start now</b> lets one go right away.</li>
+<li><b>Next</b> puts one that waits before all others. On a computer you can also drag them, or press <kbd>Alt</kbd> with <kbd>↑</kbd> or <kbd>↓</kbd>.</li>
+<li>Under <b>When everything is done</b>, the computer can <b>Sleep</b> or <b>Shut down</b>, for this time only. You have 60 seconds to stop it.</li>
 <li>One that waits for Wi-Fi or a time says so. <b>Start now anyway</b> doesn’t wait for it.</li>
 <li>One that failed says why. <b>Try again</b> goes on with what’s already here.</li>
 <li>A dot marks what you haven’t opened yet.</li>
@@ -396,8 +407,13 @@ godl torrent &lt;magnet&gt; --p2p <span class="c"># directly, even if TorBox is 
 </div></div>
 <h3>Find things, and tidy up</h3>
 <p>Search with the glass at the top, or the <kbd>/</kbd> key. The menu beside it changes the order, shows only some of the list, or lets you <b>Select</b> several, to pause or remove them together. On a phone, hold your finger on one instead. On a computer, click with <kbd>Shift</kbd> held.</p>
-<p><b>Remove</b> asks first: <b>Remove from the list</b> keeps the files, <b>Remove and delete the files</b> doesn’t.</p>
+<p><b>Remove</b> asks first: <b>Remove from the list</b> keeps the files, <b>Remove and delete the files</b> puts them in the Recycle Bin or Trash of the computer. Where there’s none, as on a phone or a network drive, they’re gone for good, and godl tells you before.</p>
 <p>Open a download to see where it’s from, where it’s saved, and every file in it. Its own menu can <b>Copy the link</b>, <b>Start over</b>, or <b>Download again</b>.</p>
+<ul>
+<li><b>Rename</b> gives it another name, and its file too. One that’s still coming gets it at the end.</li>
+<li><b>New link</b> is for one that stopped because its link has expired: paste a fresh one, and it goes on where it was. If it can’t, godl says why and asks before it starts over.</li>
+<li><b>Show in folder</b> opens the file manager, on the computer godl runs on.</li>
+</ul>
 <h3>In a terminal</h3>
 <div class="term"><pre>godl list <span class="c"># all of them, each with its job ID</span>
 godl pause &lt;job-id&gt;
@@ -407,7 +423,12 @@ godl resume --all
 godl retry &lt;job-id&gt; <span class="c"># from the beginning</span>
 godl cancel &lt;job-id&gt;
 godl remove &lt;job-id&gt; <span class="c"># off the list; the files stay</span>
-godl remove &lt;job-id&gt; --purge <span class="c"># and the files go, too</span></pre></div>
+godl remove &lt;job-id&gt; --purge <span class="c"># and the files go, too</span>
+godl next &lt;job-id&gt; <span class="c"># before the others that wait</span>
+godl rename &lt;job-id&gt; "Holiday film"
+godl new-link &lt;job-id&gt; &lt;link&gt; <span class="c"># go on from a fresh link</span>
+godl show &lt;job-id&gt; <span class="c"># in the file manager</span>
+godl when-done sleep <span class="c"># or shutdown, or nothing</span></pre></div>
 <p>What <code>godl list</code> calls them:</p>
 <dl class="short">
 <div><dt>queued</dt><dd>Waiting for its turn, its time or Wi-Fi.</dd></div>
@@ -607,6 +628,7 @@ godl web --off</pre></div>
 <div><dt><b>Proxy</b></dt><dd>An HTTP or SOCKS5 proxy, such as <code>socks5://name:password@host:1080</code>, for everything or only for the sites you name. <b>Try it</b> says whether it works. What’s at home never goes through it. Torrents only go through SOCKS5; with another kind they wait.</dd></div>
 <div><dt><b>Go easy on video sites</b></dt><dd>So that YouTube and others don’t block you: a few videos at once from each, a short break between them, and only so many in an hour. The rest waits and goes on by itself. One you start by hand doesn’t wait.</dd></div>
 <div><dt><b>Sign in to video sites with</b></dt><dd>A browser on this computer, for <a href="#social">videos only you can see</a>.</dd></div>
+<div><dt><b>Open magnet links and torrents in godl</b></dt><dd>On Windows and Linux: a click on a magnet link or a <code>.torrent</code> file then opens godl’s page with it filled in. Whichever program had them before gets them back when you turn this off.</dd></div>
 <div><dt><b>Update godl automatically</b></dt><dd>In the Android app: see <a href="#update">Stay up to date</a>.</dd></div>
 <div><dt><b>Open this from my other devices</b></dt><dd>For <a href="#phone">phones and other computers</a>.</dd></div>
 <div><dt><b>Turn this page off</b></dt><dd><code>godl web</code> turns it on again.</dd></div>

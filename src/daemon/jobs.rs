@@ -309,11 +309,17 @@ impl Daemon {
     /// Takes a job off the list, and with `purge` its files off the disk.
     /// Answers with the job as it was.
     pub(super) async fn remove(&self, id: &str, purge: bool) -> Result<Job> {
+        self.remove_if(id, purge, true).await
+    }
+
+    /// The same, but unless the user is `sure` nothing's deleted for good
+    /// that they could want back.
+    pub(super) async fn remove_if(&self, id: &str, purge: bool, sure: bool) -> Result<Job> {
         self.job(id)?;
         self.halt(id).await;
         let job = self.job(id)?;
         if purge {
-            disk::wait(|| delete_files(&job));
+            disk::wait(|| self.put_away(&job, sure))?;
         }
         if let Some(forget) = self.forget_torbox(&job) {
             tokio::spawn(forget);
@@ -334,7 +340,7 @@ pub(super) fn start_over(job: &mut Job) {
     job.resume_offset = 0;
     (job.options.fresh, job.options.ended) = (false, 0);
     job.options.watched.clear();
-    job.options.again = false;
+    (job.options.again, job.options.turn) = (false, 0);
     job.error_msg.clear();
     job.status = JobStatus::Queued;
     if matches!(job.kind, JobType::Url | JobType::WebDav) {

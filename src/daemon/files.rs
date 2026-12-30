@@ -34,6 +34,25 @@ pub(super) fn entries(files: Vec<FileInfo>) -> Vec<FileEntry> {
     files.into_iter().enumerate().map(entry).collect()
 }
 
+/// Saves a .torrent under a name of its own among godl's files.
+pub(crate) fn keep_torrent(data_dir: &Path, name: &str, data: &[u8]) -> Result<PathBuf> {
+    if data.first() != Some(&b'd') {
+        bail!("that isn't a .torrent file");
+    }
+    let safe = |c: char| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' };
+    let name: String = paths::base_name(name).chars().map(safe).collect();
+    let name = match name.trim_matches(['.', '_']) {
+        "" => "upload",
+        n => n.trim_end_matches(".torrent"),
+    };
+    let dir = data_dir.join("uploads");
+    paths::create_private_dir(&dir)?;
+    // The same one again is the same file.
+    let path = dir.join(format!("{}-{name}.torrent", hex::encode(&Sha256::digest(data)[..4])));
+    paths::write_private(&path, data)?;
+    Ok(path)
+}
+
 impl Daemon {
     /// Fetches a .torrent that's on the web and returns its path. Any other
     /// source is returned as it is.
@@ -56,20 +75,17 @@ impl Daemon {
     /// Saves a .torrent that isn't a file on this machine, and returns the
     /// path to add it by.
     pub(super) fn keep_torrent(&self, name: &str, data: &[u8]) -> Result<String> {
-        if data.first() != Some(&b'd') {
-            bail!("that isn't a .torrent file");
+        Ok(paths::to_string(&keep_torrent(&self.data_dir, name, data)?))
+    }
+
+    /// The path of one that's been saved so already, by its name alone:
+    /// that may come from anywhere.
+    pub(super) fn kept_torrent(&self, name: &str) -> Result<String> {
+        let path = self.data_dir.join("uploads").join(name);
+        let own = name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) && !name.starts_with('.');
+        if !own || !name.ends_with(".torrent") || !path.is_file() {
+            bail!("godl has no such .torrent file");
         }
-        let safe = |c: char| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' };
-        let name: String = paths::base_name(name).chars().map(safe).collect();
-        let name = match name.trim_matches(['.', '_']) {
-            "" => "upload",
-            n => n.trim_end_matches(".torrent"),
-        };
-        let dir = self.data_dir.join("uploads");
-        paths::create_private_dir(&dir)?;
-        // The same one again is the same file.
-        let path = dir.join(format!("{}-{name}.torrent", hex::encode(&Sha256::digest(data)[..4])));
-        paths::write_private(&path, data)?;
         Ok(paths::to_string(&path))
     }
 
@@ -192,7 +208,7 @@ pub(super) fn walk(root: &Path, found: &mut Vec<(PathBuf, i64)>) {
 }
 
 /// Where a job's downloaded files are.
-pub(super) fn roots(job: &Job) -> Vec<PathBuf> {
+pub(crate) fn roots(job: &Job) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = match job.kind {
         JobType::Url => vec![job.output.clone().into()],
         JobType::Torrent => job.resolved_paths.iter().map(|p| Path::new(&job.output).join(p)).collect(),

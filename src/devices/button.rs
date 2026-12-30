@@ -251,5 +251,7 @@ mod tests {
         }
         assert_eq!(manifest["permissions"], serde_json::json!(["activeTab", "contextMenus", "scripting", "storage"]));
         assert_eq!(manifest["host_permissions"], serde_json::json!(["http://127.0.0.1/*"]));
+        // Among the others, it'd turn the extension off till that's been agreed to.
+        assert_eq!(manifest["optional_permissions"], serde_json::json!(["downloads"]));
     }
 }

@@ -3,7 +3,7 @@
 //! resume from a saved offset or a chunk sidecar file.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -23,7 +23,7 @@ use crate::{
     disk, ghrelease,
     httpx::{self, Body, Transfer},
     limiter::{self, Limiter},
-    paths,
+    paths, remote,
     reqhdr::HeaderSet,
 };
 
@@ -46,16 +46,23 @@ pub struct Options {
     /// Expected hex digest, checked once at the end. Empty to skip.
     pub sha256: String,
     pub headers: Option<Arc<HeaderSet>>,
+    /// For links to FTP and SFTP servers.
+    pub keys: Option<Arc<remote::Keys>>,
+    /// Told what the server calls this very file (its ETag), before any of
+    /// it arrives.
+    pub tagged: Option<TaggedFn>,
 }
 
+pub type TaggedFn = Arc<dyn Fn(&str) + Send + Sync>;
+
 impl Options {
-    fn report(&self, done: i64, total: i64) {
+    pub(crate) fn report(&self, done: i64, total: i64) {
         if let Some(p) = &self.progress {
             p(done, total);
         }
     }
 
-    async fn throttle(&self, n: usize) {
+    pub(crate) async fn throttle(&self, n: usize) {
         limiter::wait_all(n, [self.limiter.as_deref(), self.global_limiter.as_deref()]).await;
     }
 
@@ -94,30 +101,7 @@ const SIDECAR_INTERVAL: Duration = Duration::from_secs(1);
 struct RangeIgnored;
 
 pub async fn run(cancel: &CancellationToken, opt: &Options) -> Outcome {
-    let started = async {
-        let client = Transfer::for_job()?;
-        let (ranges, total) = probe(&client, opt).await?;
-        Ok((client, ranges, total))
-    };
-    let (client, ranges, total) = match cancel.run_until_cancelled(started).await {
-        None => return Outcome::failed(opt.start_offset, Canceled.into()),
-        Some(Err(e)) => return Outcome::failed(0, e),
-        Some(Ok(v)) => v,
-    };
-
-    let mut out = if opt.concurrency > 1 && ranges && total > 0 {
-        let out = run_chunked(cancel, &client, opt, total).await;
-        if out.result.as_ref().is_err_and(|e| e.is::<RangeIgnored>()) {
-            // What the chunks wrote is garbage; start over as one stream.
-            remove(&sidecar_path(&opt.output));
-            run_single(cancel, &client, &Options { start_offset: 0, ..opt.clone() }, false, total).await
-        } else {
-            out
-        }
-    } else {
-        run_single(cancel, &client, opt, ranges, total).await
-    };
-
+    let mut out = if remote::is(&opt.url) { remote::run(cancel, opt).await } else { run_web(cancel, opt).await };
     if out.result.is_ok() && !opt.sha256.is_empty() {
         let (path, want) = (opt.output.clone(), opt.sha256.clone());
         let checked = tokio::task::spawn_blocking(move || verify_checksum(&path, &want)).await;
@@ -128,6 +112,42 @@ pub async fn run(cancel: &CancellationToken, opt: &Options) -> Outcome {
         }
     }
     out
+}
+
+async fn run_web(cancel: &CancellationToken, opt: &Options) -> Outcome {
+    let started = async {
+        let client = Transfer::for_job()?;
+        let found = probe(&client, opt).await?;
+        if let Some(tagged) = &opt.tagged {
+            tagged(&found.etag);
+        }
+        Ok((client, found.ranges, found.total))
+    };
+    let (client, ranges, total) = match cancel.run_until_cancelled(started).await {
+        None => return Outcome::failed(so_far(opt), Canceled.into()),
+        // What's here still is: the link may only have expired.
+        Some(Err(e)) => return Outcome::failed(so_far(opt), e),
+        Some(Ok(v)) => v,
+    };
+
+    if opt.concurrency > 1 && ranges && total > 0 {
+        let out = run_chunked(cancel, &client, opt, total).await;
+        if out.result.as_ref().is_err_and(|e| e.is::<RangeIgnored>()) {
+            // What the chunks wrote is garbage; start over as one stream.
+            remove(&sidecar_path(&opt.output));
+            run_single(cancel, &client, &Options { start_offset: 0, ..opt.clone() }, false, total).await
+        } else {
+            out
+        }
+    } else {
+        run_single(cancel, &client, opt, ranges, total).await
+    }
+}
+
+/// What an earlier attempt left here.
+fn so_far(opt: &Options) -> i64 {
+    let saved = disk::wait(|| fs::read(sidecar_path(&opt.output))).ok().and_then(|d| serde_json::from_slice::<Sidecar>(&d).ok());
+    saved.map_or(opt.start_offset, |s| s.chunks.iter().map(|c| c.done).sum())
 }
 
 /// A whole-file digest can't say which part is bad, so a mismatch means
@@ -143,21 +163,31 @@ fn verify_checksum(path: &Path, want: &str) -> Result<()> {
     Ok(())
 }
 
+/// What the server says about a file.
+struct Probed {
+    ranges: bool,
+    total: i64,
+    etag: String,
+}
+
 /// Whether the server honors ranges, and the total size (-1 if unknown):
 /// HEAD first, then a one-byte GET for servers that mishandle HEAD.
-async fn probe(client: &Transfer, opt: &Options) -> Result<(bool, i64)> {
+async fn probe(client: &Transfer, opt: &Options) -> Result<Probed> {
+    // A weak one stays the same though the bytes don't.
+    let etag = |r: &reqwest::Response| httpx::header(r, "etag").filter(|t| t.starts_with('"')).unwrap_or_default().to_string();
     if let Ok(r) = httpx::fetch(client, Method::HEAD, &opt.url, opt.headers.as_deref(), None).await
         && r.status().is_success()
     {
-        return Ok((httpx::header(&r, "accept-ranges") == Some("bytes"), httpx::content_length(&r)));
+        let ranges = httpx::header(&r, "accept-ranges") == Some("bytes");
+        return Ok(Probed { ranges, total: httpx::content_length(&r), etag: etag(&r) });
     }
     let r = opt.get(client, Some("bytes=0-0")).await?;
     match r.status() {
         StatusCode::PARTIAL_CONTENT => {
             let total = httpx::header(&r, "content-range").and_then(|v| v.rsplit_once('/')?.1.parse().ok());
-            Ok((true, total.unwrap_or(-1)))
+            Ok(Probed { ranges: true, total: total.unwrap_or(-1), etag: etag(&r) })
         }
-        StatusCode::OK => Ok((false, httpx::content_length(&r))),
+        StatusCode::OK => Ok(Probed { ranges: false, total: httpx::content_length(&r), etag: etag(&r) }),
         s => Err(httpx::refused(s)),
     }
 }
@@ -267,6 +297,90 @@ fn write_sidecar(path: &Path, s: &Sidecar) {
     if fs::write(&tmp, data).is_ok() && fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
     }
+}
+
+/// What's here of a file that another link is to go on with.
+pub struct Had<'a> {
+    pub done: i64,
+    /// -1 if nobody said.
+    pub total: i64,
+    pub etag: &'a str,
+    /// The link it had until now.
+    pub url: &'a str,
+}
+
+/// How much of what's here is held against what the new link leads to.
+const COMPARED: i64 = 64 * 1024;
+
+/// Whether the link in `opt` leads to the same file, and its server lets
+/// it go on. If not, why. An error means that the link leads nowhere.
+pub async fn goes_on(opt: &Options, had: &Had<'_>) -> Result<Option<String>> {
+    let found = match (&opt.keys, remote::is(&opt.url)) {
+        (Some(keys), true) => match remote::look(&opt.url, keys).await? {
+            remote::Look::File(total) => Probed { ranges: true, total, etag: String::new() },
+            remote::Look::Folder(..) => bail!("that link is to a folder"),
+        },
+        _ => probe(&Transfer::for_job()?, opt).await?,
+    };
+    if found.total >= 0 && had.total >= 0 && found.total != had.total {
+        let size = |n: i64| crate::format::bytes(n);
+        return Ok(Some(format!("It’s a different file: {} instead of {}.", size(found.total), size(had.total))));
+    }
+    let host = |u: &str| url::Url::parse(u).ok().and_then(|u| u.host_str().map(String::from));
+    // Two servers have a name each for the same file.
+    if !found.etag.is_empty() && !had.etag.is_empty() && found.etag != had.etag && host(&opt.url) == host(had.url) {
+        return Ok(Some("The file on the server has changed since.".into()));
+    }
+    if !found.ranges {
+        return Ok(Some("That server can’t go on from the middle of a file.".into()));
+    }
+    let Some((from, here)) = disk::wait(|| last_of(&opt.output, had.done)) else {
+        return Ok(Some("What was downloaded isn’t here any more.".into()));
+    };
+    let there = match &opt.keys {
+        Some(keys) if remote::is(&opt.url) => remote::piece(&opt.url, keys, from, here.len()).await?,
+        _ => {
+            let r = opt.get(&Transfer::for_job()?, Some(&format!("bytes={from}-{}", from + here.len() as i64 - 1))).await?;
+            match r.status() {
+                StatusCode::PARTIAL_CONTENT => {}
+                StatusCode::OK => return Ok(Some("That server can’t go on from the middle of a file.".into())),
+                s => return Err(httpx::refused(s)),
+            }
+            let (mut body, mut got) = (Body::new(r), vec![]);
+            while got.len() < here.len()
+                && let Some(data) = body.next().await?
+            {
+                got.extend_from_slice(&data);
+            }
+            got.truncate(here.len());
+            got
+        }
+    };
+    Ok((here != there).then(|| "It’s a different file: what’s in it isn’t the same.".into()))
+}
+
+/// The end of what's known to be here, and where that begins.
+fn last_of(output: &Path, done: i64) -> Option<(i64, Vec<u8>)> {
+    let saved = fs::read(sidecar_path(output)).ok().and_then(|d| serde_json::from_slice::<Sidecar>(&d).ok());
+    let (start, end) = match saved {
+        Some(s) => s.chunks.iter().rfind(|c| c.done > 0).map(|c| (c.start, c.start + c.done))?,
+        None => (0, done),
+    };
+    let from = start.max(end - COMPARED);
+    let mut here = vec![0; usize::try_from(end - from).ok().filter(|n| *n > 0)?];
+    let mut f = fs::File::open(output).ok()?;
+    io::Seek::seek(&mut f, io::SeekFrom::Start(from as u64)).ok()?;
+    io::Read::read_exact(&mut f, &mut here).ok()?;
+    Some((from, here))
+}
+
+/// Has what's here go on from another link. Whether it's in pieces.
+pub fn relink(output: &Path, url: &str) -> bool {
+    let path = sidecar_path(output);
+    let Some(mut s) = fs::read(&path).ok().and_then(|d| serde_json::from_slice::<Sidecar>(&d).ok()) else { return false };
+    s.url = url.into();
+    write_sidecar(&path, &s);
+    true
 }
 
 /// Splits the file into ranged requests written straight to their final

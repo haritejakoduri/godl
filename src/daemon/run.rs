@@ -26,7 +26,7 @@ use crate::{
     limiter::Limiter,
     paths, process,
     progress::Emit,
-    proxy, refusal, reqhdr, social,
+    proxy, refusal, remote, reqhdr, social,
     store::{Job, JobOptions, JobStatus, JobType},
     torrent::Selection,
     webdav,
@@ -87,8 +87,16 @@ impl Daemon {
         let progress = {
             let (d, id, rt) = (self.clone(), j.id.clone(), rt.clone());
             // Several pieces keep their place in a sidecar instead.
-            let single = j.concurrency <= 1;
+            let single = j.concurrency <= 1 || remote::is(&j.source);
             move |done, total| d.report(&id, &rt, done, total, single)
+        };
+        let tagged = {
+            let (d, id, before) = (self.clone(), j.id.clone(), j.options.etag.clone());
+            move |tag: &str| {
+                if tag != before {
+                    let _ = d.store.modify_job(&id, |j| j.options.etag = tag.into());
+                }
+            }
         };
         let out = downloader::run(
             &rt.cancel,
@@ -102,6 +110,8 @@ impl Daemon {
                 global_limiter: Some(limits.global),
                 sha256: j.sha256.clone(),
                 headers: Some(Arc::new(headers)),
+                keys: Some(self.keys.clone()),
+                tagged: Some(Arc::new(tagged)),
             },
         )
         .await;

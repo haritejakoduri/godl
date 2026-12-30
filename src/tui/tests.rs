@@ -496,6 +496,11 @@ fn removing_asks_first() {
     ui.shows("Remove “job1.bin” and delete its files?");
     assert_eq!(removed(ui.press("y")), ("job1".into(), true));
     assert_eq!(removed(ui.press("dy")), ("job1".into(), false));
+    ui.m.update(Msg::NoBin { ids: vec!["job1".into()], why: "There’s no bin there, so it would be gone for good.".into() });
+    ui.shows("Delete for good?");
+    assert!(ui.press("n").is_none());
+    ui.m.update(Msg::NoBin { ids: vec!["job1".into()], why: String::new() });
+    assert!(matches!(ui.press("y"), Some(Effect::ForGood(ids)) if ids == ["job1"]));
     assert!(ui.press("dD").is_none(), "that's asked about once more");
     assert_eq!(removed(ui.press("y")), ("job1".into(), true));
     assert!(ui.press("d\n").is_none());

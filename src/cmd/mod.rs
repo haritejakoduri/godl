@@ -89,6 +89,25 @@ enum Command {
     /// Remove a job from the list
     #[command(visible_alias = "rm", long_about = help::REMOVE)]
     Remove(jobs::Remove),
+    /// Rename a download and its file or folder
+    #[command(long_about = help::RENAME)]
+    Rename(jobs::Rename),
+    /// Have a waiting job start before the other ones
+    Next(jobs::Id),
+    /// Have a download that stopped part way go on from a fresh link
+    #[command(name = "new-link", long_about = help::NEW_LINK)]
+    NewLink(jobs::NewLink),
+    /// Accept an SFTP server's new key, and go on with the job that it stopped
+    #[command(long_about = help::TRUST)]
+    Trust(jobs::Id),
+    /// Show a job's file in the file manager
+    Show(jobs::Show),
+    /// Put the computer to sleep or shut it down once everything is downloaded, for this time only
+    #[command(name = "when-done", long_about = help::WHEN_DONE)]
+    WhenDone(jobs::WhenDone),
+    /// Add a magnet link or a .torrent file on godl's page
+    #[command(long_about = help::OPEN)]
+    Open(web::Open),
     /// List all jobs (active/paused/queued/completed/failed)
     List,
     /// Check for (and install) newer godl/yt-dlp/ffmpeg builds right now
@@ -277,6 +296,13 @@ async fn dispatch(c: Command) -> Result<()> {
         Command::Retry(j) => j.run().await,
         Command::Cancel(j) => j.run(Cmd::Cancel, "canceled").await,
         Command::Remove(a) => a.run().await,
+        Command::Rename(a) => a.run().await,
+        Command::Next(j) => j.next().await,
+        Command::NewLink(a) => a.run().await,
+        Command::Trust(j) => j.run(Cmd::TrustServer, "goes on").await,
+        Command::Show(a) => a.run().await,
+        Command::WhenDone(a) => a.run().await,
+        Command::Open(a) => a.run().await,
         Command::List => jobs::list().await,
         Command::Update => update::run().await,
         Command::Restart => {
@@ -325,6 +351,37 @@ async fn or_interrupted<T>(f: impl Future<Output = Result<T>>) -> Result<T> {
 /// where there's no terminal to ask on.
 fn prompt_password(prompt: &str, var: &str) -> Result<String> {
     rpassword::prompt_password(prompt).with_context(|| format!("reading password (pass --password or set {var} for non-interactive use)"))
+}
+
+/// Asks something only the user can say yes to. Without a terminal to ask
+/// on, that's a no.
+fn sure(question: &str) -> Result<bool> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return Ok(false);
+    }
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut said = String::new();
+    std::io::stdin().read_line(&mut said)?;
+    Ok(matches!(said.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+/// Sends a request, and once more if it's only done after a yes. `None`
+/// for a no.
+async fn call_or_ask(mut req: daemon::protocol::Request, yes: bool, question: &str) -> Result<Option<daemon::protocol::Response>> {
+    req.sure = yes;
+    match daemon::client::call(req.clone()).await {
+        Err(e) if e.is::<daemon::client::Asks>() => {
+            eprintln!("{e}");
+            if !sure(question)? {
+                return Ok(None);
+            }
+            req.sure = true;
+            daemon::client::call(req).await.map(Some)
+        }
+        r => r.map(Some),
+    }
 }
 
 /// The flag, or else the environment variable.

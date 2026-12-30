@@ -111,7 +111,7 @@ impl Daemon {
         self.running.lock().unwrap().get(id).cloned()
     }
 
-    /// Starts queued jobs, oldest first, for as long as there's room.
+    /// Starts queued jobs, in their order, for as long as there's room.
     /// Called whenever a job is queued, one ends, or the limit changes.
     pub(super) fn start_queued(self: &Arc<Self>) {
         self.fill();
@@ -175,7 +175,9 @@ impl Daemon {
             let work = async {
                 d.has_drive(&j)?;
                 if !j.options.unpacking {
-                    d.run(&j, &rt).await?;
+                    d.name_back(&j.id);
+                    d.run(&d.store.job(&j.id)?, &rt).await?;
+                    d.name_at_last(&j.id);
                 }
                 d.unpack(&j.id, &rt).await
             };

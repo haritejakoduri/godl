@@ -3,6 +3,7 @@
 
 mod arrive;
 mod casting;
+mod change;
 mod clean;
 pub mod client;
 mod devices;
@@ -10,6 +11,8 @@ mod drives;
 mod files;
 mod find;
 mod follow;
+#[cfg(test)]
+mod formtests;
 mod hold;
 mod ipc;
 mod jobs;
@@ -33,6 +36,7 @@ mod web;
 mod webapi;
 #[cfg(test)]
 mod webtests;
+pub mod whendone;
 
 use std::{
     collections::HashMap,
@@ -48,6 +52,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+pub(crate) use self::files::{keep_torrent, roots};
 pub use self::run::{look_at_video, ytdlp_auth_args};
 use self::{
     ipc::Conn,
@@ -61,7 +66,7 @@ use crate::{
     folders::{self, Away, Folders, Private},
     jobreq,
     limiter::Limiter,
-    paths, phone, process,
+    paths, phone, process, remote,
     store::{Job, JobStatus, JobType, Settings, Store},
     torrent::{Engine, Selection},
     version::VERSION,
@@ -93,6 +98,8 @@ pub struct Daemon {
     torrents: Engine,
     data_dir: PathBuf,
     connections: Book,
+    /// The logins for FTP and SFTP servers.
+    keys: Arc<remote::Keys>,
     timing: Timing,
 
     /// Jobs running now; an entry is what holds a concurrency slot.
@@ -136,6 +143,8 @@ pub struct Daemon {
     /// What's playing on the TV.
     pub cast: crate::cast::Caster,
     pub(crate) devices: Arc<crate::devices::Devices>,
+    /// What's to be done once nothing's left to download.
+    when_done: whendone::WhenDone,
     /// Ends [`Daemon::serve`]. Jobs cut off by it stay "active" in the
     /// store, which is how the next daemon knows to resume them.
     stop: CancellationToken,
@@ -181,6 +190,8 @@ impl Daemon {
             torrents,
             tv: tv::Tv::new(&data_dir),
             library: library::Library::new(&data_dir),
+            keys: Arc::new(remote::Keys::at(data_dir.join("logins.json"))),
+            when_done: Default::default(),
             data_dir,
             connections,
             timing,
@@ -313,7 +324,8 @@ impl Daemon {
     /// Carries out one request. The socket and the web page share this,
     /// so a command can't mean something different in each.
     pub async fn handle(self: &Arc<Self>, req: Request) -> Response {
-        self.try_handle(req).await.unwrap_or_else(Response::error)
+        let failed = |e: anyhow::Error| Response { ask: e.is::<change::Ask>(), ..Response::error(e) };
+        self.try_handle(req).await.unwrap_or_else(failed)
     }
 
     fn in_effect(&self, s: Settings) -> Response {
@@ -337,8 +349,11 @@ impl Daemon {
                 Response::ok()
             }
             Cmd::AddUrl => {
-                if !jobreq::is_web(&req.source) {
+                if !jobreq::is_direct(&req.source) {
                     bail!("{:?} isn't a link; those start with https:// or http://", req.source);
+                }
+                if remote::is(&req.source) {
+                    req.source = self.keys.take(&req.source)?;
                 }
                 self.add(JobType::Url, req)?
             }
@@ -369,7 +384,19 @@ impl Daemon {
             Cmd::Seen => done(self.seen(&id)?),
             Cmd::Retry => done(self.retry(&id).await?),
             Cmd::Cancel => done(self.cancel(&id).await?),
-            Cmd::Remove => done(self.remove(&id, req.purge).await?),
+            Cmd::Remove => done(self.remove_if(&id, req.purge, req.sure).await?),
+            Cmd::Rename => done(self.rename(&id, &req.source)?),
+            Cmd::Move => done(self.put_before(&id, Some(req.source.as_str()).filter(|s| *s != "first"))?),
+            Cmd::NewLink => done(self.new_link(&id, &req.source, req.sure).await?),
+            Cmd::TrustServer if !req.source.is_empty() => {
+                self.keys.forget(&req.source)?;
+                Response::ok()
+            }
+            Cmd::TrustServer => {
+                self.keys.forget(&self.job(&id)?.source)?;
+                done(self.resume(&id)?)
+            }
+            Cmd::WhenDone => Response { when_done: Some(self.when_done(&req.source)?), ..Response::ok() },
             Cmd::SelectFiles => done(self.select_files(&id, &req.options.torrent_files).await?),
             Cmd::TorrentFiles => {
                 let source = self.local_torrent(req.source).await?;

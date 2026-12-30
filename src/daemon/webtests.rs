@@ -10,13 +10,13 @@ fn free_port() -> i64 {
 }
 
 /// The page's side of a running interface.
-struct Browser {
-    base: String,
+pub(super) struct Browser {
+    pub base: String,
     cookie: String,
 }
 
 impl Browser {
-    async fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+    pub async fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
         let r = reqwest::Client::new().request(method.parse().unwrap(), format!("{}{path}", self.base)).header("cookie", &self.cookie);
         let r = if body.is_null() { r } else { r.json(&body) };
         let r = r.send().await.unwrap();
@@ -24,7 +24,7 @@ impl Browser {
     }
 }
 
-async fn web(rig: &Rig) -> Browser {
+pub(super) async fn web(rig: &Rig) -> Browser {
     let port = free_port();
     rig.apply_settings(Settings { webui: true, webui_port: port, ..rig.settings() }).await.unwrap();
     let token = crate::webui::token(rig.dir.path()).unwrap();
@@ -530,6 +530,14 @@ async fn the_browser_button_can_add_downloads_and_no_more() {
     let id = rig.snapshot()[0].job.id.clone();
     assert_eq!(rig.completed(&id).await.output, paths::to_string(&rig.out("clip.bin")));
     assert_eq!(ask("/button/add", EXT, &token, add("/etc/passwd")).await.0, 400);
+    // What the browser is downloading itself is only taken over if it's the same.
+    let instead = |size: i64| json!({ "link": { "url": srv.url("/big.bin") }, "size": size, "referrer": "https://a.example/page" });
+    let (status, said) = ask("/button/add", EXT, &token, instead(499)).await;
+    assert!(status == 400 && said["error"].as_str().unwrap().contains("only to the browser"), "{said}");
+    assert_eq!(ask("/button/add", EXT, &token, instead(500)).await.0, 200);
+    let j = rig.snapshot().into_iter().find(|v| v.job.source.ends_with("/big.bin")).unwrap().job;
+    assert_eq!(j.options.headers, ["Referer: https://a.example/page"]);
+    assert!(j.options.now, "whatever hours are set");
 
     let id = rig.devices.view();
     let id = serde_json::to_value(id).unwrap()["buttons"][0]["id"].as_str().unwrap().to_string();

@@ -142,6 +142,29 @@ pub(super) struct WebSettings {
     site_at_once: Option<i64>,
     site_gap: Option<i64>,
     site_hourly: Option<i64>,
+    hours_days: Option<i64>,
+    slow_on: Option<bool>,
+    slow_from: Option<i64>,
+    slow_to: Option<i64>,
+    slow_days: Option<i64>,
+    slow_rate: Option<String>,
+    proxy_sites: Option<String>,
+    min_free: Option<i64>,
+    clean_on: Option<bool>,
+    clean_days: Option<i64>,
+    look_up_names: Option<bool>,
+    language: Option<String>,
+    /// These may hold a login: the page learns whether there is one, and
+    /// sends another to change it, or "" to be rid of it.
+    #[serde(skip_serializing)]
+    archive_passwords: Option<String>,
+    archive_passwords_set: bool,
+    #[serde(skip_serializing)]
+    film_key: Option<String>,
+    film_key_set: bool,
+    #[serde(skip_serializing)]
+    proxy: Option<String>,
+    proxy_set: bool,
 }
 
 impl From<Settings> for WebSettings {
@@ -177,6 +200,21 @@ impl From<Settings> for WebSettings {
             site_at_once: Some(s.site_at_once),
             site_gap: Some(s.site_gap),
             site_hourly: Some(s.site_hourly),
+            hours_days: Some(s.hours_days),
+            slow_on: Some(s.slow_on),
+            slow_from: Some(s.slow_from),
+            slow_to: Some(s.slow_to),
+            slow_days: Some(s.slow_days),
+            slow_rate: Some(s.slow_rate),
+            proxy_sites: Some(s.proxy_sites),
+            min_free: Some(s.min_free),
+            clean_on: Some(s.clean_on),
+            clean_days: Some(s.clean_days),
+            look_up_names: Some(s.look_up_names),
+            language: Some(s.language),
+            archive_passwords_set: !s.archive_passwords.is_empty(),
+            film_key_set: !s.film_key.is_empty(),
+            proxy_set: !s.proxy.is_empty(),
             ..Default::default()
         }
     }
@@ -216,6 +254,21 @@ impl WebSettings {
         s.site_at_once = self.site_at_once.unwrap_or(s.site_at_once);
         s.site_gap = self.site_gap.unwrap_or(s.site_gap);
         s.site_hourly = self.site_hourly.unwrap_or(s.site_hourly);
+        s.hours_days = self.hours_days.unwrap_or(s.hours_days);
+        s.slow_on = self.slow_on.unwrap_or(s.slow_on);
+        s.slow_from = self.slow_from.unwrap_or(s.slow_from);
+        s.slow_to = self.slow_to.unwrap_or(s.slow_to);
+        s.slow_days = self.slow_days.unwrap_or(s.slow_days);
+        s.slow_rate = self.slow_rate.unwrap_or(s.slow_rate);
+        s.proxy = self.proxy.unwrap_or(s.proxy);
+        s.proxy_sites = self.proxy_sites.unwrap_or(s.proxy_sites);
+        s.archive_passwords = self.archive_passwords.unwrap_or(s.archive_passwords);
+        s.min_free = self.min_free.unwrap_or(s.min_free);
+        s.clean_on = self.clean_on.unwrap_or(s.clean_on);
+        s.clean_days = self.clean_days.unwrap_or(s.clean_days);
+        s.look_up_names = self.look_up_names.unwrap_or(s.look_up_names);
+        s.film_key = self.film_key.unwrap_or(s.film_key);
+        s.language = self.language.unwrap_or(s.language);
         if self.torbox_key_clear {
             s.torbox_api_key.clear();
         } else if !self.torbox_api_key.trim().is_empty() {

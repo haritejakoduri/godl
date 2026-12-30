@@ -305,6 +305,8 @@ fn magnet_name(source: &str) -> Option<String> {
 }
 
 pub const DEFAULT_WEBUI_PORT: i64 = 8787;
+/// Monday is 1, Tuesday 2, Wednesday 4, and so on.
+pub const EVERY_DAY: i64 = 0b111_1111;
 
 /// The daemon's user-configurable defaults, stored as key/value rows so a
 /// new field needs no migration.
@@ -375,6 +377,32 @@ pub struct Settings {
     pub site_at_once: i64,
     pub site_gap: i64,
     pub site_hourly: i64,
+    /// The days those hours begin on, a bit each from Monday on.
+    pub hours_days: i64,
+    /// Downloads are held to `slow_rate` between these times of these days.
+    pub slow_on: bool,
+    pub slow_from: i64,
+    pub slow_to: i64,
+    pub slow_days: i64,
+    pub slow_rate: String,
+    /// http://, https:// or socks5://, with a login if it needs one. For the
+    /// sites named, separated by spaces, or for all if there are none.
+    pub proxy: String,
+    pub proxy_sites: String,
+    /// Tried on archives that need one, a line each.
+    pub archive_passwords: String,
+    /// Downloads wait rather than leave less than so many GB free. 0 is off.
+    pub min_free: i64,
+    /// Films watched to the end are deleted so many days later.
+    pub clean_on: bool,
+    pub clean_days: i64,
+    /// Ask the services on the internet for posters and titles. They learn what
+    /// films there are, so it's off until the user says so.
+    pub look_up_names: bool,
+    /// The user's own key for films (TMDB).
+    pub film_key: String,
+    /// "" goes by the device, else "en", "te" or "hi".
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -413,6 +441,21 @@ impl Default for Settings {
             site_at_once: 2,
             site_gap: 10,
             site_hourly: 200,
+            hours_days: EVERY_DAY,
+            slow_on: false,
+            slow_from: 9 * 60,
+            slow_to: 18 * 60,
+            slow_days: EVERY_DAY,
+            slow_rate: "2M".into(),
+            proxy: String::new(),
+            proxy_sites: String::new(),
+            archive_passwords: String::new(),
+            min_free: 2,
+            clean_on: false,
+            clean_days: 7,
+            look_up_names: false,
+            film_key: String::new(),
+            language: String::new(),
         }
     }
 }
@@ -467,7 +510,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 31] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 46] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -501,6 +544,21 @@ impl Settings {
             ("site_at_once", &mut self.site_at_once),
             ("site_gap", &mut self.site_gap),
             ("site_hourly", &mut self.site_hourly),
+            ("hours_days", &mut self.hours_days),
+            ("slow_on", &mut self.slow_on),
+            ("slow_from", &mut self.slow_from),
+            ("slow_to", &mut self.slow_to),
+            ("slow_days", &mut self.slow_days),
+            ("slow_rate", &mut self.slow_rate),
+            ("proxy", &mut self.proxy),
+            ("proxy_sites", &mut self.proxy_sites),
+            ("archive_passwords", &mut self.archive_passwords),
+            ("min_free", &mut self.min_free),
+            ("clean_on", &mut self.clean_on),
+            ("clean_days", &mut self.clean_days),
+            ("look_up_names", &mut self.look_up_names),
+            ("film_key", &mut self.film_key),
+            ("language", &mut self.language),
         ]
     }
 }
@@ -1005,6 +1063,8 @@ mod tests {
             follow_hours: 6,
             site_gentle: false,
             site_gap: 30,
+            slow_on: true,
+            archive_passwords: "a\nb".into(),
             ..Default::default()
         };
         s.save_settings(&want).unwrap();

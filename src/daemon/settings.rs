@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use super::{Daemon, client, web};
 use crate::{
     browsers, disk, folders, kinds, limiter, paths,
-    store::{JobOptions, Settings, VIA_P2P, VIA_TORBOX},
+    store::{EVERY_DAY, JobOptions, Settings, VIA_P2P, VIA_TORBOX},
     torbox,
 };
 
@@ -48,6 +48,22 @@ impl Daemon {
         }
         if !(1..=10).contains(&s.site_at_once) || !(0..=300).contains(&s.site_gap) || !(0..=1000).contains(&s.site_hourly) {
             bail!("from a video site it can be 1 to 10 at once, up to 300 seconds between them, and up to 1000 an hour");
+        }
+        let days = |d: i64| (1..=EVERY_DAY).contains(&d);
+        if !days(s.hours_days) || !days(s.slow_days) {
+            bail!("choose at least one day");
+        }
+        if ![s.slow_from, s.slow_to].iter().all(|m| (0..24 * 60).contains(m)) || (s.slow_on && s.slow_from == s.slow_to) {
+            bail!("the slower times need a beginning and another end");
+        }
+        if s.slow_on && limiter::parse_rate(&s.slow_rate)? == 0 {
+            bail!("say how fast it may be then, such as 2M");
+        }
+        if !(0..=1000).contains(&s.min_free) || !(1..=365).contains(&s.clean_days) {
+            bail!("up to 1000 GB can be kept free, and watched films 1 to 365 days");
+        }
+        if !matches!(&s.language[..], "" | "en" | "te" | "hi") {
+            bail!("godl doesn’t speak {:?} yet", s.language);
         }
         for (kind, dir) in &s.sort_folders {
             if !kinds::is_kind(kind) || !(dir.is_empty() || Path::new(dir).is_absolute()) {

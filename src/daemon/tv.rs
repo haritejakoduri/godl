@@ -47,7 +47,7 @@ const GIVE_UP: Duration = Duration::from_secs(15 * 60);
 const NEVER_CAME: Duration = Duration::from_secs(40);
 
 pub(super) struct Tv {
-    list: Arc<iptv::Tv>,
+    pub(super) list: Arc<iptv::Tv>,
     lives: Lives,
     #[cfg(test)]
     pub tools: std::sync::OnceLock<PathBuf>,

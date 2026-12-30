@@ -482,6 +482,7 @@
       <p class="msg" id="net-msg" role="status"></p>
       <button type="submit" class="cta" id="net-do">Turn on</button>
     </form>
+    <a class="line" id="s-away" href="#settings/away"><b>Use it away from home<small class="not-app">From your phone, anywhere, without opening your router.</small><small class="only-app">Open the godl on your computer from anywhere.</small></b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
     <label class="line not-app"><b>Port</b><input type="number" id="s-port" min="1" max="65535" inputmode="numeric"></label>
     <button type="button" class="line not-app" id="s-off"><b>Turn this page off<small>“godl web” in a terminal turns it on again.</small></b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
   </section>
@@ -501,6 +502,12 @@
     </div>
   </section>
 
+  <section class="gl card set" aria-labelledby="h-move">
+    <h2 id="h-move">Back up and move</h2>
+    <a class="line" href="#settings/backup"><b>Back up<small>Settings, channels and the list of downloads in one file.</small></b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
+    <a class="line" href="#settings/load"><b>Load a backup<small>From this or another device.</small></b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
+  </section>
+
   <!-- In the Android app, which sees to it itself. -->
   <section class="gl card set news" id="card-updates" aria-labelledby="h-up" hidden>
     <h2 id="h-up">Updates</h2>
@@ -517,6 +524,11 @@
   <ul class="gl card rows set" id="kinds"></ul>
   <p class="foot-note">A folder you pick when adding a download always wins.</p>
 </div>
+
+<!-- What's in these is made in move.js. -->
+<div id="settings-backup" class="moving" hidden></div>
+<div id="settings-load" class="moving" hidden></div>
+<div id="settings-away" class="moving" hidden></div>
 </section>
 
 </main>

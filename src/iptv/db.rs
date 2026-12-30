@@ -143,6 +143,17 @@ pub fn put_channels(db: &mut Connection, id: i64, new: &[Channel], found: &str, 
     Ok(tx.commit()?)
 }
 
+/// A list's channels as they came.
+pub fn all_channels(db: &Connection, id: i64) -> Result<Vec<Channel>> {
+    let mut q = db.prepare_cached("SELECT name, grp, logo, guide, url, headers FROM tv_channel WHERE list=? ORDER BY n")?;
+    let read = |r: &Row| {
+        let headers: String = r.get(5)?;
+        let headers = headers.lines().map(String::from).collect();
+        Ok(Channel { name: r.get(0)?, group: r.get(1)?, logo: r.get(2)?, guide_id: r.get(3)?, url: r.get(4)?, headers })
+    };
+    Ok(q.query_map([id], read)?.collect::<rusqlite::Result<_>>()?)
+}
+
 /// A channel's name without what differs between a playlist and a guide:
 /// a country before it, and how sharp it is.
 fn plain(name: &str) -> String {

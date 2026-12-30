@@ -231,14 +231,15 @@ impl Store {
     }
 
     /// Notes videos that were found, the oldest first. One that's there
-    /// already stays as it is.
+    /// already stays as it is. Those that don't say when are found now.
     pub fn add_videos(&self, follow: &str, all: &[Video]) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
         for v in all {
+            let found = if v.found > 0 { v.found } else { now() };
             tx.execute(
                 "INSERT OR IGNORE INTO follow_videos (follow, id, link, title, duration, found, seen, job, kept) VALUES (?,?,?,?,?,?,?,?,?)",
-                params![follow, v.id, v.link, v.title, v.duration, now(), v.seen as i64, v.job, v.kept],
+                params![follow, v.id, v.link, v.title, v.duration, found, v.seen as i64, v.job, v.kept],
             )?;
         }
         Ok(tx.commit()?)

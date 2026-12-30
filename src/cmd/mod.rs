@@ -1,6 +1,7 @@
 //! The command line.
 
 mod add;
+mod backup;
 mod connection;
 mod follow;
 mod guide;
@@ -91,6 +92,12 @@ enum Command {
     Remove(jobs::Remove),
     /// List all jobs (active/paused/queued/completed/failed)
     List,
+    /// Save settings, followed channels, saved servers and the list of downloads to one file
+    #[command(long_about = help::BACKUP)]
+    Backup(backup::Backup),
+    /// Load a file that "godl backup" or the web page made, here or on another computer
+    #[command(long_about = help::RESTORE)]
+    Restore(backup::Restore),
     /// Check for (and install) newer godl/yt-dlp/ffmpeg builds right now
     #[command(long_about = help::UPDATE)]
     Update,
@@ -278,6 +285,8 @@ async fn dispatch(c: Command) -> Result<()> {
         Command::Cancel(j) => j.run(Cmd::Cancel, "canceled").await,
         Command::Remove(a) => a.run().await,
         Command::List => jobs::list().await,
+        Command::Backup(a) => a.run().await,
+        Command::Restore(a) => a.run().await,
         Command::Update => update::run().await,
         Command::Restart => {
             daemon::client::restart().await?;

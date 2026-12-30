@@ -91,7 +91,8 @@ pub fn guard(auth: Auth, open: Vec<&'static str>, app: Router) -> Router {
 }
 
 async fn check(State(gate): State<Arc<Gate>>, req: Request, next: Next) -> Response {
-    let mut resp = match gate.refuse(&req) {
+    let named = gate.is_named(httpserve::host(req.uri(), req.headers()).to_string()).await;
+    let mut resp = match gate.refuse(&req, named) {
         Some(r) => r,
         None => next.run(req).await,
     };
@@ -105,10 +106,16 @@ async fn check(State(gate): State<Arc<Gate>>, req: Request, next: Next) -> Respo
 }
 
 impl Gate {
-    fn refuse(&self, req: &Request) -> Option<Response> {
+    /// Whether this is the name that this computer has in the user's
+    /// Tailscale network. That's for other devices, which need a password.
+    async fn is_named(&self, host: String) -> bool {
+        matches!(self.auth, Auth::Password { .. }) && crate::tailscale::is_me(&host).await
+    }
+
+    fn refuse(&self, req: &Request, named: bool) -> Option<Response> {
         let headers = req.headers();
         let host = httpserve::host(req.uri(), headers);
-        if !httpserve::is_address(host) {
+        if !named && !httpserve::is_address(host) {
             return Some(text(StatusCode::FORBIDDEN, "godl: open this page by IP address or localhost"));
         }
         // Browsers put an Origin on everything another site makes them

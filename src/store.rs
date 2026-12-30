@@ -613,31 +613,17 @@ impl Store {
     pub fn create_job(&self, j: &mut Job) -> Result<()> {
         j.created_at = Local::now();
         j.updated_at = j.created_at;
-        self.db().execute(
-            &format!("INSERT INTO jobs ({JOB_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
-            params![
-                j.id,
-                j.kind.as_str(),
-                j.source,
-                j.output,
-                j.format,
-                j.concurrency,
-                j.status.as_str(),
-                j.bytes_done,
-                j.bytes_total,
-                j.resume_offset,
-                j.info_hash,
-                serde_json::to_string(&j.resolved_paths)?,
-                j.error_msg,
-                j.limit_rate,
-                j.sha256,
-                j.retry_count,
-                serde_json::to_string(&j.options)?,
-                j.created_at.timestamp(),
-                j.updated_at.timestamp()
-            ],
-        )?;
-        Ok(())
+        insert_job(&self.db(), j)
+    }
+
+    /// Adds jobs from a backup, all of them or none, from when they were.
+    pub fn add_old_jobs(&self, all: &[Job]) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        for j in all {
+            insert_job(&tx, j)?;
+        }
+        Ok(tx.commit()?)
     }
 
     /// Reads job `id`, lets `f` change it, and writes it back, atomically
@@ -789,6 +775,34 @@ impl Store {
 
 fn get(db: &Connection, id: &str) -> Result<Option<Job>> {
     Ok(db.prepare_cached(&format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id=?"))?.query_row([id], job_from_row).optional()?)
+}
+
+fn insert_job(db: &Connection, j: &Job) -> Result<()> {
+    db.execute(
+        &format!("INSERT INTO jobs ({JOB_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+        params![
+            j.id,
+            j.kind.as_str(),
+            j.source,
+            j.output,
+            j.format,
+            j.concurrency,
+            j.status.as_str(),
+            j.bytes_done,
+            j.bytes_total,
+            j.resume_offset,
+            j.info_hash,
+            serde_json::to_string(&j.resolved_paths)?,
+            j.error_msg,
+            j.limit_rate,
+            j.sha256,
+            j.retry_count,
+            serde_json::to_string(&j.options)?,
+            j.created_at.timestamp(),
+            j.updated_at.timestamp()
+        ],
+    )?;
+    Ok(())
 }
 
 fn write_job(db: &Connection, j: &mut Job) -> Result<()> {

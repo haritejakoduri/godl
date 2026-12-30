@@ -2,6 +2,8 @@
 //! the dashboard, the tray and the web page are all clients of it.
 
 mod arrive;
+mod away;
+mod backup;
 mod casting;
 pub mod client;
 mod devices;
@@ -66,6 +68,9 @@ const TORRENT_INFO_TIMEOUT: Duration = Duration::from_secs(90);
 /// How often a client watching the job list hears about changes.
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(500);
 
+/// A backup as base64, and some.
+const MAX_REQUEST: u64 = (crate::backup::MOST as u64) * 3 / 2;
+
 /// Delays that tests shorten.
 #[derive(Clone, Copy)]
 struct Timing {
@@ -122,6 +127,7 @@ pub struct Daemon {
     web: web::Web,
     tv: tv::Tv,
     pub(crate) follower: follow::Follower,
+    backups: backup::Backups,
     /// What's playing on the TV.
     pub cast: crate::cast::Caster,
     pub(crate) devices: Arc<crate::devices::Devices>,
@@ -184,6 +190,7 @@ impl Daemon {
             stream_server: OnceCell::new(),
             web: Default::default(),
             follower: Default::default(),
+            backups: Default::default(),
             cast: Default::default(),
             devices,
             stop: CancellationToken::new(),
@@ -263,8 +270,8 @@ impl Daemon {
     async fn answer(self: Arc<Self>, conn: Box<dyn Conn>) {
         let mut conn = BufReader::new(conn);
         let mut line = vec![];
-        // The largest real request is a job with a handful of headers.
-        match (&mut conn).take(4 << 20).read_until(b'\n', &mut line).await {
+        // The largest real request is a backup to load.
+        match (&mut conn).take(MAX_REQUEST).read_until(b'\n', &mut line).await {
             Ok(n) if n > 0 => {}
             _ => return,
         }
@@ -380,6 +387,7 @@ impl Daemon {
                 self.in_effect(s)
             }
             Cmd::Follow => Response { follows: self.follow(req.follow.context("what about them?")?).await?, ..Response::ok() },
+            Cmd::Backup => Response { backup: Some(self.backup(req.backup.context("what about it?")?).await?), ..Response::ok() },
             Cmd::Subscribe => bail!("subscribe needs a connection of its own"),
         })
     }

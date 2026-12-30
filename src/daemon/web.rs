@@ -234,6 +234,8 @@ impl Daemon {
             .merge(super::tv::routes(self.clone()))
             .merge(super::casting::routes(self.clone(), player.clone()))
             .merge(super::devices::routes(self.clone()))
+            .merge(super::backup::routes(self.clone()))
+            .merge(super::away::routes(self.clone()))
             .merge(player.routes())
             .route("/guide", get(guide::page));
 

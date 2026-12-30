@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    follow,
+    backup, follow,
     store::{Job, JobOptions, Settings, nullable},
 };
 
@@ -51,6 +51,8 @@ pub enum Cmd {
     SelectFiles,
     /// See [`follow::Ask`].
     Follow,
+    /// See [`backup::Ask`].
+    Backup,
 }
 
 fn unset<T: Default + PartialEq>(v: &T) -> bool {
@@ -79,6 +81,8 @@ pub struct Request {
     pub job_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow: Option<follow::Ask>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<backup::Ask>,
     /// stream_torrent: from 1; 0 picks the largest media file.
     #[serde(skip_serializing_if = "unset")]
     pub file_index: usize,
@@ -201,6 +205,8 @@ pub struct Response {
     /// follow: all of them, or the one that was asked about.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub follows: Vec<follow::View>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<backup::Answer>,
 }
 
 impl Response {

@@ -541,6 +541,9 @@ godl serve ~ --username alice --whole <span class="c"># all of your home folder,
 godl web --network --username alice <span class="c"># for your other devices; asks for a password</span>
 godl web --local <span class="c"># only for this computer again</span>
 godl web --off</pre></div>
+<h3 id="away">Away from home</h3>
+<p>Under <b>Settings</b>, <b>Use it away from home</b> leads you through it in three steps, which tick themselves. You need Tailscale on the computer and on the phone. It’s a separate app from another company, free for personal use, that connects your own devices to each other wherever they are.</p>
+<p>At the end, point your phone’s camera at the code. Your router needs no open port, Tailscale encrypts what goes between your devices, and from outside only those in your own Tailscale network can reach godl. The computer has to be awake.</p>
 </section>
 
 <section class="gl sheet" id="dashboard">
@@ -599,10 +602,18 @@ godl web --off</pre></div>
 <div><dt><b>Sign in to video sites with</b></dt><dd>A browser on this computer, for <a href="#social">videos only you can see</a>.</dd></div>
 <div><dt><b>Update godl automatically</b></dt><dd>In the Android app: see <a href="#update">Stay up to date</a>.</dd></div>
 <div><dt><b>Open this from my other devices</b></dt><dd>For <a href="#phone">phones and other computers</a>.</dd></div>
+<div><dt><b>Use it away from home</b></dt><dd>From your phone, anywhere: see <a href="#away">Away from home</a>.</dd></div>
+<div><dt><b>Back up</b></dt><dd>Your settings, the channels you follow, the list of downloads and your servers in one file: see <a href="#move">Back up and move</a>. <b>Load a backup</b> brings them back.</dd></div>
 <div><dt><b>Turn this page off</b></dt><dd><code>godl web</code> turns it on again.</dd></div>
 <div><dt><b>Fetch torrents through TorBox</b></dt><dd>Makes TorBox the usual choice. It’s there once you’ve connected your account with the key from torbox.app.</dd></div>
 <div><dt><b>Keep them in my TorBox account</b></dt><dd>Otherwise they’re removed there once they’re here.</dd></div>
 </dl>
+<h3 id="move">Back up and move</h3>
+<p>Under <b>Settings</b>, <b>Back up</b> saves one file with what you tick. <b>Passwords and sign-ins</b> are left out unless you turn them on. The file is then locked with a password you choose, and nobody can open it without. The files you downloaded aren’t in it.</p>
+<p>On the other computer or phone, choose <b>Load a backup</b>. godl shows what’s in the file before anything changes, and adds it to what’s there. Only its settings replace yours, if you tick them. Unfinished downloads come in paused.</p>
+<div class="term"><pre>godl backup <span class="c"># saves the file in this folder</span>
+godl backup --with-passwords <span class="c"># asks for a password to lock it with</span>
+godl restore my.godl <span class="c"># shows what’s in it, and asks first</span></pre></div>
 </section>
 
 <section class="gl sheet" id="update">

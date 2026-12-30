@@ -457,6 +457,16 @@
     <button type="button" class="line" id="s-signin" aria-haspopup="menu"><b>Sign in to video sites with<small></small></b><em class="go"></em></button>
   </section>
 
+  <section class="gl card set not-ios" aria-labelledby="h-gentle">
+    <h2 id="h-gentle">So sites don’t block you</h2>
+    <label class="line"><b>Go easy on video sites<small>YouTube and others take too many at once for a bot.</small></b><input type="checkbox" id="s-gentle"><i class="sw"></i></label>
+    <div id="gentle">
+      <div class="line slide"><label for="s-site-once"><b>Videos at once, per site</b><em></em></label><div class="tube"><i></i><input type="range" id="s-site-once" min="0" step="1"></div></div>
+      <div class="line slide"><label for="s-site-gap"><b>Break between videos</b><em></em></label><div class="tube"><i></i><input type="range" id="s-site-gap" min="0" step="1"></div></div>
+      <div class="line slide"><label for="s-site-hour"><b>Most in an hour, per site</b><em></em></label><div class="tube"><i></i><input type="range" id="s-site-hour" min="0" step="1"></div></div>
+    </div>
+  </section>
+
   <section class="gl card set" aria-labelledby="h-net">
     <h2 id="h-net">From other devices</h2>
     <label class="line"><b>Open this from my other devices<small id="s-net-says">On your own network, with a password.</small></b><input type="checkbox" id="s-net"><i class="sw"></i></label>

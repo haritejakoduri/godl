@@ -98,6 +98,12 @@ async fn the_settings_page() {
     s.as_object_mut().unwrap().remove("follow_hours");
     assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.1["follow_hours"], 6);
 
+    (s["site_gentle"], s["site_gap"]) = (true.into(), 45.into());
+    assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.1["site_gap"], 45);
+    s.as_object_mut().unwrap().retain(|k, _| !k.starts_with("site_"));
+    let (_, saved) = b.call("PUT", "/api/settings", s.clone()).await;
+    assert!(saved["site_gentle"] == true && saved["site_gap"] == 45 && saved["site_at_once"] == 2, "{saved}");
+
     s["torbox_key_clear"] = true.into();
     s["global_rate_limit"] = "fast".into();
     assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.0, 400);

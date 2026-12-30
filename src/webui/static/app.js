@@ -2711,6 +2711,14 @@ function fillSettings() {
   renderKinds();
   $('s-follow').value = s.follow_hours;
   showHours();
+  $('s-gentle').checked = s.site_gentle;
+  $('gentle').hidden = !s.site_gentle;
+  for (const g of GENTLE) {
+    // One set in the terminal can be between two of these.
+    const at = g.steps.findIndex((n) => (n || g.none || 0) >= (s[g.key] || g.none || 0));
+    $(g.id).value = at < 0 ? g.steps.length - 1 : at;
+    showGentle(g, s[g.key]);
+  }
   $('s-net').checked = s.webui_network;
   const lan = state.info.lan && state.info.lan[0];
   $('s-net-says').textContent = s.webui_network && lan ? 'At ' + lan + ':' + s.webui_port + ', as “' + s.webui_username + '”.' : 'On your own network, with a password.';
@@ -2735,12 +2743,25 @@ function showHours() {
   $('s-follow-fill').style.width = 'calc(34px + (100% - 34px) * ' + (n - 1) / 23 + ')';
 }
 
+// How easy to go on video sites. A limit of 0 is none, and more than any.
+const GENTLE = [
+  { id: 's-site-once', key: 'site_at_once', steps: [1, 2, 3, 4, 5, 6, 8, 10], says: String },
+  { id: 's-site-gap', key: 'site_gap', steps: [0, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300], says: (n) => (n === 0 ? 'None' : 'About ' + (n < 120 ? n + ' s' : n / 60 + ' min')) },
+  { id: 's-site-hour', key: 'site_hourly', none: Infinity, steps: [10, 20, 30, 50, 75, 100, 150, 200, 300, 500, 1000, 0], says: (n) => (n ? String(n) : 'No limit') },
+];
+function showGentle(g, n = g.steps[$(g.id).value]) {
+  const range = $(g.id), line = range.closest('.line');
+  line.querySelector('em').textContent = g.says(n);
+  range.setAttribute('aria-valuetext', g.says(n));
+  line.querySelector('.tube i').style.width = 'calc(34px + (100% - 34px) * ' + range.value / (g.steps.length - 1) + ')';
+}
+
 // Says whether it was kept. One after the other, as each sends them all.
 let saving = Promise.resolve();
 function save(change) {
   saving = saving.then(async () => {
     const s = state.info.settings, body = { webui_password: '', torbox_api_key: '', torbox_key_clear: false };
-    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'download_dir', 'sign_in_with', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
+    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'download_dir', 'sign_in_with', 'site_gentle', 'site_at_once', 'site_gap', 'site_hourly', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
     state.info.settings = await api('PUT', 'api/settings', Object.assign(body, change));
     if (change.download_dir !== undefined) await downloadsMoved();
   });
@@ -2778,9 +2799,14 @@ $('s-rate').addEventListener('input', () => showLimit());
 $('s-rate').addEventListener('change', () => keep({ global_rate_limit: LIMITS[$('s-rate').value] || '' }));
 $('s-follow').addEventListener('input', showHours);
 $('s-follow').addEventListener('change', () => keep({ follow_hours: +$('s-follow').value }));
+for (const g of GENTLE) {
+  $(g.id).max = g.steps.length - 1;
+  $(g.id).addEventListener('input', () => showGentle(g));
+  $(g.id).addEventListener('change', () => keep({ [g.key]: g.steps[$(g.id).value] }));
+}
 $('s-each').addEventListener('change', () => keep({ default_rate_limit: field('s-each') }, 'Saved'));
 $('s-times').addEventListener('change', () => keep({ auto_retry_max_attempts: +$('s-times').value || 1 }, 'Saved'));
-for (const [id, key] of [['s-retry', 'auto_retry'], ['s-notify', 'notify_on_complete'], ['s-tray', 'show_tray'], ['s-wifi', 'wifi_only'], ['s-hours', 'hours_on'], ['s-unpack', 'unpack'], ['s-clean', 'unpack_clean'], ['s-sort', 'sort'], ['s-tb-default', 'torbox_default'], ['s-tb-keep', 'torbox_keep']]) {
+for (const [id, key] of [['s-retry', 'auto_retry'], ['s-notify', 'notify_on_complete'], ['s-tray', 'show_tray'], ['s-wifi', 'wifi_only'], ['s-hours', 'hours_on'], ['s-unpack', 'unpack'], ['s-clean', 'unpack_clean'], ['s-sort', 'sort'], ['s-gentle', 'site_gentle'], ['s-tb-default', 'torbox_default'], ['s-tb-keep', 'torbox_keep']]) {
   $(id).addEventListener('change', (e) => keep({ [key]: e.target.checked }));
 }
 

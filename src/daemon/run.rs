@@ -15,7 +15,7 @@ use tokio::{io::AsyncBufReadExt, process::Command};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Daemon,
+    Daemon, pace,
     parts::{Limits, Part, Parts, under},
     queue::Runtime,
 };
@@ -225,7 +225,15 @@ impl Daemon {
         let (mut child, _group) = process::spawn_group(&mut cmd).context("starting yt-dlp")?;
         let named = AtomicBool::new(!j.options.title.is_empty());
         let error = Mutex::new(String::new());
+        let resting = AtomicBool::new(false);
         let on_line = |line: &str| {
+            let rests = pace::a_break(line);
+            if rests != resting.swap(rests, Ordering::Relaxed) {
+                rt.set_phase(if rests { "a short break before the next one" } else { "" });
+            }
+            if pace::next_of_list(line) {
+                self.another_video(j);
+            }
             if let Some((done, total, title)) = parse_progress(line) {
                 if !title.is_empty() && !named.swap(true, Ordering::Relaxed) {
                     let _ = self.store.modify_job(&j.id, |j| j.options.title = title.into());
@@ -318,6 +326,7 @@ impl Daemon {
         if j.options.single {
             args.push("--no-playlist".into());
         }
+        args.extend(self.breaks(j));
         args.extend(self.auth_args(&j.options));
         #[cfg(test)]
         if self.follower.exe.get().is_some() {

@@ -11,6 +11,7 @@ mod follow;
 mod hold;
 mod ipc;
 mod jobs;
+mod pace;
 mod parts;
 pub mod protocol;
 mod queue;
@@ -98,6 +99,8 @@ pub struct Daemon {
     retrying: Mutex<HashMap<String, Instant>>,
     /// The sites that are left alone for now.
     wary: wary::Wary,
+    /// And how much the others were asked.
+    pace: pace::Pace,
 
     /// The settings table as last saved.
     settings: RwLock<Settings>,
@@ -162,6 +165,7 @@ impl Daemon {
             folders: Folders::new(Private::new(&[own]))?,
             away: Default::default(),
             wary: Self::load_wary(&store),
+            pace: Self::load_pace(&store),
             store,
             torrents,
             tv: tv::Tv::new(&data_dir),

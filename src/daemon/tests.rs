@@ -58,7 +58,10 @@ async fn rig_timed(peers: Vec<std::net::SocketAddr>, retry: Duration, bot: Durat
     let timing = Timing { torbox_poll: ms(15), torbox_queue_poll: ms(15), torbox_meta: ms(100), retry, bot };
     let engine = Engine::isolated(p("torrent"), peers);
     let d = Daemon::build(dir.path().into(), &p("godl.db"), Book::at(p("connections.json")), engine, timing).unwrap();
-    Rig { d, dir }
+    let rig = Rig { d, dir };
+    // It would only keep them waiting.
+    rig.set(|s| s.site_gentle = false);
+    rig
 }
 
 impl Rig {

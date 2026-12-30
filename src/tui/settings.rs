@@ -184,6 +184,46 @@ pub const ALL: &[Setting] = &[
         )
     },
     Setting {
+        heading: "So sites don’t block you",
+        ..setting(
+            "Go easy on video sites",
+            "They take many videos at once, one right after another, for a bot. For each site on its own.",
+            Edit::Toggle(|s| &mut s.site_gentle),
+        )
+    },
+    Setting {
+        shown: |s| s.site_gentle,
+        ..setting(
+            "Videos at once, per site",
+            "1 to 10.",
+            Edit::Text(|s| s.site_at_once.to_string(), |s, v| whole(v, 1, 10, "a whole number from 1 to 10").map(|n| s.site_at_once = n)),
+        )
+    },
+    Setting {
+        shown: |s| s.site_gentle,
+        ..setting(
+            "Break between videos",
+            "In seconds, but never quite the same. 0 for none.",
+            Edit::Text(|s| s.site_gap.to_string(), |s, v| whole(v, 0, 300, "a whole number from 0 to 300").map(|n| s.site_gap = n)),
+        )
+    },
+    Setting {
+        empty: "No limit",
+        shown: |s| s.site_gentle,
+        ..setting(
+            "Most in an hour, per site",
+            "The others wait. Nothing for no limit.",
+            Edit::Text(
+                |s| if s.site_hourly == 0 { String::new() } else { s.site_hourly.to_string() },
+                |s, v| {
+                    let n =
+                        if v.trim().is_empty() { Ok(0) } else { whole(v, 0, 1000, "a whole number up to 1000, or nothing for no limit") };
+                    n.map(|n| s.site_hourly = n)
+                },
+            ),
+        )
+    },
+    Setting {
         heading: "From other devices",
         ..setting("The page in a browser", "“godl web” opens it. Off, nothing is listening.", Edit::Toggle(|s| &mut s.webui))
     },

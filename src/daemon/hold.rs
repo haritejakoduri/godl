@@ -24,6 +24,13 @@ pub(super) enum Hold {
     Bot(Option<DateTime<Local>>),
     /// The drive it's saved on isn't there.
     Drive,
+    /// For the sake of its site: a break before the next video, for so many
+    /// milliseconds,
+    Break(i64),
+    /// until others from there are done,
+    Turn,
+    /// or as there were enough for an hour.
+    Hourly(DateTime<Local>),
 }
 
 impl Hold {
@@ -32,8 +39,9 @@ impl Hold {
         match self {
             Self::Wifi => -1,
             Self::Drive => -2,
-            Self::Until(t) | Self::Bot(Some(t)) => t.timestamp(),
-            Self::Bot(None) => 0,
+            Self::Until(t) | Self::Bot(Some(t)) | Self::Hourly(t) => t.timestamp(),
+            // So soon that a phone had better stay awake.
+            Self::Bot(None) | Self::Break(_) | Self::Turn => 0,
         }
     }
 
@@ -45,6 +53,8 @@ impl Hold {
             Self::Bot(None) => return "Trying one first".into(),
             Self::Bot(Some(t)) => ("Next try", t),
             Self::Until(t) => ("starts", t),
+            Self::Break(_) | Self::Turn => return "waiting for others".into(),
+            Self::Hourly(t) => ("Goes on", t),
         };
         let time = t.format("%-I:%M %p");
         match t.date_naive().signed_duration_since(now.date_naive()).num_days() {
@@ -93,7 +103,7 @@ pub(super) fn hold(j: &Job, s: &Settings, metered: bool, now: DateTime<Local>) -
 
 impl Daemon {
     pub(super) fn held(&self, j: &Job) -> Option<Hold> {
-        self.held_here(j).or_else(|| self.held_by_site(j))
+        self.held_here(j).or_else(|| self.held_by_site(j)).or_else(|| self.held_by_pace(j))
     }
 
     /// By what's set here, which one that's running has to keep to as well.
@@ -124,7 +134,7 @@ impl Daemon {
             let again = self.mind_held().await;
             tokio::select! {
                 _ = self.look_again.notified() => {}
-                _ = tokio::time::sleep(self.wary.next().unwrap_or(LOOK).min(LOOK)), if again => {}
+                _ = tokio::time::sleep([self.wary.next(), self.pace.next()].into_iter().flatten().fold(LOOK, Duration::min)), if again => {}
                 _ = self.stop.cancelled() => return,
             }
         }
@@ -149,8 +159,8 @@ impl Daemon {
             }
         }
         self.fill();
-        let waits =
-            self.store.queued_jobs().is_ok_and(|q| q.iter().any(|j| matches!(self.held(j), Some(Hold::Until(_) | Hold::Bot(Some(_))))));
+        let by_time = |h| matches!(h, Hold::Until(_) | Hold::Bot(Some(_)) | Hold::Break(_) | Hold::Hourly(_));
+        let waits = self.store.queued_jobs().is_ok_and(|q| q.iter().any(|j| self.held(j).is_some_and(by_time)));
         waits || could_go || self.waits_for_drive() || self.some_again() || (settings.hours_on && !self.running.lock().unwrap().is_empty())
     }
 
@@ -161,6 +171,9 @@ impl Daemon {
         Some(match held {
             Hold::Drive => (held.due(), self.drive_awaited(&j.id).map_or_else(|| held.words(now), |d| format!("waiting for {}", d.0))),
             Hold::Bot(until) => (held.due(), super::wary::waiting(&j.source, until, now)),
+            Hold::Break(_) | Hold::Turn | Hold::Hourly(_) => {
+                (held.due(), super::pace::waiting(&j.source, held, &self.settings.read().unwrap(), now))
+            }
             _ => (held.due(), held.words(now)),
         })
     }

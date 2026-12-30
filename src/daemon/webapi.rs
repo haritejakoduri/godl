@@ -138,6 +138,10 @@ pub(super) struct WebSettings {
     follow_hours: Option<i64>,
     download_dir: Option<String>,
     sign_in_with: Option<String>,
+    site_gentle: Option<bool>,
+    site_at_once: Option<i64>,
+    site_gap: Option<i64>,
+    site_hourly: Option<i64>,
 }
 
 impl From<Settings> for WebSettings {
@@ -169,6 +173,10 @@ impl From<Settings> for WebSettings {
             follow_hours: Some(s.follow_hours),
             download_dir: Some(s.download_dir),
             sign_in_with: Some(s.sign_in_with),
+            site_gentle: Some(s.site_gentle),
+            site_at_once: Some(s.site_at_once),
+            site_gap: Some(s.site_gap),
+            site_hourly: Some(s.site_hourly),
             ..Default::default()
         }
     }
@@ -204,6 +212,10 @@ impl WebSettings {
         s.follow_hours = self.follow_hours.unwrap_or(s.follow_hours);
         s.download_dir = self.download_dir.unwrap_or(s.download_dir);
         s.sign_in_with = self.sign_in_with.unwrap_or(s.sign_in_with);
+        s.site_gentle = self.site_gentle.unwrap_or(s.site_gentle);
+        s.site_at_once = self.site_at_once.unwrap_or(s.site_at_once);
+        s.site_gap = self.site_gap.unwrap_or(s.site_gap);
+        s.site_hourly = self.site_hourly.unwrap_or(s.site_hourly);
         if self.torbox_key_clear {
             s.torbox_api_key.clear();
         } else if !self.torbox_api_key.trim().is_empty() {

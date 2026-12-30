@@ -50,6 +50,20 @@ pub fn in_list(link: &Url) -> bool {
     has("list") && (has("v") || link.host_str().is_some_and(|h| h.trim_start_matches("www.") == "youtu.be" && link.path().len() > 1))
 }
 
+/// Whether it's to a list or a channel, as far as a link tells.
+pub fn is_list(link: &str) -> bool {
+    let Ok(link) = Url::parse(link) else { return false };
+    let mut parts = link.path_segments().into_iter().flatten().filter(|p| !p.is_empty());
+    let one = ["watch", "shorts", "live", "status", "video", "videos", "reel", "p"];
+    link.query_pairs().any(|(n, _)| n == "list")
+        || match (parts.next(), parts.next()) {
+            (Some(p), second) if p.starts_with('@') => second.is_none_or(|s| s != "video" && s != "photo"),
+            (Some("playlist" | "playlists" | "channel" | "c" | "user" | "showcase" | "album"), _) => true,
+            (Some(p), Some("sets" | "albums" | "playlists")) => !one.contains(&p),
+            _ => false,
+        }
+}
+
 pub fn lookup(name: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.name == name)
 }
@@ -101,6 +115,25 @@ mod tests {
         assert_eq!(is("https://youtube.com/playlist?list=2"), (true, false), "it's the list itself");
         assert_eq!(is("https://notyoutube.com/watch?v=1"), (false, false));
         assert_eq!(is("https://i.redd.it/cat.JPG"), (false, false));
+    }
+
+    #[test]
+    fn lists_are_told_from_single_videos() {
+        for list in [
+            "youtube.com/playlist?list=2",
+            "youtube.com/watch?v=1&list=2",
+            "www.youtube.com/@name/videos",
+            "youtube.com/channel/UC1",
+            "tiktok.com/@name",
+            "soundcloud.com/name/sets/x",
+        ] {
+            assert!(is_list(&format!("https://{list}")), "{list}");
+        }
+        for one in
+            ["youtu.be/a", "youtube.com/watch?v=1", "youtube.com/shorts/a", "tiktok.com/@name/video/7", "vimeo.com/1", "x.com/a/status/2"]
+        {
+            assert!(!is_list(&format!("https://{one}")), "{one}");
+        }
     }
 
     #[test]

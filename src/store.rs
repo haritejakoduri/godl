@@ -369,6 +369,12 @@ pub struct Settings {
     /// The browser whose sign-in video sites get, as yt-dlp's
     /// --cookies-from-browser takes it. Empty means none.
     pub sign_in_with: String,
+    /// Go easy on video sites: so many at once from each, so many seconds
+    /// between them, and so many in an hour, 0 being no limit.
+    pub site_gentle: bool,
+    pub site_at_once: i64,
+    pub site_gap: i64,
+    pub site_hourly: i64,
 }
 
 impl Default for Settings {
@@ -403,6 +409,10 @@ impl Default for Settings {
             follow_hours: 1,
             download_dir: String::new(),
             sign_in_with: String::new(),
+            site_gentle: true,
+            site_at_once: 2,
+            site_gap: 10,
+            site_hourly: 200,
         }
     }
 }
@@ -457,7 +467,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 27] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 31] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -487,6 +497,10 @@ impl Settings {
             ("follow_hours", &mut self.follow_hours),
             ("download_dir", &mut self.download_dir),
             ("sign_in_with", &mut self.sign_in_with),
+            ("site_gentle", &mut self.site_gentle),
+            ("site_at_once", &mut self.site_at_once),
+            ("site_gap", &mut self.site_gap),
+            ("site_hourly", &mut self.site_hourly),
         ]
     }
 }
@@ -989,6 +1003,8 @@ mod tests {
             show_tray: false,
             sort_folders: [("film".into(), "/films".into())].into(),
             follow_hours: 6,
+            site_gentle: false,
+            site_gap: 30,
             ..Default::default()
         };
         s.save_settings(&want).unwrap();

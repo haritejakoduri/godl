@@ -160,6 +160,7 @@ impl Daemon {
             return;
         }
         self.site_asked(&j);
+        self.video_begins(&j);
         let d = self.clone();
         tokio::spawn(async move {
             // One job hitting a bug mustn't take the others down.
@@ -175,6 +176,7 @@ impl Daemon {
                 Err(anyhow!("internal error: {}", what.unwrap_or("unknown")))
             });
             d.finish(&j, &rt, r);
+            d.video_ends(&j);
             d.running.lock().unwrap().remove(&j.id);
             rt.ended.cancel();
             d.start_queued();

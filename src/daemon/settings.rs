@@ -46,6 +46,9 @@ impl Daemon {
         if !(1..=24).contains(&s.follow_hours) {
             bail!("godl can look for new videos every 1 to 24 hours");
         }
+        if !(1..=10).contains(&s.site_at_once) || !(0..=300).contains(&s.site_gap) || !(0..=1000).contains(&s.site_hourly) {
+            bail!("from a video site it can be 1 to 10 at once, up to 300 seconds between them, and up to 1000 an hour");
+        }
         for (kind, dir) in &s.sort_folders {
             if !kinds::is_kind(kind) || !(dir.is_empty() || Path::new(dir).is_absolute()) {
                 bail!("{dir:?} can't be the folder for {kind:?}");

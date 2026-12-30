@@ -686,6 +686,10 @@ change them:
 - **Show godl beside the clock**: the [tray icon](#the-system-tray-icon).
 - **Sign in to video sites with**: the browser whose sign-in videos are
   downloaded with, see [`godl social`](#godl-social--yt-dlp-supported-sites).
+- **Go easy on video sites**: so that they don't take godl for a bot. From
+  each site, 2 videos at once, about 10 seconds between them, and 200 in an
+  hour, unless you choose otherwise; of long lists one at a time. What
+  waits says so, and one you start by hand doesn't wait.
 - **The page in a browser**, and **Open it from my other devices** with a
   username, a password and a port: see `godl web` below.
 - **TorBox**: its API key, and whether torrents go through it.

@@ -347,8 +347,8 @@ fn no_two_scripts_have_a_name_in_common() {
         for line in values.captures_iter(text) {
             let first = named.captures(&line[1]).map(|c| c[1].to_string());
             names.extend(first);
-            // Past a call or a list it's no longer names.
-            let plain = line[1].split(['(', '[', '\'', '`']).next().unwrap_or_default().to_string();
+            // Past a call, a list or a function it's no longer names.
+            let plain = line[1].split(['(', '[', '{', '\'', '`']).next().unwrap_or_default().to_string();
             names.extend(named.captures_iter(&plain).map(|c| c[1].to_string()));
         }
         assert!(!names.is_empty(), "{script}");

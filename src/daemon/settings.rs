@@ -70,9 +70,6 @@ impl Daemon {
         if !(0..=1000).contains(&s.min_free) || !(1..=365).contains(&s.clean_days) {
             bail!("up to 1000 GB can be kept free, and watched films 1 to 365 days");
         }
-        if !matches!(&s.language[..], "" | "en" | "te" | "hi") {
-            bail!("godl doesn’t speak {:?} yet", s.language);
-        }
         s.proxy = s.proxy.trim().into();
         Proxy::new(&s.proxy, &s.proxy_sites)?;
         for (kind, dir) in &s.sort_folders {

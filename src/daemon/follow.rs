@@ -55,14 +55,14 @@ const TICK: Duration = Duration::from_secs(60);
 const LOOK_TIMEOUT: Duration = Duration::from_secs(150);
 /// So many of its videos are shown.
 const SHOWN: usize = 60;
-const MOST_FOLLOWED: usize = 200;
+pub(super) const MOST_FOLLOWED: usize = 200;
 
 #[derive(Default)]
 pub(crate) struct Follower {
     /// Held while asking a site: one at a time, and nothing twice.
     looking: Mutex<()>,
     /// Something was changed that says when to look.
-    wake: Notify,
+    pub(super) wake: Notify,
     /// Goes up with each change that a client may want to show.
     changes: AtomicU64,
     /// When to look next, in Unix time, or 0.
@@ -131,7 +131,7 @@ fn plain(e: anyhow::Error, link: &str) -> anyhow::Error {
     }
 }
 
-fn check(format: &str, keep: i64) -> Result<()> {
+pub(super) fn check(format: &str, keep: i64) -> Result<()> {
     if !(0..=1000).contains(&keep) {
         bail!("it can keep up to 1000 videos, or all of them with 0");
     }
@@ -273,7 +273,7 @@ impl Daemon {
             options: JobOptions { headers, cookies_file, cookies_from_browser, ..Default::default() },
             created: now(),
             checked: now(),
-            due: next(now(), 0, self.follow_every()),
+            due: self.next_look(),
             ..Default::default()
         };
         // Those there already are left alone.
@@ -307,6 +307,11 @@ impl Daemon {
             self.make_room(&id).await?;
         }
         Ok(id)
+    }
+
+    /// When one that's followed from now on is looked at.
+    pub(super) fn next_look(&self) -> i64 {
+        next(now(), 0, self.follow_every())
     }
 
     /// Has the videos that nothing is here of yet go where the others will.

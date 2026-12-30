@@ -881,6 +881,18 @@ old one has to trust the new one. Either way it only answers to an IP address or
 websites. Network mode is plain http, like `godl serve` — use it on a
 home network you trust, not across the internet.
 
+**Away from home.** *Settings → Use it away from home* leads through
+three steps, each of which ticks itself: Tailscale on this computer,
+Tailscale on the phone, and godl open to your other devices. It ends
+with a code for the phone's camera. Tailscale is a separate app from
+another company, free for personal use, that connects your own devices
+to each other: the router needs no open port, and it encrypts what
+goes between them. godl only asks it how things are (`tailscale status
+--json`) and never changes its settings. Besides IP addresses and
+`localhost`, network mode then answers to the one name Tailscale gives
+this computer (`<name>.<network>.ts.net`), still with the password, and
+to no other name.
+
 **The player** plays finished downloads, torrents that are still
 downloading (the pieces you're watching are fetched first), files on a
 WebDAV server, and web links (YouTube and other yt-dlp sites) without
@@ -985,6 +997,33 @@ shortcut. Use the command when godl came from a raw binary or
 `install.sh`, on macOS, or to point an existing entry at a binary you
 have since moved.
 
+### `godl backup` / `godl restore` — one file to move or keep
+
+```sh
+godl backup                          # godl-backup-<date>.godl, in this folder
+godl backup --with-passwords         # locked with a password it asks for
+godl backup --only settings,follows  # or history, servers
+godl restore my.godl                 # says what's in it, and asks first
+```
+
+The web page has the same under *Settings → Back up and move*. The file
+holds the settings, the channels you follow and which of their videos
+aren't new, the list of downloads with where you left each film, and
+your saved servers and TV channels — not the downloaded files, and not
+the devices you connected, which you connect anew.
+
+Passwords, keys and sign-ins are left out, and godl lists what you'll
+have to type in again. With `--with-passwords` they go in, and the file
+is encrypted (XChaCha20-Poly1305, with a key made from your password by
+Argon2id). Nobody can open it without that password.
+
+Loading adds to what's there. Only the settings replace yours, if you
+say so, and only another question lets passwords in the file replace
+those you have. Folders that don't exist on the new computer become its
+usual one, unfinished downloads come in paused, and whatever is in the
+file is checked as if you had typed it: it can't open godl to other
+devices, or point it at its own private folder.
+
 ### `godl update` — update everything godl manages, including itself
 
 After an update, the background daemon from the old version is replaced
@@ -1063,6 +1102,10 @@ src/
   iptv/            TV channels: playlists, logins, the programme guide
   devices/         sending to one's other devices, and the browser button
   follow           channels and playlists that are followed
+  backup           a backup's format and its lock; what goes in one is in
+                   daemon/backup/sections.rs
+  tailscale        whether Tailscale runs here, and what it calls this
+                   computer
   unpack kinds     ZIP, RAR and 7z, and which folder a file belongs in
   webdav/          WebDAV client: PROPFIND, recursive walk, download
   folders          which folders there are, for choosing one; drives that

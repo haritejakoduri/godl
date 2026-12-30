@@ -169,7 +169,6 @@ pub(super) struct WebSettings {
     clean_on: Option<bool>,
     clean_days: Option<i64>,
     look_up_names: Option<bool>,
-    language: Option<String>,
     /// These may hold a login: the page learns whether there is one, and
     /// sends another to change it, or "" to be rid of it.
     #[serde(skip_serializing)]
@@ -231,7 +230,6 @@ impl From<Settings> for WebSettings {
             clean_on: Some(s.clean_on),
             clean_days: Some(s.clean_days),
             look_up_names: Some(s.look_up_names),
-            language: Some(s.language),
             archive_passwords_set: !s.archive_passwords.is_empty(),
             archive_passwords_count: super::arrive::passwords(&s.archive_passwords).len(),
             film_key_set: !s.film_key.is_empty(),
@@ -290,7 +288,6 @@ impl WebSettings {
         s.clean_days = self.clean_days.unwrap_or(s.clean_days);
         s.look_up_names = self.look_up_names.unwrap_or(s.look_up_names);
         s.film_key = self.film_key.unwrap_or(s.film_key);
-        s.language = self.language.unwrap_or(s.language);
         if self.torbox_key_clear {
             s.torbox_api_key.clear();
         } else if !self.torbox_api_key.trim().is_empty() {

@@ -294,6 +294,32 @@ like any other. Videos from before you followed are left alone.
   godl follow set <name> -o ~/Diaries   # save its videos there from now on
   godl follow remove <name>             # its videos stay"#;
 
+pub const BACKUP: &str = r#"Saves godl's settings, the channels you follow, the list of downloads
+with where you left each film, and your saved servers and TV channels to
+one file, for another computer or in case this one breaks. The files you
+downloaded aren't in it.
+
+  godl backup                       # godl-backup-<date>.godl, here
+  godl backup ~/Documents/my.godl
+  godl backup --with-passwords      # asks for a password to lock it with
+  godl backup --only settings,follows
+
+Passwords, keys and sign-ins are left out unless you say
+--with-passwords. The file is then encrypted, and of no use without its
+password: nobody can get it back for you."#;
+
+pub const RESTORE: &str = r#"Loads a backup. It says what's in the file and asks before it changes
+anything.
+
+  godl restore my.godl
+  godl restore my.godl --only follows
+  godl restore my.godl --yes --replace-settings --with-passwords
+
+Channels, downloads and servers are added to those here; only settings,
+and passwords if you want them, replace what's here. Folders that aren't
+on this computer become its usual one, and unfinished downloads come in
+paused. A backup never opens godl to other devices."#;
+
 pub const FOLLOW_ADD: &str = r#"Follows the channel or playlist a link is to. With the link of a video
 it's the channel that has it. What's there already is left alone; to
 have that too, download the link with "godl social".

@@ -51,6 +51,26 @@ impl Site {
 /// alice:pw
 const LOGIN: (&str, &str) = ("authorization", "Basic YWxpY2U6cHc=");
 
+/// A website can have its own name lead here, but not one of Tailscale's.
+#[tokio::test]
+async fn takes_its_own_tailscale_name_and_no_other() {
+    crate::tailscale::call_me("desk.tail1.ts.net");
+    let s = guarded(network()).await;
+    let get = async |host: &str| s.status(Method::GET, "/", &[("host", host), LOGIN]).await;
+    assert_eq!((get("desk.tail1.ts.net:8787").await, get("Desk.tail1.ts.net").await, get("127.0.0.1:1").await), (200, 200, 200));
+    for not in ["other.tail1.ts.net", "desk.tail2.ts.net", "desk.tail1.ts.net.evil.test", "evil.test", "desk", ""] {
+        assert_eq!(get(not).await, 403, "{not}");
+    }
+    let with = |origin| [("host", "desk.tail1.ts.net:8787"), ("origin", origin), LOGIN];
+    assert_eq!(s.status(Method::POST, "/", &with("http://desk.tail1.ts.net:8787")).await, 200);
+    assert_eq!(s.status(Method::POST, "/", &with("http://evil.test")).await, 403);
+    assert_eq!(s.status(Method::GET, "/", &[("host", "desk.tail1.ts.net")]).await, 401, "it still takes the password");
+    // Opened on this computer only, there's no use for it.
+    let s = guarded(local()).await;
+    let cookie = format!("godl_web={TOKEN}");
+    assert_eq!(s.status(Method::GET, "/", &[("host", "desk.tail1.ts.net"), ("cookie", &cookie)]).await, 403);
+}
+
 #[tokio::test]
 async fn local_mode_takes_the_token_once_and_then_a_cookie() {
     let s = guarded(local()).await;

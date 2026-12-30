@@ -6,6 +6,7 @@
 
 mod db;
 mod guide;
+mod kept;
 mod login;
 mod m3u;
 
@@ -24,7 +25,10 @@ use serde::Serialize;
 use tokio::{io::AsyncWriteExt, sync::Semaphore};
 
 use self::db::{Filling, List};
-pub use self::db::{Shown, Span, Which};
+pub use self::{
+    db::{Shown, Span, Which},
+    kept::Kept,
+};
 use crate::{disk, ghrelease::TempFile, httpserve::random_token, httpx};
 
 pub const MAX_PLAYLIST: usize = 200 << 20;

@@ -83,6 +83,8 @@ zip = { version = "9", default-features = false, features = ["deflate", "deflate
 rars = { version = "0.13", default-features = false, features = ["encryption"] }
 sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "ppmd", "deflate", "aes256"] }
 qrcodegen = "1"
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

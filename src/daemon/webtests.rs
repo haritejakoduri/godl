@@ -830,3 +830,59 @@ async fn changing_the_folder_that_is_shared() {
     let (status, now) = b.call("PUT", "/api/share", json!({ "dir": home, "whole": true })).await;
     assert!(status == 200 && now["root"] == home, "{now}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_by_way_of_the_page() {
+    let (a, b) = (rig().await, rig().await);
+    a.set(|s| s.film_key = "film-secret".into());
+    a.connections.add(serde_json::from_value(json!({"name": "nas", "type": "webdav", "url": "https://nas.test/"})).unwrap()).unwrap();
+    let (from, to) = (web(&a).await, web(&b).await);
+    let (code, made) = from.call("POST", "/api/backup", json!({ "parts": ["settings", "servers"], "password": "correct horse" })).await;
+    assert_eq!(code, 200, "{made}");
+    let id = made["id"].as_str().unwrap();
+    let get = async |cookie: &str| {
+        reqwest::Client::new().get(format!("{}/api/backup/{id}", from.base)).header("cookie", cookie).send().await.unwrap()
+    };
+    assert_eq!(get("").await.status(), 401);
+    let r = get(&from.cookie).await;
+    let how = r.headers()["content-disposition"].to_str().unwrap().to_string();
+    assert!(how.starts_with("attachment; filename=\"godl-backup-") && how.contains(".godl\""), "{how}");
+    let file = r.bytes().await.unwrap();
+
+    let send = async |data: Vec<u8>| {
+        let r = reqwest::Client::new()
+            .post(format!("{}/api/backup/open", to.base))
+            .header("cookie", &to.cookie)
+            .body(data)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json::<Value>().await.unwrap())
+    };
+    let (_, sent) = send(file.to_vec()).await;
+    assert_eq!((&sent["about"]["locked"], &sent["about"]["parts"]), (&json!(true), &json!([])));
+    let id = sent["id"].as_str().unwrap();
+    let load = json!({ "id": id, "parts": ["servers", "settings"], "secrets": true });
+    assert_eq!(to.call("POST", "/api/backup/load", load.clone()).await.0, 404, "it's still locked");
+    let unlock = async |password: &str| to.call("POST", &format!("/api/backup/{id}/unlock"), json!({ "password": password })).await;
+    let (code, no) = unlock("wrong horse").await;
+    assert!(code == 400 && no["error"].as_str().unwrap().contains("not the password"), "{no}");
+    let (_, open) = unlock("correct horse").await;
+    assert_eq!(open["about"]["secrets"], json!(["The key for film posters"]));
+    assert_eq!(to.call("GET", &format!("/api/backup/{id}"), Value::Null).await.0, 404, "one that was sent isn't handed out");
+    let (code, done) = to.call("POST", "/api/backup/load", load.clone()).await;
+    assert_eq!((code, &done["parts"][1]["added"]), (200, &json!(1)), "{done}");
+    assert_eq!((b.settings().film_key.as_str(), b.settings().webui), ("film-secret", true));
+    assert_eq!(to.call("POST", "/api/backup/load", load).await.0, 404, "once is enough");
+
+    // It may be larger than what the page sends otherwise.
+    let (code, no) = send(vec![0; 2 << 20]).await;
+    assert_eq!((code, no["error"].as_str().unwrap()), (400, "this isn’t a backup of godl"));
+    // In a phone's app, godl saves it itself.
+    let (_, made) = from.call("POST", "/api/backup", json!({ "parts": ["servers"] })).await;
+    let save = format!("/api/backup/{}", made["id"].as_str().unwrap());
+    let paths: Vec<_> = [from.call("POST", &save, json!({})).await.1, from.call("POST", &save, json!({})).await.1]
+        .map(|r| std::path::PathBuf::from(r["path"].as_str().unwrap()))
+        .into();
+    assert!(paths[0] != paths[1] && paths.iter().all(|p| p.is_file() && p.parent() == Some(&a.downloads().unwrap())));
+}

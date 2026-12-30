@@ -13,13 +13,16 @@ use std::{
     time::Duration,
 };
 
+use anyhow::{Result, bail};
 use windows_sys::Win32::{
-    Storage::FileSystem::{GetDiskFreeSpaceExW, GetLogicalDrives, GetVolumeInformationW},
+    Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, GetVolumePathNameW},
     System::{Com::CoTaskMemFree, IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE, LibraryLoader::GetModuleHandleW},
     UI::{
         Shell::{
-            FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, NIF_ICON, NIF_INFO, NIF_TIP,
-            NIIF_LARGE_ICON, NIIF_USER, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, SHGetKnownFolderPath, Shell_NotifyIconW,
+            FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Documents,
+            FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_LARGE_ICON,
+            NIIF_USER, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, SHQUERYRBINFO,
+            SHQueryRecycleBinW, Shell_NotifyIconW,
         },
         WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE, LoadIconW},
     },
@@ -52,6 +55,43 @@ pub fn known_folder(name: &str) -> Option<PathBuf> {
 
 fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain([0]).collect()
+}
+
+/// Moves a file or folder to the Recycle Bin. Only disks that are part of the
+/// computer, or as good as, have one: elsewhere Windows deletes for good
+/// without a word, so that isn't asked of it.
+pub fn recycle(path: &Path) -> Result<bool> {
+    const DRIVE_FIXED: u32 = 3;
+    let mut root = [0u16; 261];
+    let mut from = wide(path);
+    // A list of names, which another NUL ends.
+    from.push(0);
+    let count = |root: &[u16]| {
+        let mut i = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+        // SAFETY: a NUL-terminated string, and a struct that says its size.
+        (unsafe { SHQueryRecycleBinW(root.as_ptr(), &mut i) } == 0).then_some(i.i64NumItems)
+    };
+    // SAFETY: a NUL-terminated string and a buffer with its length.
+    let fixed = unsafe {
+        GetVolumePathNameW(from.as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0 && GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED
+    };
+    // The function below knows no longer paths.
+    if !fixed || from.len() > 260 {
+        return Ok(false);
+    }
+    let Some(before) = count(&root) else { return Ok(false) };
+    // Should it not fit in the bin, Windows asks, whatever else it's told.
+    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING;
+    let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: from.as_ptr(), fFlags: flags as u16, ..Default::default() };
+    // SAFETY: the list outlives the call, and the rest may be left out.
+    let failed = unsafe { SHFileOperationW(&mut op) };
+    if failed != 0 || op.fAnyOperationsAborted != 0 {
+        bail!("Windows answered {failed:#x}");
+    }
+    if count(&root).is_some_and(|after| after <= before) {
+        crate::log!("{} may be deleted for good: the Recycle Bin has no more in it than before", path.display());
+    }
+    Ok(true)
 }
 
 /// How much more can be saved there.

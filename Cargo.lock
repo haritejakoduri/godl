@@ -1811,6 +1811,7 @@ dependencies = [
  "liblzma",
  "librqbit",
  "mime_guess",
+ "objc2-foundation",
  "percent-encoding",
  "png",
  "qrcodegen",

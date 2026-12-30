@@ -305,3 +305,33 @@ async fn closing_a_server() {
     let ended = tokio::time::timeout(Duration::from_secs(5), feed.chunk()).await.unwrap();
     assert!(!matches!(ended, Ok(Some(_))));
 }
+
+/// The page's scripts share one scope: of two functions of one name the later
+/// one answers for both, and a const of that name stops its script altogether.
+#[test]
+fn no_two_scripts_have_a_name_in_common() {
+    let page = String::from_utf8_lossy(asset("index.html").unwrap().1).into_owned();
+    let scripts = Regex::new(r#"script src="([^"]+)""#).unwrap();
+    let functions = Regex::new(r"(?m)^(?:async )?(?:function\*? ?|class )([\w$]+)").unwrap();
+    let values = Regex::new(r"(?m)^(?:const|let) (.*)$").unwrap();
+    // The names of "let a = 1, b;" and "const { a, b } = c;".
+    let named = Regex::new(r"(?:^|, )[\[{]? ?([A-Za-z_$][\w$]*)").unwrap();
+    let mut seen: std::collections::HashMap<String, String> = Default::default();
+    for script in scripts.captures_iter(&page).map(|c| c[1].to_string()) {
+        let text = String::from_utf8_lossy(asset(&script).unwrap().1).into_owned();
+        let mut names: HashSet<String> = functions.captures_iter(&text).map(|c| c[1].into()).collect();
+        for line in values.captures_iter(&text) {
+            let first = named.captures(&line[1]).map(|c| c[1].to_string());
+            names.extend(first);
+            // Past a call or a list it's no longer names.
+            let plain = line[1].split(['(', '[', '\'', '`']).next().unwrap_or_default().to_string();
+            names.extend(named.captures_iter(&plain).map(|c| c[1].to_string()));
+        }
+        assert!(!names.is_empty(), "{script}");
+        for name in names {
+            if let Some(other) = seen.insert(name.clone(), script.clone()) {
+                panic!("{name} is in both {other} and {script}");
+            }
+        }
+    }
+}

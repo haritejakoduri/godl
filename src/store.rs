@@ -326,10 +326,10 @@ impl Job {
         match self.kind {
             JobType::Url if !self.output.is_empty() => paths::base_name(&self.output),
             JobType::Torrent | JobType::Social => match self.resolved_paths.first() {
-                Some(p) => paths::base_name(p),
-                None if !self.options.title.is_empty() => self.options.title.clone(),
+                Some(p) if self.options.listed == 0 => paths::base_name(p),
+                _ if !self.options.title.is_empty() => self.options.title.clone(),
                 // A magnet link has its name in it, and is nothing to read.
-                None => magnet_name(&self.source).unwrap_or_else(of_source),
+                _ => magnet_name(&self.source).unwrap_or_else(of_source),
             },
             _ => of_source(),
         }

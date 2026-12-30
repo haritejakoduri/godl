@@ -28,12 +28,13 @@ use super::{
 use crate::{
     downloader, feed,
     follow::{Add, Ask, Import, Playlist, View, youtube_page},
-    gallerydl, httpx, kinds, paths, refusal, social, takeout,
+    gallerydl, httpx, kinds, paths, refusal, social,
     store::{
         Job, JobOptions, JobStatus, JobType,
         follow::{Feed, Follow, Video},
         had::{self, Kind},
     },
+    takeout,
     webui::{self, Input, OrStatus, Reply, body, json},
 };
 
@@ -68,7 +69,14 @@ impl Daemon {
             created: now(),
             checked: now(),
             due: self.look_after(now(), 0, ""),
-            feed: Feed { link: link.clone(), rss: true, full: now(), with: a.with.clone(), without: a.without.clone(), ..Default::default() },
+            feed: Feed {
+                link: link.clone(),
+                rss: true,
+                full: now(),
+                with: a.with.clone(),
+                without: a.without.clone(),
+                ..Default::default()
+            },
             link,
             ..Default::default()
         };
@@ -169,7 +177,13 @@ impl Daemon {
             let day = day.map(|d| d.format("%Y-%m-%d ").to_string()).unwrap_or_default();
             let file = Path::new(&output).join(format!("{day}{}{ext}", file_name(&v.title)));
             let options = JobOptions { song: feed::song(&f.name, v, "").song, ..known };
-            let req = Request { source: v.link.clone(), output: paths::to_string(&unused(file)), concurrency: 4, options, ..Request::new(Cmd::AddUrl) };
+            let req = Request {
+                source: v.link.clone(),
+                output: paths::to_string(&unused(file)),
+                concurrency: 4,
+                options,
+                ..Request::new(Cmd::AddUrl)
+            };
             self.create_job(JobType::Url, req)?
         };
         // Before it can come to an end.
@@ -212,7 +226,9 @@ impl Daemon {
         // One that was deleted since is wanted again.
         let there = crate::disk::wait(|| j.resolved_paths.iter().all(|p| Path::new(p).is_file()));
         let mut known = if super::pace::is_list(j) && there { fs::read_to_string(&path).unwrap_or_default() } else { String::new() };
-        if j.options.only_new && let Some(kind) = Kind::of(j) {
+        if j.options.only_new
+            && let Some(kind) = Kind::of(j)
+        {
             for what in self.store.all_had(kind)? {
                 known += &what;
                 known.push('\n');
@@ -332,7 +348,8 @@ async fn show_photo(State(d): This, extract::Path((key, n)): extract::Path<(Stri
     let near = url::Url::parse("https://example.com/").unwrap();
     #[cfg(test)]
     let near = url::Url::parse(&link).unwrap_or(near);
-    let (kind, data) = webui::fetch_data(&link, &near, MAX_PHOTO).await.context("the site has no picture there").or_status(StatusCode::BAD_GATEWAY)?;
+    let (kind, data) =
+        webui::fetch_data(&link, &near, MAX_PHOTO).await.context("the site has no picture there").or_status(StatusCode::BAD_GATEWAY)?;
     Ok(([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "private, max-age=3600")], data).into_response())
 }
 

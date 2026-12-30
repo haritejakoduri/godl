@@ -343,7 +343,7 @@ const VIEWS = { downloads: 'Downloads', new: 'Add a download', watch: 'Watch', d
 const PARENT = { remote: 'devices', share: 'devices' };
 // These have further pages. '#watch/channels/x' is the page 'channels' of
 // "watch": it's all in the element 'watch-channels', and is opened with
-// ['x']. '' is the first, 'watch-home'. A page is {title, tools, open, close},
+// ['x']. '' is the first, 'watch-home'. A page is {title, tools, open, close, up},
 // all of them optional: a title or a function of what it's opened with, a
 // function that makes the buttons in the header, and what to do when it's
 // come to and left. open is called again when what it's opened with changes.
@@ -444,7 +444,7 @@ function titleNow() {
   const title = here.own && here.own.title;
   return (typeof title === 'function' ? title(here.at.slice(1)) : title) || VIEWS[here.view];
 }
-$('h-back').addEventListener('click', () => goUp(address(PARENT[here.view] || here.view, ...(here.name ? here.at.slice(0, -1) : []))));
+$('h-back').addEventListener('click', () => goUp((here.own || {}).up || address(PARENT[here.view] || here.view, ...(here.name ? here.at.slice(0, -1) : []))));
 
 function renderHead() {
   const { view, at } = here;
@@ -505,9 +505,10 @@ for (const box of searches) {
 let feed = null;
 // What the other scripts want to hear: all of what the feed says each time,
 // and what the page was told when it opened.
-// `onNew` comes after the form for a new download was drawn.
+// `onNew` comes after the form for a new download was drawn, `onJob` adds to
+// what's asked for with it.
 // `onDetail` is told of the download that's open, `onSettings` when they changed.
-const onFeed = [], onStart = [], onNew = [], onDetail = [], onSettings = [];
+const onFeed = [], onStart = [], onNew = [], onJob = [], onDetail = [], onSettings = [];
 function leaveFeed() {
   if (feed) feed.close();
   feed = null;
@@ -1764,7 +1765,7 @@ const KINDS = {
 const VIDEO_SITES = ('youtube.com youtu.be vimeo.com dailymotion.com dai.ly twitch.tv kick.com tiktok.com instagram.com facebook.com fb.watch '
   + 'twitter.com x.com bsky.app reddit.com redd.it pinterest.com pin.it snapchat.com linkedin.com 9gag.com vk.com vkvideo.ru '
   + 'ok.ru weibo.com douyin.com xiaohongshu.com likee.video soundcloud.com bandcamp.com mixcloud.com jiosaavn.com bilibili.com '
-  + 'b23.tv nicovideo.jp rumble.com odysee.com bitchute.com streamable.com loom.com ted.com').split(' ');
+  + 'b23.tv nicovideo.jp rumble.com odysee.com bitchute.com streamable.com loom.com ted.com tumblr.com flickr.com imgur.com').split(' ');
 function isVideo(link) {
   const [, host, path] = /^https?:\/\/([\w.-]+)([^?#]*)/i.exec(link) || [];
   return !!host && VIDEO_SITES.some((s) => ('.' + host.toLowerCase()).endsWith('.' + s)) && !/\.(jpe?g|png|gif|webp)$/i.test(path);
@@ -2213,6 +2214,7 @@ function newJobs(type, links) {
     }
     if (body.via !== 'torbox') Object.assign(body, { seed_ratio: +$('new-seed-ratio').value || 0, seed_time: field('new-seed-time') });
   }
+  onJob.forEach((add) => add(body, links));
   return body;
 }
 // What hears of downloads this browser has started.

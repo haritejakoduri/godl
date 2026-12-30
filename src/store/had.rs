@@ -65,7 +65,9 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         return Ok(());
     }
     let tx = db.unchecked_transaction()?;
-    tx.execute_batch("CREATE TABLE had (what TEXT NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (what, kind)) WITHOUT ROWID;")?;
+    tx.execute_batch(
+        "CREATE TABLE had (what TEXT NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (what, kind)) WITHOUT ROWID;",
+    )?;
     // What's known of before it was remembered.
     for sql in [
         "SELECT source, format, updated_at FROM jobs WHERE type='social' AND status='completed'",

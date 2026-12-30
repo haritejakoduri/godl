@@ -342,6 +342,24 @@ downloading anything:
 godl social <link> --list-formats
 ```
 
+**Songs.** Sound on its own gets its title, artist, album, year and cover
+saved inside the file. The web interface shows them first, so they can be
+put right.
+
+**Only a part, or a post's pictures:**
+
+```sh
+godl social <link> --from 2:10 --to 5:40   # its file's name says which part
+godl social <link> --photos                # all pictures of a post, full size
+godl social <link> --photos 1,3            # the first and the third
+```
+
+Pictures come from Instagram, X, Reddit, Tumblr, Pinterest and the other
+sites [gallery-dl](https://github.com/mikf/gallery-dl) knows, though not
+from Threads. godl fetches it the first time it's needed, a separate
+program under the GPL-2.0. Where its makers have no build for a machine,
+such as ARM Linux, an installed one is used.
+
 The terminal (`a` in `godl status`) and the web interface offer the same
 qualities, with the size of each, once they've had a look at the link.
 
@@ -385,7 +403,7 @@ becomes occasional lines instead of carriage returns.
 
 `godl url`, `godl torrent`, and job management all work without either.
 
-### `godl follow` — new videos by themselves
+### `godl follow` — what's new, by itself
 
 ```sh
 godl follow add https://www.youtube.com/@name -p 1080p   # a channel, or a video of it
@@ -395,6 +413,9 @@ godl follow check                                        # look now
 godl follow set <name> --download no                     # only list what's new
 godl follow set <name> -o ~/Videos/Diaries               # save its videos there from now on
 godl follow remove <name>                                # its videos stay
+godl follow add <feed> --with desktop --without beta     # a podcast, or a feed of torrents
+godl follow import takeout.zip --list                    # what's in an export from Google Takeout
+godl follow import takeout.zip --only "Slow Trains"      # follow that channel; or --all
 ```
 
 The daemon looks for new videos every hour, or less often if you say so
@@ -403,6 +424,21 @@ before you followed is left alone.
 Streams and premieres come once they can be watched. `--keep` only
 deletes what godl downloaded for that channel: never a video you've
 moved, taken off the list, or are half-way through.
+
+For a YouTube channel it reads the channel's small public feed, and only
+asks the site itself when there's something new, or once a week. The looks
+are spread evenly over the time between, also with hundreds of them. godl
+remembers what it has downloaded and doesn't fetch it a second time by
+itself; asked to by hand it says so, and does.
+
+RSS and Atom feeds are followed the same way, or a page that names one:
+podcasts, and feeds of torrents. `--with` and `--without` go by the words
+in a name.
+
+An export from [Google Takeout](https://takeout.google.com) has the
+channels and playlists you have at YouTube, in whatever language. Nothing
+in it is followed or downloaded unless you say so. Of channels only new
+videos come; of a playlist all of them, one after another.
 
 ### `godl torrent` — BitTorrent downloads
 
@@ -928,7 +964,7 @@ After an update, the background daemon from the old version is replaced
 automatically the next time any godl command runs (its downloads carry
 on in the new one). `godl restart` does the same by hand.
 
-Forces an immediate check for a newer yt-dlp/ffmpeg build (godl checks
+Forces an immediate check for a newer yt-dlp/ffmpeg/gallery-dl build (godl checks
 on its own too — see `godl social` above) *and* a newer godl release,
 updating whichever it finds:
 
@@ -994,12 +1030,15 @@ src/
                    stats, readers for streaming
   ytdlp ffmpeg     the yt-dlp and ffmpeg binaries godl manages, or
                    finds installed where it has none to manage
+  gallerydl        the same for gallery-dl, which finds a post's pictures
   android          what the Android app (android/) calls
   messages         what that app's notifications say
   cast/            finding TVs and playing on them: UPnP and Chromecast
   iptv/            TV channels: playlists, logins, the programme guide
   devices/         sending to one's other devices, and the browser button
   follow           channels and playlists that are followed
+  feed takeout     RSS and Atom feeds, and exports from Google Takeout
+  song             what's written into the file of a song
   unpack kinds     ZIP, RAR and 7z, and which folder a file belongs in
   webdav/          WebDAV client: PROPFIND, recursive walk, download
   folders          which folders there are, for choosing one; drives that
@@ -1123,4 +1162,5 @@ Android ones in `android/res` have the same shapes, written by hand.
 Font License, with pictograms from Material Symbols, under the Apache
 License ([both in full](src/webui/static/licenses.txt)). The Android app
 comes with other programs, under [their own
-licences](android/licences.txt).
+licences](android/licences.txt). yt-dlp, ffmpeg and gallery-dl (GPL-2.0)
+are separate programs that godl fetches from their makers and starts.

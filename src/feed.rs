@@ -133,7 +133,8 @@ async fn get(url: &str, from: &str, known: &[(&str, &str)]) -> Result<(Said, Vec
 /// The feed a web page says it has.
 fn named_in(page: &str, at: &str) -> Option<String> {
     static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<link\b[^>]{1,2000}>").unwrap());
-    static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?is)\b(rel|type|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap());
+    static VALUE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?is)\b(rel|type|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap());
     LINK.find_iter(page).find_map(|link| {
         let value = |name: &str| {
             let found = VALUE.captures_iter(link.as_str()).find(|c| c[1].eq_ignore_ascii_case(name))?;
@@ -158,7 +159,8 @@ fn time(s: &str) -> i64 {
     // Some write "UT", or the day's name wrongly.
     let s = s.trim();
     let bare = s.split_once(", ").map_or(s, |(_, rest)| rest);
-    let found = DateTime::parse_from_rfc3339(s).or_else(|_| DateTime::parse_from_rfc2822(bare)).or_else(|_| DateTime::parse_from_rfc2822(s));
+    let found =
+        DateTime::parse_from_rfc3339(s).or_else(|_| DateTime::parse_from_rfc2822(bare)).or_else(|_| DateTime::parse_from_rfc2822(s));
     found.map_or(0, |t| t.timestamp())
 }
 
@@ -419,7 +421,8 @@ mod tests {
         )
         .unwrap();
         let all: Vec<_> = c.videos().into_iter().map(|v| (v.title, v.link, v.about.torrent)).collect();
-        let want = [("A", "https://x/a.torrent?k=1"), ("B", "magnet:?xt=urn:btih:b"), ("C", "magnet:?xt=urn:btih:c"), ("D", "https://x/get?id=4")];
+        let want =
+            [("A", "https://x/a.torrent?k=1"), ("B", "magnet:?xt=urn:btih:b"), ("C", "magnet:?xt=urn:btih:c"), ("D", "https://x/get?id=4")];
         assert_eq!(all, want.map(|(t, l)| (t.to_string(), l.to_string(), true)));
     }
 

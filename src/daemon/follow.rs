@@ -301,7 +301,9 @@ impl Daemon {
         // A video site has pages of its own for what it feeds.
         if page.is_none() && Url::parse(link).is_ok_and(|u| !social::is_video(&u)) {
             match feed::find(link).await {
-                Ok(Some((at, contents))) if at == link || crate::paths::on_iphone() => return self.follow_feed(&a, output, at, contents).await,
+                Ok(Some((at, contents))) if at == link || crate::paths::on_iphone() => {
+                    return self.follow_feed(&a, output, at, contents).await;
+                }
                 Ok(found) => named = found.filter(|(_, c)| !c.videos().is_empty()),
                 Err(e) if crate::paths::on_iphone() => return Err(e),
                 Err(_) => {}
@@ -839,7 +841,8 @@ async fn add(State(d): This, Input(f): Input<Form>) -> Reply {
     let Some(r) = reqs.into_iter().next() else { return Err(anyhow!("paste a link")).or_status(StatusCode::BAD_REQUEST) };
     let output = if output.is_empty() { output } else { r.output };
     let (auto, tell) = (f.auto.unwrap_or(true), f.tell.unwrap_or(true));
-    let add = Add { link: r.source, auto, format: r.format, keep: f.keep, tell, output, options: r.options, with: f.with, without: f.without };
+    let add =
+        Add { link: r.source, auto, format: r.format, keep: f.keep, tell, output, options: r.options, with: f.with, without: f.without };
     answer(&d, Ask::Add(Box::new(add))).await
 }
 

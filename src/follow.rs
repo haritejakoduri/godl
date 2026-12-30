@@ -425,7 +425,11 @@ fn feed_of(link: &str, channel: &str, by: &By, playlist: bool) -> Option<String>
 /// The page of a channel or playlist of YouTube's, by its ID.
 pub fn youtube_page(id: &str) -> Option<String> {
     let safe = feed::of_youtube(id).is_some();
-    let link = if feed::is_channel_id(id) { format!("https://www.youtube.com/channel/{id}/videos") } else { format!("https://www.youtube.com/playlist?list={id}") };
+    let link = if feed::is_channel_id(id) {
+        format!("https://www.youtube.com/channel/{id}/videos")
+    } else {
+        format!("https://www.youtube.com/playlist?list={id}")
+    };
     safe.then_some(link)
 }
 

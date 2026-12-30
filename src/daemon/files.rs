@@ -59,7 +59,10 @@ impl Daemon {
             }
             Ok(axum::body::to_bytes(axum::body::Body::from_stream(resp.bytes_stream()), MAX_TORRENT).await?)
         };
-        let data = tokio::time::timeout(httpx::METADATA_TIMEOUT, read).await.context("the server didn't answer")?.context("fetching the .torrent")?;
+        let data = tokio::time::timeout(httpx::METADATA_TIMEOUT, read)
+            .await
+            .context("the server didn't answer")?
+            .context("fetching the .torrent")?;
         self.keep_torrent(&percent_decode_str(url.path()).decode_utf8_lossy(), &data)
     }
 

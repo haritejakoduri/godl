@@ -300,10 +300,13 @@
       <button type="button" class="line" id="follow-quality"><b>Quality</b><em></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
       <button type="button" class="line" id="follow-dir"><b>Save to</b><em></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
       <button type="button" class="line" id="follow-keep"><b>Keep<small></small></b><em></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+      <button type="button" class="line" id="follow-with"><b>Only names with</b><em></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+      <button type="button" class="line" id="follow-without"><b>No names with</b><em></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
       <label class="line"><b>Tell me when one is here</b><input type="checkbox" id="follow-tell"><i class="sw"></i></label>
     </section>
     <section class="gl card" id="follow-all" aria-label="Who you follow" hidden><ul class="rows"></ul></section>
-    <div class="gl card none" id="follow-none" hidden><p>Follow a channel or a playlist, and its new videos come by themselves.</p><button type="button" class="chip">Follow one</button></div>
+    <div class="gl card none" id="follow-none" hidden><p>Follow a channel, a playlist or a podcast, and what’s new comes by itself.</p><button type="button" class="chip">Follow one</button></div>
+    <section class="gl card not-ios" id="follow-import" hidden><a class="line" href="#watch/takeout"><b>Import from Google Takeout<small>The channels and playlists you have at YouTube</small></b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a></section>
     <p class="foot-note" id="follow-note"></p>
   </div>
   <div id="watch-channels" hidden>
@@ -452,7 +455,7 @@
     <a class="line" id="to-folders" href="#settings/folders"><b>Choose the folders</b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
   </section>
 
-  <section class="gl card set not-ios" aria-labelledby="h-follow">
+  <section class="gl card set" aria-labelledby="h-follow">
     <h2 id="h-follow">Channels you follow</h2>
     <div class="line slide"><label for="s-follow"><b>Look for new videos</b><em id="s-follow-says"></em></label><div class="tube"><i id="s-follow-fill"></i><input type="range" id="s-follow" min="1" max="24" step="1"></div></div>
   </section>

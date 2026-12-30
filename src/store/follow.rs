@@ -160,7 +160,8 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-const COLUMNS: &str = "id, link, name, playlist, picture, auto, format, keep, tell, output, options, created, checked, due, fails, error, feed";
+const COLUMNS: &str =
+    "id, link, name, playlist, picture, auto, format, keep, tell, output, options, created, checked, due, fails, error, feed";
 const VIDEO_COLUMNS: &str = "n, id, link, title, duration, found, seen, job, kept, about";
 
 fn follow(r: &Row) -> rusqlite::Result<Follow> {

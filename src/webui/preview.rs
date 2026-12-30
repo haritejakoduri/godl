@@ -277,7 +277,10 @@ mod tests {
     #[test]
     fn what_a_song_is_called() {
         let is = |json: &str| describe(page(json)).song.map(|s| [s.title, s.artist, s.album, s.date].join("|")).unwrap_or_default();
-        assert_eq!(is(r#"{"title": "Anu - Rain (Official)", "uploader": "Label", "upload_date": "20240531"}"#), "Rain (Official)|Anu||2024");
+        assert_eq!(
+            is(r#"{"title": "Anu - Rain (Official)", "uploader": "Label", "upload_date": "20240531"}"#),
+            "Rain (Official)|Anu||2024"
+        );
         let known = r#"{"title": "Rain - Live", "track": "Rain", "artist": "Anu", "album": "Monsoon", "release_year": 2023, "upload_date": "2024"}"#;
         assert_eq!(is(known), "Rain|Anu|Monsoon|2023");
         assert_eq!(is(r#"{"title": "Rain", "channel": "Anu"}"#), "Rain|Anu||");

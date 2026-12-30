@@ -329,6 +329,10 @@ godl social &lt;link&gt; -o ~/Videos
 godl social &lt;link&gt; --list-formats <span class="c"># see all it’s offered in, and download nothing</span>
 godl social -i links.txt -p 720p <span class="c"># many at once</span></pre></div>
 <p>After <code>-p</code> you can write best, 1080p, 720p, 480p, worst or audio. An upright video counts by its width.</p>
+<h3>A song, a part, or pictures</h3>
+<p>Once godl has had a look at a link, you can choose <b>Song</b>, <b>Whole video</b> or <b>Only a part</b>. A song has its cover, title, artist and album inside its file, so any music app shows them; you can correct them first. For a part, say where it starts and ends. If a post on Instagram, X, Reddit and the like has pictures, tick those you want.</p>
+<div class="term"><pre>godl social &lt;link&gt; --from 2:10 --to 5:40
+godl social &lt;link&gt; --photos <span class="c"># or --photos 1,3</span></pre></div>
 <h3>Videos only you can see</h3>
 <p>For private videos, or those for members or adults, godl can use the browser you’re signed in with. On the page that’s <b>Signed in with this browser</b>, under <b>More options</b>.</p>
 <div class="term"><pre>godl social &lt;link&gt; --cookies-from-browser firefox</pre></div>
@@ -345,6 +349,13 @@ godl follow list
 godl follow check <span class="c"># look now</span>
 godl follow set &lt;name&gt; --download no <span class="c"># only list what’s new</span>
 godl follow remove &lt;name&gt; <span class="c"># its videos stay</span></pre></div>
+<p>What you’ve had before isn’t downloaded again by itself. If you add it once more, godl says when that was, and does as you ask.</p>
+<h3>Podcasts and other feeds</h3>
+<p>Paste the link of a podcast’s feed, or of a page that has one, and press <b>Follow</b>. New episodes then come like a channel’s videos, and a feed of torrents works the same. <b>Only names with</b> and <b>No names with</b> pick by words. This also works on an iPhone, while godl is open.</p>
+<h3>Bring your channels from YouTube</h3>
+<p>At <a href="https://takeout.google.com">takeout.google.com</a>, order an export of YouTube with subscriptions and playlists. Then under <b>Watch</b>, <b>Following</b>, choose <b>Import from Google Takeout</b> and open the .zip as it came. Nothing is ticked: you choose the channels to follow and the playlists to download.</p>
+<div class="term"><pre>godl follow import takeout.zip --list
+godl follow import takeout.zip --only "Slow Trains" <span class="c"># or --all</span></pre></div>
 </section>
 
 <section class="gl sheet" id="play">
@@ -607,7 +618,7 @@ godl web --off</pre></div>
 
 <section class="gl sheet" id="update">
 <h2>Stay up to date</h2>
-<p>One command looks for a newer godl, yt-dlp and ffmpeg, and installs what it finds. Try it first when videos stop working: their sites change often.</p>
+<p>One command looks for a newer godl, yt-dlp, ffmpeg and gallery-dl, and installs what it finds. Try it first when videos stop working: their sites change often.</p>
 <div class="term"><pre>godl update</pre></div>
 <p>What it does for godl itself depends on how you installed it:</p>
 <dl>

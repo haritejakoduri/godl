@@ -149,7 +149,8 @@ mod tests {
         let cover = t.path().join("c.jpg");
         make("color=red:s=32x32 -frames:v 1", &cover).await.unwrap();
         let cover = fs::read(cover).unwrap();
-        let song = Song { title: "Rain: 1".into(), artist: "Anu".into(), album: "Monsoon".into(), date: "2024".into(), ..Default::default() };
+        let song =
+            Song { title: "Rain: 1".into(), artist: "Anu".into(), album: "Monsoon".into(), date: "2024".into(), ..Default::default() };
         for ext in ["mp3", "m4a", "flac", "ogg"] {
             let file = t.path().join(format!("a - b.{ext}"));
             if make("sine=440:d=2", &file).await.is_err() {
@@ -164,6 +165,9 @@ mod tests {
             }
             assert_eq!(has_cover(&ffmpeg, &file).await, ext != "ogg", "{ext}");
         }
-        assert_eq!(fs::read_dir(t.path()).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().starts_with('.')).count(), 0);
+        assert_eq!(
+            fs::read_dir(t.path()).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().starts_with('.')).count(),
+            0
+        );
     }
 }

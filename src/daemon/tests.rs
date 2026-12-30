@@ -100,7 +100,7 @@ impl Rig {
         }
     }
 
-    async fn ended(&self, id: &str) -> Job {
+    pub(super) async fn ended(&self, id: &str) -> Job {
         let stopped = |v: &JobView| !matches!(v.job.status, JobStatus::Active | JobStatus::Queued) && self.runtime(id).is_none();
         self.until(id, "ended", stopped).await.job
     }

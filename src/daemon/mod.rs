@@ -18,6 +18,8 @@ mod queue;
 mod run;
 mod settings;
 mod sources;
+#[cfg(all(test, unix))]
+mod sourcetests;
 mod stream;
 #[cfg(test)]
 mod tests;

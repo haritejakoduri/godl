@@ -242,7 +242,8 @@ fn titles(about: &[Vec<String>], lists: &[(String, Playlist)]) -> Vec<(String, S
     let columns = about.iter().map(Vec::len).max().unwrap_or(0);
     let stems: Vec<_> = lists.iter().map(|(stem, _)| letters(stem)).collect();
     let fits = |c: usize| {
-        let named = |r: &&Vec<String>| r.get(c).map(|t| letters(t)).is_some_and(|t| !t.is_empty() && stems.iter().any(|s| s.starts_with(&t)));
+        let named =
+            |r: &&Vec<String>| r.get(c).map(|t| letters(t)).is_some_and(|t| !t.is_empty() && stems.iter().any(|s| s.starts_with(&t)));
         about.iter().filter(named).count()
     };
     // The first of the best.

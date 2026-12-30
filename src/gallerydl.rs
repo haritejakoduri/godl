@@ -201,12 +201,13 @@ pub async fn look(exe: &Path, link: &str, o: &JobOptions) -> Result<Post> {
     let mut all = args(o);
     all.extend(["-j".into(), "--range".into(), format!("1-{MOST}"), "--".into(), link.into()]);
     let out = command(exe, all).output().await.context("starting gallery-dl")?;
-    match read(&out.stdout) {
-        Ok(p) => Ok(p),
-        Err(e) => {
-            let said = String::from_utf8_lossy(&out.stderr);
-            Err(said.lines().filter_map(error).next_back().map_or(e, |why| anyhow!("{why}")))
-        }
+    let post = read(&out.stdout);
+    if post.as_ref().is_ok_and(|p| !p.pictures.is_empty()) {
+        return post;
+    }
+    match String::from_utf8_lossy(&out.stderr).lines().filter_map(error).next_back() {
+        Some(why) => bail!("{why}"),
+        None => post,
     }
 }
 
@@ -290,7 +291,8 @@ mod tests {
 
     #[test]
     fn how_its_asked() {
-        let o = JobOptions { chosen: vec![1, 3], cookies_from_browser: "firefox".into(), headers: vec!["A: b".into()], ..Default::default() };
+        let o =
+            JobOptions { chosen: vec![1, 3], cookies_from_browser: "firefox".into(), headers: vec!["A: b".into()], ..Default::default() };
         let all = download_args(&o, "/out", 5);
         let has = |two: [&str; 2]| all.windows(2).any(|w| w == two);
         assert!(has(["--range", "1,3"]) && has(["--cookies-from-browser", "firefox"]) && has(["-D", "/out"]) && has(["--limit-rate", "5"]));

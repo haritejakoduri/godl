@@ -36,7 +36,7 @@ pub const PRESETS: &[Preset] = &[
 const SITES: &str = "youtube.com youtu.be vimeo.com dailymotion.com dai.ly twitch.tv kick.com tiktok.com instagram.com facebook.com fb.watch \
     twitter.com x.com bsky.app reddit.com redd.it pinterest.com pin.it snapchat.com linkedin.com 9gag.com vk.com vkvideo.ru \
     ok.ru weibo.com douyin.com xiaohongshu.com likee.video soundcloud.com bandcamp.com mixcloud.com jiosaavn.com bilibili.com \
-    b23.tv nicovideo.jp rumble.com odysee.com bitchute.com streamable.com loom.com ted.com";
+    b23.tv nicovideo.jp rumble.com odysee.com bitchute.com streamable.com loom.com ted.com tumblr.com flickr.com imgur.com";
 
 pub fn is_video(link: &Url) -> bool {
     let of = |host: &str, site: &str| host.strip_suffix(site).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'));

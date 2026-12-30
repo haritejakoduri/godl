@@ -253,7 +253,11 @@ impl Daemon {
         let ours = AtomicBool::new(!j.options.begun.is_empty() || !j.resolved_paths.is_empty());
         let mut cmd = Command::new(exe);
         cmd.args(self.ytdlp_args(j, cover).await?);
-        if j.options.listed > 0 { cmd.arg("-a").arg(self.listed(&j.id)) } else { cmd.arg(&j.source) };
+        if j.options.listed > 0 {
+            cmd.arg("-a").arg(self.listed(&j.id))
+        } else {
+            cmd.arg(&j.source)
+        };
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let (mut child, _group) = process::spawn_group(&mut cmd).context("starting yt-dlp")?;
         let named = AtomicBool::new(!j.options.title.is_empty());
@@ -309,7 +313,11 @@ impl Daemon {
         }
         if gone {
             let n = errors.len();
-            let note = if n == 1 { "One of the videos isn’t there any more.".into() } else { format!("{n} of the videos aren’t there any more.") };
+            let note = if n == 1 {
+                "One of the videos isn’t there any more.".into()
+            } else {
+                format!("{n} of the videos aren’t there any more.")
+            };
             self.store.modify_job(&j.id, |j| j.options.note = note)?;
         }
         // Separate streams were begun too, and are gone once merged.
@@ -437,11 +445,14 @@ impl Daemon {
         if j.options.single {
             args.push("--no-playlist".into());
         }
+        let song =
+            if j.format == social::AUDIO { song::ytdlp_args(j.options.song.as_ref().unwrap_or(&Song::default()), cover) } else { vec![] };
         args.extend(self.breaks(j));
         args.extend(self.auth_args(&j.options));
         #[cfg(test)]
         if self.follower.exe.get().is_some() {
             // A stand-in needs none of the tools below.
+            args.extend(song);
             return Ok(args);
         }
         // YouTube's streams need a JavaScript runtime.
@@ -455,9 +466,9 @@ impl Daemon {
         match ffmpeg::ensure(&emit).await {
             Ok(dir) => {
                 args.extend(["--ffmpeg-location".into(), paths::to_string(&dir)]);
-                if j.format == social::AUDIO {
+                if !song.is_empty() {
                     args.push("-x".into());
-                    args.extend(song::ytdlp_args(j.options.song.as_ref().unwrap_or(&Song::default()), cover));
+                    args.extend(song);
                 }
             }
             Err(e) if j.options.part.is_some() => return Err(e.context("only a part of a video needs ffmpeg")),
@@ -572,7 +583,8 @@ fn in_name([from, to]: [f64; 2]) -> String {
 /// Whether a video of a list isn't there any more, or never was for others.
 fn is_gone(error: &str) -> bool {
     let e = error.to_lowercase();
-    let words = ["video unavailable", "private video", "video is private", "has been removed", "no longer available", "video is not available"];
+    let words =
+        ["video unavailable", "private video", "video is private", "has been removed", "no longer available", "video is not available"];
     words.iter().chain(&["been terminated", "video has been deleted", "video does not exist"]).any(|w| e.contains(w))
 }
 

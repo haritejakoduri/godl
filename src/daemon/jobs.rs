@@ -65,6 +65,7 @@ impl Daemon {
         if self.stop.is_cancelled() {
             return; // left as running, for the next daemon to resume
         }
+        self.save_usage();
         let settings = self.settings();
         let mut retry = None;
         let stopped = |e: &anyhow::Error| canceled::is_canceled(e) || rt.cancel.is_cancelled();
@@ -129,6 +130,9 @@ impl Daemon {
             self.site_let_go(stored.as_ref().unwrap_or(j));
         }
         let Ok(job) = stored else { return };
+        if job.status == JobStatus::Completed {
+            self.library.changed();
+        }
         if job.options.again {
             self.try_later();
         }
@@ -276,6 +280,7 @@ impl Daemon {
             j.options.now = false;
             j.retry_count = 0;
         })?;
+        self.store.unwatch(id)?;
         self.ask_at_once(&job);
         self.start_queued();
         self.job(id)
@@ -315,6 +320,9 @@ impl Daemon {
         }
         self.store.delete_job(id)?;
         self.follower.changed();
+        self.library.changed();
+        self.look_at_room();
+        self.look_at_held();
         Ok(job)
     }
 }

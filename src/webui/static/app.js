@@ -414,7 +414,6 @@ function show() {
   if (view === 'remote') openFolder(at);
   if (view === 'settings' && from.view !== view) fillSettings();
   if (view === 'devices') renderDevices();
-  if (view === 'watch') renderGoing();
   if (view === 'share' && from.view !== view) openShare();
   if (view === 'new' && from.view !== view) openNew();
   settle(view !== from.view || here.name !== from.name);
@@ -507,7 +506,8 @@ let feed = null;
 // and what the page was told when it opened.
 // `onNew` comes after the form for a new download was drawn.
 // `onDetail` is told of the download that's open, `onSettings` when they changed.
-const onFeed = [], onStart = [], onNew = [], onDetail = [], onSettings = [];
+// `onEnded` comes when what's played has come to its end.
+const onFeed = [], onStart = [], onNew = [], onDetail = [], onSettings = [], onEnded = [];
 function leaveFeed() {
   if (feed) feed.close();
   feed = null;
@@ -2290,7 +2290,7 @@ $('new-watch').addEventListener('click', () => {
   openPlayer({ kind: 'link', link, quality, cookies: prefs.watchCookies }, (look.of && look.of.name) || link);
 });
 
-// ---------- devices, and what to go on watching ----------
+// ---------- devices ----------
 
 function renderDevices() {
   const rows = state.info.connections.map((c) => el('li', { class: 'row' }, el('span', { class: 't', 'data-k': 'folder', 'aria-hidden': 'true' }, icon('server')),
@@ -2298,20 +2298,6 @@ function renderDevices() {
   rows.push(el('li', { class: 'row' }, el('span', { class: 't', 'data-k': 'file', 'aria-hidden': 'true' }, icon('plus')),
     el('button', { type: 'button', class: 'x', onclick: () => { go('#remote'); setTimeout(addServer); } }, el('b', { text: 'Add a server' }), el('span', { text: 'A NAS, Nextcloud or another WebDAV server' }))));
   $('servers').replaceChildren(...rows);
-}
-
-function renderGoing() {
-  const all = [...state.jobs.values()].filter((j) => unseen(j) && playable(j)).sort((a, b) => (b.watched.when || b.ended || b.created) - (a.watched.when || a.ended || a.created));
-  const key = JSON.stringify(all.map((j) => [j.id, unseen(j)]));
-  $('watch-going').hidden = !all.length;
-  if ($('going').key === key) return;
-  $('going').key = key;
-  $('going').replaceChildren(...all.slice(0, 12).map((j) => {
-    const far = el('i');
-    far.style.width = Math.round((1 - unseen(j) / j.watched.length) * 100) + '%';
-    return el('button', { type: 'button', class: 'film', onclick: () => play(j) },
-      el('span', { class: 'pic', 'data-k': jobKind(j) }, icon('play'), el('i', { class: 'begun' }, far)), el('b', { text: jobName(j) }), el('small', { text: unseenLine(j) }));
-  }));
 }
 
 // ---------- servers ----------
@@ -3306,7 +3292,7 @@ video.addEventListener('ended', () => {
   if (P.info && P.info.live) { fellOff(); return; }
   keepPlace();
   const next = P.files[P.files.indexOf(thisFile()) + 1];
-  if (P.info && !P.info.video && next) playFile(next.file);
+  if (P.info && !P.info.video && next) playFile(next.file); else onEnded.forEach((hear) => hear());
 });
 
 const dragged = () => ($('p-seek').value / 1000) * duration();
@@ -3434,6 +3420,7 @@ document.addEventListener('keydown', (e) => {
     else if (here.view === 'new') goBack();
     else if (here.view === 'downloads' ? D.id : here.at.length > 1) goUp();
   } else if (e.key === '/' && !typed && $('menu').hidden) {
+    if (here.view === 'watch') { e.preventDefault(); openFind(); return; }
     const box = [$('job-filter'), $('browse-filter')].find((b) => !b.closest('.tools').hidden && !b.closest('.find').hidden);
     if (box) { e.preventDefault(); box.focus(); }
   }

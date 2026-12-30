@@ -86,6 +86,7 @@ impl Daemon {
             }
         }
         rt.live.lock().unwrap().parts = Some(parts.clone());
+        rt.counts_from(parts.done.load(Relaxed));
         self.report(&j.id, rt, parts.done.load(Relaxed), parts.total, false);
         stream::iter(pending).buffer_unordered(at_once).try_collect::<()>().await
     }

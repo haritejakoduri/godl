@@ -18,6 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::paths;
 
 pub mod follow;
+pub mod library;
 
 macro_rules! string_enum {
     ($(#[$m:meta])* $name:ident { $($var:ident = $s:literal),* $(,)? }) => {
@@ -864,6 +865,7 @@ fn migrate(db: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs(created_at);
          CREATE INDEX IF NOT EXISTS jobs_status_created_at ON jobs(status, created_at);",
     )?;
+    library::migrate(db)?;
     follow::migrate(db)
 }
 

@@ -1,11 +1,14 @@
 package io.github.haritejakoduri.godl;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.net.ConnectivityManager;
 import android.os.Environment;
 import android.system.ErrnoException;
 import android.system.Os;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 
 /** godl itself: src/android.rs. */
 final class Native {
@@ -28,11 +31,38 @@ final class Native {
             Os.setenv("LD_LIBRARY_PATH", app.getApplicationInfo().nativeLibraryDir, true);
             System.loadLibrary("godl");
             loaded = true;
+            Thread frames = new Thread(Native::frames, "frames");
+            frames.setPriority(Thread.MIN_PRIORITY);
+            frames.start();
             // Before anything starts that mustn't on mobile data.
             network(app.getSystemService(ConnectivityManager.class).isActiveNetworkMetered());
         }
         return start(app);
     }
+
+    /** Makes the pictures of films that the library shows, one after another. */
+    private static void frames() {
+        while (true) {
+            // Where it goes, which has no line break in it, and the film.
+            String[] next = nextFrame().split("\n", 2);
+            try {
+                Bitmap picture = DaemonService.picture(next[1]);
+                if (picture != null) {
+                    try (FileOutputStream out = new FileOutputStream(next[0])) {
+                        picture.compress(Bitmap.CompressFormat.JPEG, 80, out);
+                    }
+                }
+            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                // It has none, then.
+            }
+            frameMade(next[0]);
+        }
+    }
+
+    /** Waits for something to make a picture of. */
+    private static native String nextFrame();
+
+    private static native void frameMade(String out);
 
     private static native String start(Context app);
 

@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 
-use crate::{browsers, jsruntime, paths, process, progress::Emit, social, store::JobOptions, ytdlp};
+use crate::{browsers, jsruntime, paths, process, progress::Emit, proxy, social, store::JobOptions, ytdlp};
 
 /// For the yt-dlp call VLC needs, which only fetches a page's metadata.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -78,7 +78,10 @@ pub fn play(target: &str, auth: Option<&Auth>) -> Result<()> {
 }
 
 fn launch(exe: &Path, args: &[String]) -> Result<()> {
-    process::spawn_detached(Command::new(exe).args(args)).with_context(|| format!("starting {}", paths::base_name(&paths::to_string(exe))))
+    proxy::mind_ffmpeg(args)?;
+    let mut cmd = Command::new(exe);
+    proxy::lend(cmd.args(args));
+    process::spawn_detached(&mut cmd).with_context(|| format!("starting {}", paths::base_name(&paths::to_string(exe))))
 }
 
 fn auth_args(player: Player, a: &Auth) -> Vec<String> {
@@ -162,7 +165,8 @@ fn vlc_link_args(mut urls: Vec<String>) -> Vec<String> {
 async fn resolve(yt_dlp: &Path, link: &str, format: &str, js: &[String]) -> Result<Vec<String>> {
     let mut cmd = tokio::process::Command::new(yt_dlp);
     cmd.arg("-g").args(js).args(social::args(format)).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let out = tokio::time::timeout(RESOLVE_TIMEOUT, cmd.arg(link).output()).await.context("yt-dlp took too long")??;
+    proxy::lend(cmd.arg(link).as_std_mut());
+    let out = tokio::time::timeout(RESOLVE_TIMEOUT, cmd.output()).await.context("yt-dlp took too long")??;
     if !out.status.success() {
         // Warnings come first and the actual error last.
         match String::from_utf8_lossy(&out.stderr).trim().lines().last() {

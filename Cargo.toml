@@ -56,7 +56,9 @@ rand = "0.9"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex = "1"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream", "multipart", "system-proxy", "json", "query"] }
+# In use already, for the names of websites.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream", "multipart", "system-proxy", "socks", "json", "query"] }
 rpassword = "7"
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -73,9 +75,9 @@ tokio-util = { version = "0.7", features = ["compat", "io", "rt"] }
 unicode-width = "0.2"
 url = "2"
 x509-parser = "0.18"
-zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2"] }
-rars = { version = "0.13", default-features = false }
-sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "ppmd", "deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2", "aes-crypto"] }
+rars = { version = "0.13", default-features = false, features = ["encryption"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "ppmd", "deflate", "aes256"] }
 qrcodegen = "1"
 
 [target.'cfg(unix)'.dependencies]

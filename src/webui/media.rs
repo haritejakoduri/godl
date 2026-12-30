@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::live::Channel;
 use crate::{
     kinds::{extension, is_sound},
+    proxy,
     store::nullable,
 };
 
@@ -678,6 +679,9 @@ pub fn last_line(s: &[u8]) -> String {
 /// Runs a tool to its end. A failure is told in its own last words
 /// rather than as "exit status 1".
 pub async fn run(exe: &Path, args: Vec<String>) -> Result<Vec<u8>> {
+    if exe.file_stem().is_some_and(|n| n.to_string_lossy().contains("ff")) {
+        proxy::mind_ffmpeg(&args)?;
+    }
     let Output { status, stdout, stderr } = command(exe, args).output().await.with_context(|| format!("starting {}", exe.display()))?;
     if !status.success() {
         match last_line(&stderr) {
@@ -694,6 +698,7 @@ pub fn command(exe: &Path, args: Vec<String>) -> tokio::process::Command {
     c.args(args).kill_on_drop(true).stdin(std::process::Stdio::null());
     #[cfg(windows)]
     c.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    proxy::lend(c.as_std_mut());
     c
 }
 

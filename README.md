@@ -715,9 +715,35 @@ fills up as it comes in.
   it. A download that waits for its turn can be started right away.
 - **When.** *Only at set times* and, on a phone, *Only over Wi-Fi* keep
   downloads waiting until then; each new one can have a time of its own.
-  What waits says why, and can be started anyway.
+  What waits says why, and can be started anyway. The set times can be for
+  some days only: 11 PM to 7 AM on Fridays goes on into Saturday.
+  *Slower at certain times* holds everything to a limit of its own
+  meanwhile; a video keeps to the one there was when it started.
 - **Once it's here.** ZIP, RAR and 7z files can be unpacked, and each kind
   of file put in a folder of its own. Both are off until you turn them on.
+  Archives with a password are tried with those you saved, or ask for it.
+- **Library.** *Watch* begins with what you haven't finished and what's
+  here: films, series by season and episode, music and channels, named by
+  their files. A wrong name can be corrected. What was watched to the end
+  is marked, and the next episode offered. Pictures are frames of the
+  films themselves; only if you say so, godl looks posters and episode
+  names up at TVmaze, and at TMDB with a key of your own.
+- **Search.** One search finds films, songs, files, channels, TV and what's
+  still on its way: the magnifier in *Watch*, `/` there, or *Search
+  everything* under the search in *Downloads*.
+- **Room on the disk.** Downloads wait rather than leave less than 2 GiB
+  free, or as much as you say, and go on once there's room. *Make room*
+  shows what takes the most, to tick what can go.
+- **Watched videos** can be deleted some days later. You're told the day
+  before, and can keep any. What you half watched, moved or share stays.
+- **How much was downloaded** is counted by week and month, on your own
+  device only.
+- **Proxy.** HTTP, HTTPS or SOCKS5 (`socks5h://` has it look names up),
+  with a login if it needs one, for everything or for the sites you name.
+  What's on your own network never goes through it. Torrents only go
+  through SOCKS5, and then without DHT and UDP trackers; with another
+  proxy for everything they wait rather than go around it. With none set,
+  `HTTPS_PROXY` and the like count as before.
 - **Saved where you are.** On a phone or a computer without godl, *Save to
   device* on a finished download puts it on that device: several files as
   one zip, or a single one by pressing it in the list. *Save it

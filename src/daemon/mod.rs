@@ -3,18 +3,23 @@
 
 mod arrive;
 mod casting;
+mod clean;
 pub mod client;
 mod devices;
 mod drives;
 mod files;
+mod find;
 mod follow;
 mod hold;
 mod ipc;
 mod jobs;
+mod library;
 mod pace;
 mod parts;
 pub mod protocol;
+mod proxy;
 mod queue;
+mod room;
 mod run;
 mod settings;
 mod stream;
@@ -22,6 +27,7 @@ mod stream;
 mod tests;
 mod torbox;
 mod tv;
+mod usage;
 mod wary;
 mod web;
 mod webapi;
@@ -114,6 +120,11 @@ pub struct Daemon {
     pub(crate) folders: Folders,
     /// Jobs whose drive isn't there: the folder, and what to call the drive.
     away: Mutex<HashMap<String, (PathBuf, Away)>>,
+    /// Archives that are being opened with a password.
+    unlocking: Mutex<std::collections::HashSet<String>>,
+    library: library::Library,
+    room: room::Room,
+    usage: usage::Usage,
     /// Has [`Daemon::keep_hours`] look at what waits.
     look_again: Notify,
 
@@ -169,6 +180,7 @@ impl Daemon {
             store,
             torrents,
             tv: tv::Tv::new(&data_dir),
+            library: library::Library::new(&data_dir),
             data_dir,
             connections,
             timing,
@@ -179,6 +191,9 @@ impl Daemon {
             global_limiter: Limiter::shared(0),
             settings: RwLock::new(Settings::default()),
             metered: AtomicBool::new(false),
+            unlocking: Default::default(),
+            room: Default::default(),
+            usage: Default::default(),
             look_again: Notify::new(),
             logs: broadcast::channel(1024).0,
             stream_server: OnceCell::new(),
@@ -211,6 +226,7 @@ impl Daemon {
         self.resume_interrupted();
         tokio::spawn(self.clone().follow_all());
         tokio::spawn(self.clone().keep_hours());
+        tokio::spawn(self.clone().keep_clean());
         if let Err(e) = self.sync_web(&self.settings()).await {
             crate::log!("{e:#}");
         }

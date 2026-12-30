@@ -86,6 +86,14 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .route("/api/share/qr", get(share_code))
         .route("/api/share/password", get(share_password))
         .merge(super::follow::routes(d.clone()))
+        .merge(super::library::routes(d.clone()))
+        .merge(super::room::routes(d.clone()))
+        .merge(super::clean::routes(d.clone()))
+        .merge(super::find::routes(d.clone()))
+        .merge(super::usage::routes(d.clone()))
+        .route("/api/proxy/try", post(try_proxy))
+        .route("/api/jobs/{id}/unlock", post(unlock))
+        .route("/api/passwords", post(add_passwords))
         .with_state(Arc::new(Web { d, events, network }))
 }
 
@@ -159,12 +167,16 @@ pub(super) struct WebSettings {
     #[serde(skip_serializing)]
     archive_passwords: Option<String>,
     archive_passwords_set: bool,
+    /// How many there are.
+    archive_passwords_count: usize,
     #[serde(skip_serializing)]
     film_key: Option<String>,
     film_key_set: bool,
     #[serde(skip_serializing)]
     proxy: Option<String>,
     proxy_set: bool,
+    /// Which one it is, without its login.
+    proxy_shown: String,
 }
 
 impl From<Settings> for WebSettings {
@@ -213,8 +225,10 @@ impl From<Settings> for WebSettings {
             look_up_names: Some(s.look_up_names),
             language: Some(s.language),
             archive_passwords_set: !s.archive_passwords.is_empty(),
+            archive_passwords_count: super::arrive::passwords(&s.archive_passwords).len(),
             film_key_set: !s.film_key.is_empty(),
             proxy_set: !s.proxy.is_empty(),
+            proxy_shown: crate::proxy::shown(&s.proxy),
             ..Default::default()
         }
     }
@@ -282,6 +296,54 @@ async fn put_settings(State(w): This, Input(new): Input<WebSettings>) -> Reply {
     let settings = Some(new.apply_to(w.d.settings()));
     let r = w.ask(Request { settings, ..Request::new(Cmd::SetSettings) }).await.or_status(BAD_REQUEST)?;
     Ok(json(WebSettings::from(r.settings.unwrap_or_default())))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct TryProxy {
+    /// Empty for the one in the settings.
+    proxy: String,
+    sites: String,
+}
+
+async fn try_proxy(State(w): This, Input(t): Input<TryProxy>) -> Reply {
+    w.d.try_proxy(&t.proxy, &t.sites).await.or_status(BAD_GATEWAY)?;
+    Ok(json(json!({ "ok": true })))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Unlock {
+    password: String,
+    remember: bool,
+}
+
+async fn unlock(State(w): This, Path(id): Path<String>, Input(u): Input<Unlock>) -> Reply {
+    if u.password.is_empty() {
+        return Err(anyhow!("type its password")).or_status(BAD_REQUEST);
+    }
+    w.d.unlock(&id, &u.password, u.remember).await.or_status(BAD_REQUEST)?;
+    Ok(json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct Passwords {
+    add: String,
+}
+
+/// More passwords for archives. The page doesn't know the ones there are, so
+/// it can't send them all.
+async fn add_passwords(State(w): This, Input(p): Input<Passwords>) -> Reply {
+    let mut s = w.d.settings();
+    let mut all = super::arrive::passwords(&s.archive_passwords);
+    for new in super::arrive::passwords(&p.add) {
+        if !all.contains(&new) {
+            all.push(new);
+        }
+    }
+    s.archive_passwords = all.join("\n");
+    w.d.apply_settings(s).await.or_status(BAD_REQUEST)?;
+    Ok(json(WebSettings::from(w.d.settings())))
 }
 
 #[derive(Serialize)]

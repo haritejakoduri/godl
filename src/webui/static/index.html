@@ -174,7 +174,9 @@
   <div class="list" id="list">
     <section class="gl card news" hidden><div class="line"><b><span></span><small></small></b><button type="button" class="chip"></button></div></section>
     <section class="gl card refused" id="refused" role="status" hidden><div class="line"><b><span></span><small></small></b><button type="button" class="cta"></button></div></section>
+    <section class="gl card room" id="room-card" aria-labelledby="h-room" hidden></section>
     <button type="button" class="chip gl only" id="only" hidden></button>
+    <button type="button" class="chip gl only" id="find-all" hidden></button>
     <ul class="flow" id="rows-now" aria-label="On the way"></ul>
     <p class="foot-note" id="leaving" hidden>iOS stops godl soon after you leave it. What isn’t here by then goes on when you’re back.</p>
     <section class="gl card" id="card-done" aria-labelledby="h-done" hidden><h2 id="h-done">Ready to open</h2><ul class="rows two" id="rows-done"></ul></section>
@@ -288,10 +290,23 @@
      has a script of its own, and further pages as in "#watch/channels". -->
 <section id="view-watch" class="view" hidden>
   <div id="watch-home">
+    <section id="watch-going" aria-labelledby="h-going" hidden><h2 class="over" id="h-going">Continue watching</h2><div id="going"></div></section>
+    <section id="watch-lib" aria-labelledby="h-lib" hidden><h2 class="over" id="h-lib">Library<a href="#watch/library"></a></h2><div class="chips lib-kinds"></div><div class="posters"></div></section>
+    <section class="gl card lib-ask" id="lib-ask" aria-labelledby="h-ask-names" hidden>
+      <h2 id="h-ask-names">Posters and episode names from the internet?</h2>
+      <p>godl would send the names of your films and series to TVmaze, and to TMDB if you give it a key of your own. Nothing else is sent.</p>
+      <div class="chips"><button type="button" class="chip" id="lib-yes">Look them up</button><button type="button" class="quiet" id="lib-no">No, thanks</button></div>
+    </section>
     <div id="watch-live"></div>
     <div id="watch-following"></div>
-    <section id="watch-going" aria-labelledby="h-going" hidden><h2 class="over" id="h-going">Go on watching</h2><div class="shelf" id="going"></div></section>
     <section id="watch-new" aria-labelledby="h-follow" hidden><h2 class="over" id="h-follow">New from who you follow</h2><div class="shelf" id="follow-new"></div></section>
+  </div>
+  <div id="watch-library" hidden><div class="chips lib-kinds"></div><div class="posters"></div></div>
+  <div id="watch-item" hidden></div>
+  <div id="watch-find" hidden>
+    <label class="gl find-all"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="find-q" placeholder="Films, songs, files, channels…" aria-label="Search everything" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+    <div id="find-out"></div>
+    <p class="foot-note" id="find-says" role="status"></p>
   </div>
   <div id="watch-follow" hidden>
     <section class="gl card" id="follow-videos" aria-label="New videos" hidden><ul class="rows"></ul></section>
@@ -440,7 +455,22 @@
     <div class="hours" id="hours" hidden>
       <div aria-hidden="true"><div class="tube day"><i></i><i></i></div><div class="clock n"><span>12 AM</span><span>6 AM</span><span>Noon</span><span>6 PM</span><span>12 AM</span></div></div>
       <div class="two-up"><label class="well field"><span class="lab">From</span><input type="time" id="s-from" required></label><label class="well field"><span class="lab">To</span><input type="time" id="s-to" required></label></div>
+      <div class="days" id="hours-days" role="group" aria-label="On these days"></div>
     </div>
+    <label class="line"><b>Slower at certain times<small id="s-slow-says">So that others can use the internet, too.</small></b><input type="checkbox" id="s-slow"><i class="sw"></i></label>
+    <div class="hours" id="slow" hidden>
+      <div class="two-up"><label class="well field"><span class="lab">From</span><input type="time" id="s-slow-from" required></label><label class="well field"><span class="lab">To</span><input type="time" id="s-slow-to" required></label></div>
+      <div class="days" id="slow-days" role="group" aria-label="On these days"></div>
+      <label class="well field slow-rate"><span class="lab">No faster than</span><input type="text" id="s-slow-rate" placeholder="2M" spellcheck="false" autocapitalize="off"><small>2M is 2 MiB a second. Videos keep to the limit there is when they start.</small></label>
+    </div>
+  </section>
+
+  <section class="gl card set" aria-labelledby="h-space">
+    <h2 id="h-space">Room on the disk</h2>
+    <label class="line"><b>Always leave free, in GiB<small>Downloads wait rather than take more. 0 is no limit.</small></b><input type="number" id="s-min-free" min="0" max="1000" inputmode="numeric"></label>
+    <a class="line" href="#settings/room"><b>Make room<small>What takes the most, to choose from.</small></b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
+    <a class="line" href="#settings/clean"><b>Delete watched videos</b><em id="s-clean-says"></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
+    <a class="line" href="#settings/usage"><b>How much was downloaded</b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
   </section>
 
   <section class="gl card set" aria-labelledby="h-here">
@@ -448,8 +478,18 @@
     <label class="line" id="l-save" hidden><b>Save it on this device too<small>What you start here, while this page is open.</small></b><input type="checkbox" id="s-save"><i class="sw"></i></label>
     <label class="line"><b>Unpack ZIP, RAR and 7z<small>Into a folder of its own, beside it.</small></b><input type="checkbox" id="s-unpack"><i class="sw"></i></label>
     <label class="line"><b>Delete the archive afterwards<small>If it could be unpacked.</small></b><input type="checkbox" id="s-clean"><i class="sw"></i></label>
+    <a class="line" href="#settings/passwords"><b>Archive passwords<small>Tried when unpacking.</small></b><em id="s-passwords-says"></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
     <label class="line"><b>Sort into folders<small>Videos, music, documents and so on.</small></b><input type="checkbox" id="s-sort"><i class="sw"></i></label>
     <a class="line" id="to-folders" href="#settings/folders"><b>Choose the folders</b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
+  </section>
+
+  <section class="gl card set" aria-labelledby="h-names">
+    <h2 id="h-names">Library</h2>
+    <label class="line"><b>Look up names online<small>Posters and episode names. The names of your films and series are sent to TVmaze and TMDB.</small></b><input type="checkbox" id="s-names"><i class="sw"></i></label>
+    <div id="names" hidden>
+      <label class="line"><b>Your TMDB key, for films<small id="s-film-says"></small></b><input type="password" id="s-film-key" placeholder="None" autocomplete="off" spellcheck="false"></label>
+      <p class="hint">Series come from <a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a>, under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA</a>. This product uses the <a href="https://www.themoviedb.org" target="_blank" rel="noopener">TMDB</a> API but is not endorsed or certified by TMDB.</p>
+    </div>
   </section>
 
   <section class="gl card set not-ios" aria-labelledby="h-follow">
@@ -470,6 +510,11 @@
       <div class="line slide"><label for="s-site-gap"><b>Break between videos</b><em></em></label><div class="tube"><i></i><input type="range" id="s-site-gap" min="0" step="1"></div></div>
       <div class="line slide"><label for="s-site-hour"><b>Most in an hour, per site</b><em></em></label><div class="tube"><i></i><input type="range" id="s-site-hour" min="0" step="1"></div></div>
     </div>
+  </section>
+
+  <section class="gl card set" aria-labelledby="h-proxy">
+    <h2 id="h-proxy">Connection</h2>
+    <a class="line" href="#settings/proxy"><b>Proxy<small>HTTP or SOCKS5, for all or some sites.</small></b><em id="s-proxy-says"></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></a>
   </section>
 
   <section class="gl card set" aria-labelledby="h-net">
@@ -510,6 +555,42 @@
   </section>
 
   <p class="foot-note">godl <span id="version"></span> · <a href="guide" target="_blank" rel="noopener">User guide</a> · <a href="licenses.txt" target="_blank" rel="noopener">Licences</a></p>
+</div>
+
+<!-- What takes up room, and what goes by itself. -->
+<div id="settings-room" hidden></div>
+<div id="settings-clean" hidden>
+  <section class="gl card set" aria-label="Delete watched videos">
+    <label class="line"><b>Delete watched videos<small>Those you watched to the end, and godl downloaded.</small></b><input type="checkbox" id="s-clean-on"><i class="sw"></i></label>
+    <fieldset class="ways" id="clean-days"><legend class="lab">After</legend><div class="chips"></div></fieldset>
+  </section>
+  <section class="gl card set" id="clean-list" aria-labelledby="h-clean" hidden><h2 id="h-clean"></h2><ul class="rows"></ul></section>
+  <p class="foot-note" id="clean-note"></p>
+</div>
+<div id="settings-usage" hidden></div>
+<div id="settings-passwords" hidden>
+  <form class="gl card set" id="pw-form" autocomplete="off">
+    <p class="hint" id="pw-says"></p>
+    <div class="fields"><label class="well field"><span class="lab">Add passwords, one per line</span><textarea id="pw-new" rows="3" spellcheck="false" autocapitalize="off"></textarea></label>
+      <p class="msg" id="pw-msg" role="status"></p>
+      <button type="submit" class="cta">Add</button></div>
+    <button type="button" class="line" id="pw-clear"><b class="bad">Forget them all</b></button>
+  </form>
+  <p class="foot-note">godl tries them on ZIP, RAR and 7z files that need one. They’re kept on this device and never shown again.</p>
+</div>
+<div id="settings-proxy" hidden>
+  <form class="gl card set" id="px-form" autocomplete="off">
+    <p class="hint">Links, videos, servers and updates go through it. What’s at home never does: your TV, your servers, and godl on your other devices.</p>
+    <div class="fields">
+      <label class="well field"><span class="lab">Proxy</span><input type="text" id="px-at" placeholder="socks5://name:password@host:1080" spellcheck="false" autocapitalize="off" inputmode="url"></label>
+      <label class="well field"><span class="lab">Only for these sites</span><textarea id="px-sites" rows="2" placeholder="Empty for all" spellcheck="false" autocapitalize="off"></textarea></label>
+      <p class="msg" id="px-msg" role="status"></p>
+      <button type="submit" class="cta">Use it</button>
+    </div>
+    <button type="button" class="line" id="px-try"><b>Try it</b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+    <button type="button" class="line" id="px-off"><b class="bad">Use none</b></button>
+  </form>
+  <p class="foot-note">Torrents only go through a SOCKS5 proxy. With another one set for everything, they wait rather than go around it.</p>
 </div>
 
 <!-- Where each kind goes. -->
@@ -592,6 +673,7 @@
     <button type="button" class="rb gl" id="p-fwd" aria-label="Forward 10 seconds" title="Forward 10 seconds"><svg class="i" aria-hidden="true"><use href="#i-forward"/></svg></button>
     <p class="p-wait" id="p-wait" role="status" hidden></p>
   </div>
+  <button type="button" class="chip gl" id="p-next" hidden></button>
   <div class="gl p-bar" id="p-bar">
     <span class="n" id="p-cur">0:00</span>
     <div class="tube"><b id="p-got"></b><i id="p-done"></i><input type="range" id="p-seek" min="0" max="1000" value="0" step="1" aria-label="Position"></div>

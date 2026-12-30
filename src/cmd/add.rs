@@ -18,7 +18,7 @@ use crate::{
         protocol::{Cmd, Request, Response},
         ytdlp_auth_args,
     },
-    folders, format, jobreq, jsruntime, limiter,
+    folders, format, jobreq, jsruntime, limiter, proxy,
     reqhdr::HeaderSet,
     social,
     store::{JobOptions, JobStatus, VIA_P2P, VIA_TORBOX},
@@ -332,6 +332,7 @@ async fn list_formats(link: &str, options: &JobOptions) -> Result<()> {
     cmd.args(ytdlp_auth_args(&browsers::signed_in(options, &browsers::chosen())))
         .args(jsruntime::args(&|m| println!("{m}")).await)
         .args(["-F", link]);
+    proxy::lend(cmd.as_std_mut());
     let status = cmd.kill_on_drop(true).status().await.context("starting yt-dlp")?;
     if !status.success() {
         bail!("yt-dlp: {status}");

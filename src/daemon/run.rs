@@ -26,7 +26,7 @@ use crate::{
     limiter::Limiter,
     paths, process,
     progress::Emit,
-    refusal, reqhdr, social,
+    proxy, refusal, reqhdr, social,
     store::{Job, JobOptions, JobStatus, JobType},
     torrent::Selection,
     webdav,
@@ -39,7 +39,7 @@ use crate::{
 const WEBDAV_FILES_AT_ONCE: usize = 4;
 
 /// The lower of a job's own cap and the global one, 0 being no cap.
-fn lower_rate(a: i64, b: i64) -> i64 {
+pub(super) fn lower_rate(a: i64, b: i64) -> i64 {
     match (a > 0, b > 0) {
         (true, true) => a.min(b),
         (true, false) => a,
@@ -143,6 +143,7 @@ impl Daemon {
         let spec = self.store.job(&j.id)?.options.torrent_files;
         let added = self.torrents.add(&j.id, meta, &output, &Selection::parse(&spec)?, j.limit_rate).await;
         added.map_err(|e| if spec.is_empty() { e } else { anyhow!("--files {spec:?} {e:#}") })?;
+        let mut checked = false;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         loop {
             tick.tick().await;
@@ -155,6 +156,12 @@ impl Daemon {
                 continue;
             }
             rt.set_phase("");
+            if !std::mem::replace(&mut checked, true) {
+                rt.counts_from(p.done);
+                if p.done >= p.total && j.bytes_done == 0 {
+                    self.was_there(&j.id);
+                }
+            }
             self.report(&j.id, rt, p.done, p.total, false);
             if p.done >= p.total {
                 return Ok(());
@@ -222,6 +229,7 @@ impl Daemon {
         let mut cmd = Command::new(exe);
         cmd.args(self.ytdlp_args(j).await).arg(&j.source);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        proxy::lend(cmd.as_std_mut());
         let (mut child, _group) = process::spawn_group(&mut cmd).context("starting yt-dlp")?;
         let named = AtomicBool::new(!j.options.title.is_empty());
         let error = Mutex::new(String::new());
@@ -233,6 +241,9 @@ impl Daemon {
             }
             if pace::next_of_list(line) {
                 self.another_video(j);
+            }
+            if let Some(had) = had_already(line) {
+                rt.counts_from(had);
             }
             if let Some((done, total, title)) = parse_progress(line) {
                 if !title.is_empty() && !named.swap(true, Ordering::Relaxed) {
@@ -269,6 +280,7 @@ impl Daemon {
         let size = saved_size(&saved)?;
         if !ours.into_inner() {
             self.keep_followed(j);
+            self.was_there(&j.id);
         }
         let mut l = rt.live.lock().unwrap();
         (l.done, l.total) = (size, size);
@@ -423,6 +435,17 @@ pub(super) fn parse_progress(line: &str) -> Option<(i64, i64, &str)> {
         Some(d) => Some((d, total, title)),
         // A file that was already there is reported once, without a count.
         None if status == "finished" && total > 0 => Some((total, total, title)),
+        None => None,
+    }
+}
+
+/// How much of a file there was before, where yt-dlp says that there was
+/// some.
+fn had_already(line: &str) -> Option<i64> {
+    match line.strip_prefix("[download] Resuming download at byte ") {
+        Some(n) => n.trim().parse().ok(),
+        // All of it.
+        None if line.starts_with(PROGRESS_PREFIX) && line.contains("finished|NA|") => parse_progress(line).map(|p| p.0),
         None => None,
     }
 }

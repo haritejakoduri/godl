@@ -1,5 +1,5 @@
 This is librqbit 9.1.0, without its web interface and examples, with these
-changes, all in `src/torrent_state/live/mod.rs`:
+changes, the first two in `src/torrent_state/live/mod.rs`:
 
 - What a peer sends is written to disk and checksummed by a task of its own
   (`task_write_chunks`), in batches, with a limit on how much may be waiting
@@ -9,6 +9,8 @@ changes, all in `src/torrent_state/live/mod.rs`:
 - The number of requests outstanding with a peer (`PeerFlowControl`) grows
   with its speed, from the usual 128 up to 512, if the peer's reqq allows.
   128 is 2 MiB, which over a round trip of 80 ms means 25 MB/s at most.
+- With a SOCKS5 proxy, trackers that speak UDP are left out (`src/session.rs`):
+  they were asked directly, around the proxy.
 
 Used through `[patch.crates-io]` in godl's Cargo.toml; drop it once upstream
 does the same.

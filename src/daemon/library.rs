@@ -26,14 +26,13 @@ use tokio::sync::Semaphore;
 
 use super::{Daemon, files};
 use crate::{
-    disk, ffmpeg, kinds,
+    disk, kinds,
     library::{
         self, File, From, Item,
         names::key,
         online::{BETWEEN, Found, Services, Shown},
         pictures::{Picture, Pictures},
     },
-    process,
     store::{Job, library::Called},
     webui::{Failure, Input, OrStatus, Reply, json as answer},
 };
@@ -270,9 +269,9 @@ impl Daemon {
 
     #[cfg(not(target_os = "android"))]
     async fn make_picture(&self, f: &File) -> Result<(Picture, f64)> {
-        process::possible()?;
+        crate::process::possible()?;
         // It's not worth downloading ffmpeg for that. Playing something is.
-        let exe = ffmpeg::here().context("ffmpeg isn’t here yet")?;
+        let exe = crate::ffmpeg::here().context("ffmpeg isn’t here yet")?;
         self.library.pictures.make(f, &exe).await
     }
 

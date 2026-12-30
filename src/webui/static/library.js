@@ -4,7 +4,7 @@
 // src/daemon/library.rs and find.rs for what's behind it.
 
 const L = { mark: null, items: [], loaded: false, kind: 'all', failed: new Set(), more: null, seq: 0 };
-const KINDS = [['all', 'All'], ['film', 'Films'], ['series', 'Series'], ['music', 'Music'], ['channel', 'Channels']];
+const LIB_KINDS = [['all', 'All'], ['film', 'Films'], ['series', 'Series'], ['music', 'Music'], ['channel', 'Channels']];
 const itemOf = (id) => L.items.find((i) => i.id === id);
 const libPage = () => here.view === 'watch' && ['', 'library', 'item'].includes(here.name);
 
@@ -48,7 +48,7 @@ function poster(name, pictures, kind) {
   next();
   return box;
 }
-function bar(part) {
+function doneBar(part) {
   const far = el('i');
   far.style.width = Math.round(part * 100) + '%';
   return el('i', { class: 'begun' }, far);
@@ -66,13 +66,13 @@ function whatIs(i) {
 function posterCard(i) {
   const seen = i.kind !== 'music' && i.entries.every((e) => e.seen), one = i.entries.find((e) => e.at);
   const p = poster(i.title, picturesOf(i), i.kind);
-  if (one && one.length && i.kind === 'film') p.append(bar(one.at / one.length));
+  if (one && one.length && i.kind === 'film') p.append(doneBar(one.at / one.length));
   if (seen) p.append(el('span', { class: 'seen' }, icon('check')));
   return el('a', { class: 'lib-one', href: address('watch', 'item', i.id) }, p, el('b', { text: i.title }), el('small', { text: whatIs(i) + (seen ? ' · watched' : '') }));
 }
 
 function showPosters(box, most) {
-  const some = KINDS.filter(([k]) => k === 'all' || L.items.some((i) => i.kind === k));
+  const some = LIB_KINDS.filter(([k]) => k === 'all' || L.items.some((i) => i.kind === k));
   if (!some.some(([k]) => k === L.kind)) L.kind = 'all';
   const chips = box.querySelector('.lib-kinds'), grid = box.querySelector('.posters');
   chips.hidden = some.length < 3;
@@ -125,7 +125,7 @@ function renderGoing() {
     const { i, e } = whereIn(j), name = i ? i.title : jobName(j), says = joined([i && episodeIs(e), unseenLine(j)]);
     const pictures = i ? (i.kind === 'channel' ? [frameOf(e)] : [...picturesOf(i), frameOf(e)]) : [];
     const p = poster(name, pictures, i ? i.kind : jobKind(j) === 'note' ? 'music' : 'film');
-    const far = bar(1 - unseen(j) / j.watched.length), title = i && i.kind === 'channel' ? e.name : name;
+    const far = doneBar(1 - unseen(j) / j.watched.length), title = i && i.kind === 'channel' ? e.name : name;
     if (!n) return el('button', { type: 'button', class: 'gl hero', onclick: () => goOn(j) }, p, el('span', { class: 'x' }, el('b', { text: title }), el('span', { text: says }), far), el('span', { class: 'rb play-it' }, icon('play')));
     p.append(far, icon('play'));
     return el('button', { type: 'button', class: 'film', onclick: () => goOn(j) }, p, el('b', { text: title }), el('small', { text: says }));
@@ -219,7 +219,7 @@ function renderItem() {
       const more = round('More about ' + name, 'more', () => openMenu(more, entryMenu(i, e)));
       more.setAttribute('aria-haspopup', 'menu');
       return el('li', { class: 'row' + (e.seen ? ' is-seen' : '') }, el('span', { class: 'num n', 'aria-hidden': 'true' }, e.seen ? icon('check') : number > 0 ? String(number) : icon('play')),
-        el('button', { type: 'button', class: 'x', 'data-e': e.job + '/' + e.file, onclick: () => playEntry(i, e) }, el('b', { text: number > 0 && i.kind === 'series' ? number + '. ' + (e.name || 'Episode ' + number) : name }), el('span', { text: entrySays(e, i) }), e.at && e.length ? bar(e.at / e.length) : null), more);
+        el('button', { type: 'button', class: 'x', 'data-e': e.job + '/' + e.file, onclick: () => playEntry(i, e) }, el('b', { text: number > 0 && i.kind === 'series' ? number + '. ' + (e.name || 'Episode ' + number) : name }), el('span', { text: entrySays(e, i) }), e.at && e.length ? doneBar(e.at / e.length) : null), more);
     })));
   }
   const notes = [];

@@ -364,7 +364,7 @@ mod tests {
         free(&rig, 10 << 30);
         let a = rig.add(Cmd::AddUrl, &srv.url("/a"), &rig.out("a"), |_| {}).await;
         let b = rig.add(Cmd::AddUrl, &srv.url("/b"), &rig.out("b"), |_| {}).await;
-        rig.store.exec("UPDATE jobs SET created_at = created_at - 100 WHERE output LIKE '%/a'");
+        rig.store.exec(&format!("UPDATE jobs SET created_at = created_at - 100 WHERE id = '{a}'"));
         for id in [&a, &b] {
             rig.runtime(id).unwrap().live.lock().unwrap().total = 5 << 30;
         }

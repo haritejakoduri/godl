@@ -185,12 +185,21 @@ impl Connection {
 
     async fn answer(&mut self) -> Result<Response> {
         let r = self.read().await?.context("the daemon hung up without answering")?;
+        if r.ask {
+            return Err(Asks(r.error).into());
+        }
         if r.kind == Kind::Error || !r.ok {
             return Err(anyhow!(r.error));
         }
         Ok(r)
     }
 }
+
+/// It isn't done before the user has said yes to this. Then it's sent
+/// again with `sure`.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Asks(pub String);
 
 /// Sends one request and returns its answer, an error answer as `Err`.
 pub async fn call(req: Request) -> Result<Response> {

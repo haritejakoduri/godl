@@ -137,6 +137,10 @@ pub async fn wake() {
 }
 
 /// A server on one listener. Dropping it cuts everyone off.
+/// Who a request comes from, among its extensions.
+#[derive(Clone, Copy, Debug)]
+pub struct Peer(pub IpAddr);
+
 pub struct Server {
     stop: CancellationToken,
     kill: CancellationToken,
@@ -191,8 +195,12 @@ async fn accept(
         // One that's at work on another thread right now only stops after
         // it: what comes in meanwhile gets no answer either.
         let over = kill.clone();
-        let app = app.clone().layer(axum::middleware::from_fn(move |req, next: axum::middleware::Next| {
+        let peer = sock.peer_addr().ok().map(|a| Peer(a.ip()));
+        let app = app.clone().layer(axum::middleware::from_fn(move |mut req: axum::extract::Request, next: axum::middleware::Next| {
             let over = over.is_cancelled();
+            if let Some(p) = peer {
+                req.extensions_mut().insert(p);
+            }
             async move { if over { std::future::pending().await } else { next.run(req).await } }
         }));
         let serve = async move {

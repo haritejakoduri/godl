@@ -181,7 +181,13 @@ godl retry <job-id>         # re-run from scratch
 godl retry --refused        # all that a video site refused, one at a time at first
 godl cancel <job-id>
 godl remove <job-id>        # drop from the list, keep the downloaded file
-godl rm <job-id> --purge    # drop from the list AND delete the downloaded file
+godl rm <job-id> --purge    # and put the downloaded file in the Recycle Bin/Trash
+godl rename <job-id> "New name"      # the file on disk too
+godl next <job-id>          # before the other ones that wait
+godl new-link <job-id> <link>        # go on from a fresh link to the same file
+godl show <job-id>          # in the file manager
+godl when-done shutdown     # or sleep, once everything is here; this time only
+godl open "magnet:?..."     # or a .torrent file: fills it in on the page
 ```
 
 Job state and logs live under `~/.local/share/godl` (override with
@@ -252,7 +258,29 @@ each start, so refreshing it and retrying just works). A redirect to a
 different domain drops `Cookie`/`Authorization`, so they can't leak to
 a third-party host.
 
+#### FTP, FTPS and SFTP
+
+`ftp://`, `ftps://` and `sftp://` links work like any other, resuming
+included, over one connection each. A login can be in the link
+(`sftp://alice@nas.home/films/a.mkv`, with or without `:password`);
+otherwise godl asks for it, on the page or in the terminal. Passwords are
+taken out of the link and kept in `logins.json` in the data folder, which
+only you can read, and never appear in the list or the log. A link that
+ends in `/` is a folder: the page lists its files to choose from, and
+`godl url` downloads all of them, at most 1000.
+
+The first time, godl remembers an SFTP server's host key. If the server
+later shows another one, godl refuses to log in; `godl trust <job-id>`, or
+**Trust the server's new key** on the page, accepts it. `ftps://` checks
+the server's certificate as browsers do. Plain `ftp://` is not encrypted.
+
 #### Many links at once
+
+A range in brackets stands for a link each: `photo[01-50].jpg` (zeros are
+kept), `[a-f]`, or `[0-100:10]` for every tenth; at most 1000. The page
+shows how many there are, and the first and the last, before anything is
+added. `--as-is` takes the brackets as they are. In a server's name, such
+as an IPv6 address, they always are.
 
 `-i`/`--input-file` reads links from a file, one per line (blank lines
 and `#` comments are skipped), or from stdin with `-i -`. Each link
@@ -744,7 +772,13 @@ fills up as it comes in.
 - **The browser button.** An extension for Chrome, Edge and Firefox
   ([`extension/`](extension)) that adds downloads from any page. The page
   hands it out under *Devices*, one file for Chrome and Edge and one for
-  Firefox, with the steps to install it.
+  Firefox, with the steps to install it. It can also offer to take over
+  downloads of more than 20 MB that the browser starts, once you turn that
+  on in it: it asks each time, or always or never for a site, and the
+  browser only stops once godl has checked that it gets the same file.
+- **Magnet links and .torrent files** can open in godl, on Windows and
+  Linux: a switch under *Settings*, *On this computer*. It never takes
+  them from another program without asking, and gives them back.
 - **Sharing.** A shared folder comes with a code: another phone only has to
   point its camera at it (see [`godl serve`](#godl-serve--share-a-local-folder-over-httpswebdav)).
 - **Keys.** `/` searches, and the player takes the usual ones (space,
@@ -1013,6 +1047,10 @@ src/
                    matched to each request's URL
   desktop autostart      the application menu and the login entry
   selfupdate ghrelease   `godl update`
+  remote           FTP, FTPS and SFTP links, and their logins
+  series           links with a range in them
+  bin_it           deleting into the Recycle Bin or Trash
+  openwith show    magnet links opening in godl, and "Show in folder"
   format social urlname paths limiter mpv notify …
 installer/         godl-setup.exe
 extension/         the browser button

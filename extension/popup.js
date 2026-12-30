@@ -80,6 +80,62 @@ async function connect() {
   }
 }
 
+// ---------- a download of the browser's, in a window of its own ----------
+
+async function offerDownload(id) {
+  const [item] = chrome.downloads ? await chrome.downloads.search({ id }) : [];
+  if (!item || item.state !== 'in_progress') { window.close(); return; }
+  const site = siteOf(item), name = item.filename.split(/[\\/]/).pop() || (item.finalUrl || item.url).split(/[?#]/)[0].split('/').pop();
+  const wrong = note('', true);
+  wrong.hidden = true;
+  const remember = async (what) => { const { sites } = await chosen(); await chrome.storage.local.set({ sites: { ...sites, [site]: what } }); };
+  const all = [];
+  const act = (text, cls, does) => {
+    const b = el('button', { type: 'button', class: cls }, text);
+    b.addEventListener('click', async () => {
+      all.forEach((x) => (x.disabled = true));
+      try { await does(); window.close(); } catch (e) {
+        wrong.textContent = e.message + ' The browser goes on with it.';
+        wrong.hidden = false;
+        all.forEach((x) => (x.disabled = false));
+      }
+    });
+    all.push(b);
+    return b;
+  };
+  show(el('p', { class: 'lead', text: 'Your browser has begun a large download. Shall godl take it over?' }),
+    el('div', { class: 'well what' }, el('div', {}, el('b', { text: name, title: name }), el('span', { text: joined(bytes(sizeIs(item)), site) }))),
+    act('Download with godl', 'cta', () => handOver(id)),
+    act('Leave it to the browser', 'quiet', async () => {}), wrong,
+    site && el('div', { class: 'two' },
+      act('Always for this site', 'quiet', async () => { await handOver(id); await remember('always'); }),
+      act('Never for this site', 'quiet', () => remember('never'))));
+}
+
+// Turned on here, as only a click may ask for what it needs.
+async function takeCard() {
+  const { take, sites } = await chosen(), names = Object.keys(sites);
+  const box = el('input', { type: 'checkbox' });
+  box.checked = take && !!chrome.downloads;
+  box.addEventListener('change', async () => {
+    if (box.checked) box.checked = await chrome.permissions.request({ permissions: ['downloads'] }).catch(() => false);
+    await chrome.storage.local.set({ take: box.checked });
+  });
+  const list = names.length > 0 && el('details', { class: 'well sites' }, el('summary', { text: count(names.length, 'site') + ' you’ve decided about' }),
+    el('ul', {}, ...names.sort().map((site) => {
+      const li = el('li', {}, el('div', { class: 'x' }, el('b', { text: site }), el('span', { text: sites[site] === 'always' ? 'Always with godl' : 'Never with godl' })),
+        el('button', { type: 'button', class: 'quiet', 'aria-label': 'Ask again for ' + site, onclick: async () => {
+          const now = (await chosen()).sites;
+          delete now[site];
+          await chrome.storage.local.set({ sites: now });
+          li.remove();
+        } }, 'Ask again'));
+      return li;
+    })));
+  return [el('label', { class: 'well take' }, el('span', { class: 'x' }, el('b', { text: 'Offer to take over large downloads' }), el('span', { text: 'When this browser starts one of more than 20 MB. It asks each time.' })), box, el('i', { class: 'sw', 'aria-hidden': 'true' })), list];
+}
+const count = (n, one) => n + ' ' + one + (n === 1 ? '' : 's');
+
 // ---------- the popup ----------
 
 async function look() {
@@ -96,6 +152,12 @@ async function start() {
     connect();
     return;
   }
+  const [, id] = /^#offer=(\d+)$/.exec(location.hash) || [];
+  if (id) {
+    document.documentElement.classList.add('alone');
+    offerDownload(+id);
+    return;
+  }
   const { token, to } = await chrome.storage.local.get({ token: '', to: '' });
   if (!token) { offer(); return; }
   const found = await look();
@@ -108,10 +170,10 @@ async function start() {
     return;
   }
   $('says').textContent = 'Connected';
-  draw(found, state, to);
+  draw(found, state, to, await takeCard());
 }
 
-function draw(page, state, last) {
+function draw(page, state, last, more) {
   const { devices } = state, video = page.video || state.video;
   const chosen = el('em'), pick = el('select', { 'aria-label': 'Send to' }, el('option', { value: '', text: 'This computer' }),
     ...devices.map((d) => el('option', { value: d.id, text: d.name + (d.near ? '' : ' (away)') })));
@@ -152,7 +214,7 @@ function draw(page, state, last) {
   show(el('div', { class: 'well what' }, img, el('div', {}, el('b', { text: page.title }), el('span', { text: facts }))),
     (main || files.length) && devices.length && el('div', { class: 'well to' }, el('b', { text: 'Send to' }), chosen, icon('next'), pick),
     main, wrong, files.length && el('h2', { text: main ? 'Also on this page' : 'On this page' }), files.length && el('ul', { class: 'well' }, ...files),
-    note('Or right-click any link and choose “Download with godl”.'));
+    note('Or right-click any link and choose “Download with godl”.'), ...more);
 }
 
 start();

@@ -167,6 +167,19 @@ pub struct JobOptions {
     /// unpacked.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// Its place among those that wait, the lowest first. One nobody moved
+    /// has 0, and goes by its age.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub turn: i64,
+    /// What it's to be called once it's here.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rename: String,
+    /// What a renamed torrent was called, which it's checked by.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub was: String,
+    /// The server's own mark of the file's version (url).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub etag: String,
 }
 
 /// How far a film has been watched, in seconds.
@@ -727,10 +740,13 @@ impl Store {
         self.query_jobs("ORDER BY created_at ASC", &[])
     }
 
-    /// Jobs waiting for a slot, oldest first. Its own indexed query
-    /// because it runs on every job completion.
+    /// Jobs waiting for a slot, in the order they were put in and otherwise
+    /// oldest first. Its own indexed query because it runs on every job
+    /// completion.
     pub fn queued_jobs(&self) -> Result<Vec<Job>> {
-        self.query_jobs("WHERE status=? ORDER BY created_at ASC", &[&JobStatus::Queued.as_str()])
+        let mut all = self.query_jobs("WHERE status=? ORDER BY created_at ASC", &[&JobStatus::Queued.as_str()])?;
+        all.sort_by_key(|j| j.options.turn);
+        Ok(all)
     }
 
     pub fn settings(&self) -> Result<Settings> {

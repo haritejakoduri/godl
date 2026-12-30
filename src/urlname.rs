@@ -10,13 +10,16 @@ use reqwest::{Method, Response};
 use serde::Serialize;
 use url::Url;
 
-use crate::{httpx, paths, reqhdr::HeaderSet};
+use crate::{httpx, paths, remote, reqhdr::HeaderSet};
 
 /// A nicety, not the download itself, so it gives up quickly.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The filename to save `link` as.
 pub async fn from_url(link: &str, headers: Option<&HeaderSet>) -> String {
+    if remote::is(link) {
+        return remote::name(link);
+    }
     let base = link_base(link);
     if !extension(&base).is_empty() {
         return base;

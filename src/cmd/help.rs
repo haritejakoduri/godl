@@ -183,10 +183,45 @@ pub const REMOVE: &str = r#"Remove a job from the list. Stops it first if it's s
 
 By default only the list entry goes away — the downloaded (or
 partially downloaded) file is left on disk. Pass --purge to also
-delete it: for url jobs that's the exact output file; for
+delete it: it goes to the Recycle Bin or Trash, from where it can be had
+back. Where there is none, such as on a network drive, you're asked
+first; --yes answers that. What is only half there goes directly. For url jobs that's the exact output file; for
 torrent/social jobs, godl deletes the specific file(s) it resolved
 during the download, not the whole -o directory (which usually holds
 other things too)."#;
+
+pub const RENAME: &str = r#"Rename a download, and its file or folder with it.
+
+One that's waiting, paused or finished is renamed at once. While it's
+running, the new name is for when it's here. The file keeps its extension
+unless you give it another, and no other file is ever replaced. A torrent
+that's still uploading has to keep its name, for the others to find it."#;
+
+pub const NEW_LINK: &str = r#"Have a download that failed or was paused part way go on from a fresh
+link to the same file, such as when the old one has expired.
+
+It goes on only if the server can send the rest of a file and it's the
+same one, going by its size and by what's here already. Otherwise it says
+why, and asks before it starts over."#;
+
+pub const TRUST: &str = r#"Every SFTP server has a key that nobody else has. godl remembers it from
+the first time, and refuses to send your password to a server that shows
+another one: it could be somebody else's in between.
+
+If whoever runs the server says that its key was changed, this accepts
+the new one."#;
+
+pub const WHEN_DONE: &str = r#"Put this computer to sleep, or shut it down, once every download is done.
+
+It's for this time only: a restart forgets it, and so does it once it has
+happened. There's a minute to stop it, on godl's page or with
+"godl when-done nothing". Downloads that failed and are tried again by
+themselves are waited for; torrents that only upload aren't."#;
+
+pub const OPEN: &str = r#"Open godl's page with a magnet link or a .torrent file filled in. There
+you choose its files and where it goes, and nothing is downloaded before
+that. To have these open in godl from any program, turn that on in the
+page's settings, under "On this computer"."#;
 
 pub const UPDATE: &str = r#"godl normally checks for a newer yt-dlp build at most once a day (and
 ffmpeg once a week) automatically, the next time either is needed —

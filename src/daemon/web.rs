@@ -148,6 +148,16 @@ struct WebJob {
     /// It's in a folder, and its archive may be gone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unpacked: bool,
+    /// Its place among those that wait, the lowest first; 0 goes by age.
+    #[serde(skip_serializing_if = "no_turn")]
+    turn: i64,
+    /// What it's to be called once it's here.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    rename: String,
+}
+
+fn no_turn(n: &i64) -> bool {
+    *n == 0
 }
 
 fn zero(n: &f64) -> bool {
@@ -345,10 +355,13 @@ impl Daemon {
             due: v.due,
             note: v.job.options.note,
             unpacked: !v.job.options.unpacked.is_empty(),
+            turn: v.job.options.turn,
+            rename: v.job.options.rename,
         };
         let jobs: Vec<_> = self.snapshot().into_iter().map(job).collect();
         serde_json::json!({
             "jobs": jobs, "share": self.share_state(), "follow": self.follower.mark(), "cast": self.cast.showed(), "devices": self.devices.view(),
+            "when_done": self.when_done.view(),
         })
         .to_string()
         .into()

@@ -25,7 +25,7 @@ pub(super) use crate::{testutil::serve, webdav::tests::dav};
 
 /// A daemon with its own state and an output folder.
 pub(super) struct Rig {
-    d: Arc<Daemon>,
+    pub(super) d: Arc<Daemon>,
     pub(super) dir: TempDir,
 }
 
@@ -100,7 +100,7 @@ impl Rig {
         }
     }
 
-    async fn ended(&self, id: &str) -> Job {
+    pub(super) async fn ended(&self, id: &str) -> Job {
         let stopped = |v: &JobView| !matches!(v.job.status, JobStatus::Active | JobStatus::Queued) && self.runtime(id).is_none();
         self.until(id, "ended", stopped).await.job
     }

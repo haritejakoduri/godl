@@ -25,6 +25,7 @@ use super::{
     words::{self, count},
 };
 use crate::{
+    bin_it,
     connections::Book,
     daemon::protocol::{Cmd, JobView},
     folders::Whole,
@@ -42,6 +43,11 @@ pub enum Msg {
     Lost(String),
     /// Time for the next animation frame.
     Tick,
+    /// The files of these would be gone for good, and why.
+    NoBin {
+        ids: Vec<String>,
+        why: String,
+    },
     JobsDone {
         cmd: Cmd,
         total: usize,
@@ -118,6 +124,11 @@ enum Question {
         what: String,
         purge: bool,
     },
+    /// There's no bin for these.
+    ForGood {
+        ids: Vec<String>,
+        why: String,
+    },
     /// One that's here already.
     Again {
         ids: Vec<String>,
@@ -132,19 +143,24 @@ enum Question {
 
 impl Question {
     fn sheet(&self) -> Sheet {
-        const NOT_BACK: &str = "Deleted files can’t be brought back.";
+        let to_bin = if bin_it::has_one() {
+            format!("Deleted files go to the {}.", bin_it::NAME)
+        } else {
+            "Deleted files can’t be brought back.".into()
+        };
         let cancel = ("esc", "Cancel");
         let (title, line, keys) = match self {
             Self::Remove { ids, what, purge: false } => (
                 format!("Remove {what}?"),
-                format!("Taking {} off the list leaves the files where they are. {NOT_BACK}", if ids.len() == 1 { "it" } else { "them" }),
+                format!("Taking {} off the list leaves the files where they are. {to_bin}", if ids.len() == 1 { "it" } else { "them" }),
                 vec![("y", "Remove from the list"), ("D", "Remove and delete the files"), cancel],
             ),
             Self::Remove { ids, what, .. } => (
                 format!("Remove {what} and delete {} files?", if ids.len() == 1 { "its" } else { "their" }),
-                NOT_BACK.into(),
+                to_bin,
                 vec![("y", "Remove and delete the files"), cancel],
             ),
+            Self::ForGood { why, .. } => ("Delete for good?".into(), why.clone(), vec![("y", "Delete for good"), cancel]),
             Self::Again { what, .. } => {
                 (format!("Download {what} again?"), "The finished file is replaced.".into(), vec![("y", "Download again"), cancel])
             }
@@ -278,6 +294,7 @@ impl Model {
             }
             Msg::Lost(e) => self.lost = Some(e),
             Msg::Tick => return self.anim.step(Instant::now()).then_some(Effect::Tick),
+            Msg::NoBin { ids, why } => self.question = Some(Question::ForGood { ids, why }),
             Msg::JobsDone { cmd, total, failed } => {
                 let done = match cmd {
                     Cmd::Remove => "removed",
@@ -355,7 +372,7 @@ impl Model {
     /// field it would be a string of commands, but a link is to be
     /// downloaded.
     fn paste(&mut self, s: &str) -> Option<Effect> {
-        let is_link = |s: &str| jobreq::is_web(s) || s.starts_with("magnet:");
+        let is_link = |s: &str| jobreq::is_direct(s) || s.starts_with("magnet:");
         let links: Vec<&str> = s.split_whitespace().filter(|s| is_link(s)).collect();
         let s = if links.len() > 1 { links[0] } else { s.trim() };
         let effect = if !self.typing() && is_link(s) && self.over.is_none() && self.choosing.is_none() && self.question.is_none() {
@@ -563,6 +580,7 @@ impl Model {
                     self.selected.clear();
                     Some(Effect::Jobs { cmd: Cmd::Remove, ids, purge })
                 }
+                Question::ForGood { ids, .. } => Some(Effect::ForGood(ids)),
                 Question::Again { ids, .. } => {
                     self.selected.clear();
                     Some(Effect::Jobs { cmd: Cmd::Retry, ids, purge: false })

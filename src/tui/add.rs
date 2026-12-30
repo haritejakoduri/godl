@@ -195,7 +195,7 @@ impl Add {
         let link = self.link();
         let ask = match self.kind() {
             Kind::Torrent if !link.is_empty() => Ask::TorrentFiles(jobreq::torrent_source(&link).unwrap_or(link)),
-            _ if Url::parse(&link).is_ok_and(|u| u.has_host()) && jobreq::is_web(&link) => match self.kind() {
+            _ if Url::parse(&link).is_ok_and(|u| u.has_host()) && jobreq::is_direct(&link) => match self.kind() {
                 Kind::Video => Ask::LookAtVideo { link, single: self.single() },
                 _ => Ask::LookAtFile(link),
             },

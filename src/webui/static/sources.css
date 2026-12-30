@@ -56,3 +56,4 @@
 .src-go { position: sticky; bottom: calc(96px + env(safe-area-inset-bottom)); z-index: 2; margin-top: 16px; }
 @media (min-width: 700px) { .src-go { bottom: 20px; } }
 #follow-import { margin: 0 0 12px; padding: 0; }
+.src-only { margin-top: 12px; }

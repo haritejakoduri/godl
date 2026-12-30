@@ -99,7 +99,18 @@ fn without_brackets(s: &str) -> String {
 
 /// An episode's own title, if there's anything but tags behind its number.
 fn own(rest: &str) -> String {
-    clean(&format!(" {}", rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '.' | '_' | ':' | ']' | ')')))).0
+    let rest =
+        format!(" {} ", rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '.' | '_' | ':' | ']' | ')' | '[' | '(')));
+    // An episode can be called "Limited time", so one tag in front isn't
+    // enough, unless it's the picture's size.
+    if let Some(tag) = TAGS.find(&rest).filter(|m| m.start() == 0) {
+        let after = &rest[tag.end() - 1..];
+        let size = tag.as_str()[1..].starts_with(|c: char| c.is_ascii_digit());
+        if size || after.trim().is_empty() || TAGS.find(after).is_some_and(|m| m.start() == 0) {
+            return String::new();
+        }
+    }
+    clean(rest.trim_end()).0
 }
 
 fn num(s: &str) -> i64 {
@@ -213,6 +224,10 @@ mod tests {
             ("The Sea - Part 3 of 6 - Deep.mp4", "The Sea", 0, 3, "Deep"),
             ("[Subs] Kaze no Uta - 03 [1080p].mkv", "Kaze no Uta", 0, 3, ""),
             ("S01E01.mkv", "Harbour Job", 1, 1, ""),
+            ("Harbour.Lights.S01E03.1080p.WEB-DL.x264-GRP.mkv", "Harbour Lights", 1, 3, ""),
+            ("Harbour Lights S01E03 [1080p].mkv", "Harbour Lights", 1, 3, ""),
+            ("Harbour.Lights.S01E03.HDTV.x264.mkv", "Harbour Lights", 1, 3, ""),
+            ("Harbour.Lights.S01E03.Limited.Time.720p.mkv", "Harbour Lights", 1, 3, "Limited Time"),
         ] {
             let n = read(path, "Harbour Job");
             assert_eq!((n.title.as_str(), n.season, n.episode, n.own.as_str()), (title, season, episode, own), "{path}");

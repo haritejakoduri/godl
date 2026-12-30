@@ -349,7 +349,7 @@ function drawFile() {
       el('li', { text: 'Google sends you a .zip file.' }), el('li', { text: 'Open it here. You choose what godl follows.' })),
     el('label', { class: 'cta filebtn' }, icon('upload'), 'Choose the file', input),
     el('p', { class: T.wrong ? 'msg err' : 'msg', role: 'status', text: T.msg }),
-    el('p', { class: 'hint', text: 'It’s only read on ' + (inApp() ? 'this phone' : 'this device and by your godl') + ', whatever its size.' }))];
+    el('p', { class: 'hint src-only', text: 'It’s only read on ' + (inApp() ? 'this phone' : 'this device and by your godl') + ', whatever its size.' }))];
 }
 
 function drawPick() {

@@ -35,5 +35,5 @@
 .ask .fields > .field + .field::before { display: none; }
 .moving .mv-link { margin-top: 6px; }
 @media (min-width: 1100px) {
-  #view-settings > .moving { grid-column: 1 / -1; margin-top: 0; }
+  #view-settings > .moving { margin-top: 0; }
 }

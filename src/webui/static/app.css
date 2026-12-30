@@ -895,11 +895,8 @@ body[data-view=downloads].alone { --level: calc(var(--top) + 219px); --sea: var(
   .narrow .two .row + .row::before { display: block; }
 
   /* Side by side: what's set most, and the rest. */
-  #view-settings:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto auto 1fr; gap: 0 16px; align-items: start; }
-  #view-settings > * { grid-column: 2; }
-  #view-settings > :first-child { grid-column: 1; grid-row: 1 / span 3; }
-  #view-settings > .set { width: 100%; max-width: none; }
-  #view-settings > :nth-child(2) { margin-top: 0; }
+  #settings-home { columns: 2; column-gap: 16px; }
+  #settings-home > * { width: 100%; max-width: none; -webkit-column-break-inside: avoid; break-inside: avoid; }
   .start { max-width: 760px; min-height: calc(100vh - 60px); padding: 40px 12px 20px; }
   body[data-view=downloads].fresh-start { --level: calc(var(--top) + 360px); }
   .start h2 { font-size: 60px; }

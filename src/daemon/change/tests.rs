@@ -132,7 +132,8 @@ async fn all_thats_known_of_it_moves_along() {
     fs::write(rig.out("docs/deep/a.txt"), "").unwrap();
     let w = finished(&rig, JobType::WebDav, &out, |j| j.resolved_paths = vec![p("docs/deep/a.txt")]);
     let j = told(&rig, Cmd::Rename, &w.id, "papers").await.unwrap();
-    assert_eq!(j.resolved_paths, [p("papers/deep/a.txt")]);
+    // As paths, for Windows takes either slash.
+    assert_eq!(j.resolved_paths.iter().map(Path::new).collect::<Vec<_>>(), [rig.out("papers/deep/a.txt")]);
 
     fs::create_dir(rig.out("pack")).unwrap();
     let u = finished(&rig, JobType::Url, &rig.out("pack.zip"), |j| j.options.unpacked = vec![p("pack")]);

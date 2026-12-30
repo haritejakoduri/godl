@@ -81,7 +81,9 @@ mod tests {
     #[test]
     fn shows_the_file_or_else_its_folder() {
         let t = tempfile::tempdir().unwrap();
-        let file = t.path().join("it's $(here) & \"there\".bin");
+        // Windows has no such thing as a name with a quotation mark.
+        let quoted = if cfg!(windows) { "there" } else { "\"there\"" };
+        let file = t.path().join(format!("it's $(here) & {quoted}.bin"));
         let j = Job::new("a".into(), JobType::Url, "s".into(), paths::to_string(&file));
         assert_eq!(place(&j).unwrap(), t.path());
         std::fs::write(&file, "x").unwrap();

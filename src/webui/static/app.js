@@ -1951,7 +1951,7 @@ function renderLook() {
   } else if (kind === 'url') {
     name = of.name;
     what = of.folder ? 'folder' : typeOf(name) || 'file';
-    about = of.login || of.new_key || (of.folder && joined([KIND_WORD.folder, bytes(of.size), count(of.folder.length, 'file'), hostOf(link)])) || (of.page ? 'This is a web page, not a file. ' + (onIphone() ? 'The iPhone app can’t get a video out of one yet.' : 'If there’s a video in it, choose Video.') : joined([KIND_WORD[what], of.size >= 0 ? bytes(of.size) : 'size not known', hostOf(link)]));
+    about = (of.login || of.new_key) && sentence({ message: of.login || of.new_key }) || (of.folder && joined([KIND_WORD.folder, bytes(of.size), count(of.folder.length, 'file'), hostOf(link)])) || (of.page ? 'This is a web page, not a file. ' + (onIphone() ? 'The iPhone app can’t get a video out of one yet.' : 'If there’s a video in it, choose Video.') : joined([KIND_WORD[what], of.size >= 0 ? bytes(of.size) : 'size not known', hostOf(link)]));
   } else {
     name = of.name || hostOf(link);
     about = joined([of.live && 'Live now', of.count > 1 ? count(of.count, 'video') : of.duration > 0 && lengthIs(of.duration), hostOf(link)]);

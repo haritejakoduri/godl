@@ -50,8 +50,10 @@ pub struct Options {
     pub keys: Option<Arc<remote::Keys>>,
     /// Told what the server calls this very file (its ETag), before any of
     /// it arrives.
-    pub tagged: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub tagged: Option<TaggedFn>,
 }
+
+pub type TaggedFn = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl Options {
     pub(crate) fn report(&self, done: i64, total: i64) {

@@ -230,7 +230,12 @@ async function askLogin(link) {
 
 let folder = null;   // {of, off, list, sum}: which files of it are wanted
 const folderFiles = () => (folder ? folder.of.folder.filter((f) => !folder.off.has(f.path)) : []);
-const isFolder = () => !!(look.of && look.of.folder);
+// Whether the link is to one. All of a new one is wanted at first.
+function isFolder() {
+  const { of } = look;
+  if (!of || !of.folder) folder = null; else if (!folder || folder.of !== of) folder = { of, off: new Set() };
+  return !!folder;
+}
 
 // How many the links come to, where that's not one each. The form asks.
 function ownCount(links) {
@@ -257,7 +262,7 @@ function rangeBox(link) {
 let moreIs = '';
 onNew.push(() => {
   const links = newLinks(), box = $('look-more'), of = look.of, link = links[0];
-  if (!isFolder()) folder = null; else if (!folder || folder.of !== of) folder = { of, off: new Set() };
+  isFolder();
   // What's typed there isn't lost by drawing it again.
   const some = links.filter((l) => maybeRange(l) && (ranges.get(l) || {}).count !== 0), is = JSON.stringify([some.map((l) => [l, ranges.get(l), plain.has(l)]), of && [of.login, of.new_key, of.wrong, link], !!folder]);
   if (is !== moreIs || (folder && !folder.list)) {
@@ -300,7 +305,7 @@ onForm.push((body) => {
 async function takeOpened() {
   const [, what] = /^#open=(.+)$/.exec(location.hash) || [];
   if (!what) return;
-  history.replaceState(history.state, '', '#new');
+  history.replaceState(history.state, '', here.hash || '#downloads');
   let link = '';
   try { link = decodeURIComponent(what); } catch { return; }
   if (/^magnet:\?/i.test(link)) { fromApp(takeLinks)(link); return; }

@@ -36,7 +36,7 @@ pub(super) struct Session {
 enum How {
     Ftp(Box<Ftp>),
     Sftp {
-        sftp: SftpSession,
+        sftp: Box<SftpSession>,
         /// The connection ends with it.
         _ssh: Handle<Guard>,
     },
@@ -172,7 +172,7 @@ impl Session {
         channel.request_subsystem(true, "sftp").await?;
         let sftp = SftpSession::new(channel.into_stream()).await.map_err(said).context("the server has no SFTP")?;
         sftp.set_timeout(60);
-        Ok(Self { path: if p.path.is_empty() { ".".into() } else { p.path }, how: How::Sftp { sftp, _ssh: ssh } })
+        Ok(Self { path: if p.path.is_empty() { ".".into() } else { p.path }, how: How::Sftp { sftp: Box::new(sftp), _ssh: ssh } })
     }
 
     async fn ftp(p: Place, sock: TcpStream, login: Login) -> Result<Self> {

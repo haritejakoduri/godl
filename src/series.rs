@@ -8,8 +8,11 @@ use crate::jobreq;
 /// More than this is most likely a slip.
 pub const MOST: usize = 1000;
 
-/// What one pair of brackets stands for.
-fn range(inside: &str) -> Option<(usize, Box<dyn Fn(usize) -> String>)> {
+/// Any of them, by its number.
+type Name = Box<dyn Fn(usize) -> String>;
+
+/// What one pair of brackets stands for, and how many that is.
+fn range(inside: &str) -> Option<(usize, Name)> {
     let (range, step) = match inside.split_once(':') {
         Some((range, step)) => (range, step.parse::<u64>().ok().filter(|s| *s > 0)?),
         None => (inside, 1),

@@ -59,7 +59,7 @@ function drawBackup() {
     if (mvSecrets && password !== again.input.value) { say(msg, 'Those two aren’t the same.', 'err'); again.input.focus(); return; }
     save.disabled = true;
     say(msg, 'Making it…');
-    try { await saveBackup(await api('POST', 'api/backup', { parts: [...wanted], password })); } catch (err) { say(msg, sentence(err), 'err'); }
+    try { await saveBackup(await api('POST', 'api/backup', { parts: [...mvWanted], password })); } catch (err) { say(msg, sentence(err), 'err'); }
     save.disabled = false;
   } },
   moveCard('What goes in', ...BACKUP_PARTS.map(([id, title, small]) => mvChoice(title, small, mvWanted.has(id), (on) => { if (on) mvWanted.add(id); else mvWanted.delete(id); }))),
@@ -218,7 +218,7 @@ async function lookAway() {
 const mvOutside = (href, text) => el('a', { class: 'chip', href, target: '_blank', rel: 'noopener noreferrer' }, text);
 const mvWhat = () => [
   mvNote('Tailscale is a separate app from another company, not part of godl. It has a free plan for personal use, and you need an account there. It connects your own devices to each other wherever they are.'),
-  mvNote('Your router needs no open port, and Tailscale encrypts all that goes between your devices. From mvOutside your home, only devices in your own Tailscale network can reach godl.'),
+  mvNote('Your router needs no open port, and Tailscale encrypts all that goes between your devices. From outside your home, only devices in your own Tailscale network can reach godl.'),
 ];
 
 function mvStep(n, done, title, text, ...more) {
@@ -237,7 +237,7 @@ function drawAway() {
   } });
   said.checked = mvPhone;
   const steps = [
-    mvStep(1, on, 'Tailscale on this computer', onThis, on ? null : el('div', { class: 'mv-acts' }, mvOutside(TAILSCALE + (MV_FOR[system] || ''), 'Get Tailscale'))),
+    mvStep(1, on, 'Tailscale on godl’s computer', onThis, at !== 'missing' ? null : el('div', { class: 'mv-acts' }, mvOutside(TAILSCALE + (MV_FOR[system] || ''), 'Get Tailscale'))),
     mvStep(2, phone, 'Tailscale on your phone', seen ? 'Found ' + phones.join(', ') + '.' : 'With the same account, and connected.',
       seen ? null : el('div', { class: 'mv-acts' }, mvOutside(TAILSCALE + '/android', 'For Android'), mvOutside(TAILSCALE + '/ios', 'For iPhone')),
       seen ? null : el('label', { class: 'line mv-said' }, el('b', { text: 'I’ve done this' }), said, tick())),

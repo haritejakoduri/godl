@@ -243,6 +243,20 @@ fn the_page_works_in_old_browsers() {
     crate::testutil::works_in_old_browsers(&all_of(".css"), &all_of(".js"));
 }
 
+/// They share one scope, where the later of two functions quietly takes the
+/// place of the other.
+#[test]
+fn no_two_scripts_name_a_function_alike() {
+    let (page, mut seen) = (asset("index.html"), HashSet::new());
+    let named = Regex::new(r"(?m)^(?:async )?function (\w+)").unwrap();
+    for script in Regex::new(r#"<script src="([^"]+)""#).unwrap().captures_iter(page) {
+        for name in named.captures_iter(asset(&script[1])) {
+            assert!(seen.insert(name[1].to_string()), "{} is there twice, also in {}", &name[1], &script[1]);
+        }
+    }
+    assert!(seen.len() > 100);
+}
+
 #[test]
 fn every_id_the_script_uses_is_in_the_page() {
     let all = |re: &str, text: &str| -> HashSet<String> { Regex::new(re).unwrap().captures_iter(text).map(|c| c[1].to_string()).collect() };

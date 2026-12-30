@@ -31,4 +31,9 @@
 .mv-acts > * { margin: 4px; min-height: 44px; }
 .mv-step .mv-said { min-height: 48px; margin-top: 4px; padding: 0; }
 .moving .code > div { padding: 12px; border-radius: 44px; background: var(--well); }
+/* Each a well of its own, so without a line between them. */
+.ask .fields > .field + .field::before { display: none; }
 .moving .mv-link { margin-top: 6px; }
+@media (min-width: 1100px) {
+  #view-settings > .moving { grid-column: 1 / -1; margin-top: 0; }
+}

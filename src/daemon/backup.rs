@@ -249,8 +249,15 @@ impl Daemon {
             (!its.is_empty()).then(|| Part { id: id.to_string(), title: title.to_string(), count: seen.count, names, added: 0 })
         };
         let parts = PARTS.iter().filter_map(part).collect();
-        // A phone app opens godl for itself.
-        let now = Settings { webui: false, ..self.settings() };
+        // How godl is opened is never in a backup, so it's no loss either.
+        let new = Settings::default();
+        let now = Settings {
+            webui: new.webui,
+            webui_port: new.webui_port,
+            webui_network: new.webui_network,
+            webui_https: new.webui_https,
+            ..self.settings()
+        };
         Answer {
             made: c.made,
             version: short(&c.version),
@@ -258,7 +265,7 @@ impl Daemon {
             parts,
             secrets,
             again: c.again.iter().take(MOST_NOTES).map(|a| short(a)).collect(),
-            untouched: now == Settings::default(),
+            untouched: now == new,
             ..Default::default()
         }
     }

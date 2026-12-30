@@ -41,15 +41,16 @@ res! {
     // "Show - 03", as anime are
     DASHED = r"^(.+?)[ ._]+-[ ._]+(\d{1,3})(?:v\d)?(?:[ ._]+[\[(-]|[ ._]*$)";
     YEAR = r"[\[( ._-]((?:19|20)\d{2})(?:[\]) ._-]|$)";
-    // From here on it's about the file and not the film.
-    TAGS = r"(?ix)[\[( ._-](?:
+    // From here on it's about the file and not the film. With (?x) a space
+    // counts only behind a backslash.
+    TAGS = r"(?ix)[\[(\ ._-](?:
         \d{3,4}[pi] | [248]k | uhd | hdr(?:10)?(?:\+|plus)? | dv | sdr | dolby | 10bit | 8bit
-        | x[ .]?26[45] | h[ .]?26[45] | hevc | avc | xvid | divx | av1 | vp9
-        | web(?:[ ._-]?(?:dl|rip))? | blu[ ._-]?ray | b[dr]rip | brrip | bdremux | remux | dvd(?:rip|scr|r|5|9)? | hdtv(?:rip)? | pdtv | hdrip | hdcam | cam(?:rip)? | telesync
+        | x[\ .]?26[45] | h[\ .]?26[45] | hevc | avc | xvid | divx | av1 | vp9
+        | web(?:[\ ._-]?(?:dl|rip))? | blu[\ ._-]?ray | b[dr]rip | brrip | bdremux | remux | dvd(?:rip|scr|r|5|9)? | hdtv(?:rip)? | pdtv | hdrip | hdcam | cam(?:rip)? | telesync
         | aac(?:\d.*)? | ac3 | e-?ac-?3 | ddp?(?:\d.*)? | dts(?:-?hd)? | truehd | atmos | flac | opus | mp3
-        | proper | repack | rerip | extended | unrated | uncut | remastered | internal | limited | imax | multi | dual[ ._-]?audio | dubbed | subbed | esubs?
+        | proper | repack | rerip | extended | unrated | uncut | remastered | internal | limited | imax | multi | dual[\ ._-]?audio | dubbed | subbed | esubs?
         | amzn | nf | dsnp | hmax | hulu | atvp
-    )(?:[\]) ._-]|$)";
+    )(?:[\])\ ._-]|$)";
     // "[Group] Name", "www.site.example - Name"
     FRONT = r"(?i)^(?:\[[^\]]{1,40}\][ ._-]*|www\.[a-z0-9.-]+\.[a-z]{2,}[ ._-]+)+";
     // What yt-dlp puts behind a title.
@@ -240,6 +241,7 @@ mod tests {
         for (path, title, year) in [
             ("The.Long.Way.2019.1080p.BluRay.x264-GRP.mkv", "The Long Way", 2019),
             ("The Long Way (2019) [1080p] [WEBRip].mp4", "The Long Way", 2019),
+            ("The Long Way 720p x264.mp4", "The Long Way", 0),
             ("The.Long.Way.2019.1080p.WEB-DL/film.mkv", "The Long Way", 2019),
             ("1917.2019.2160p.UHD.mkv", "1917", 2019),
             ("2012.mkv", "2012", 0),

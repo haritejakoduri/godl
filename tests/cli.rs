@@ -295,6 +295,9 @@ fn following_a_channel() {
         }
     };
     assert!(rig.ok(&["follow", "list"]).starts_with("You don't follow anyone yet."));
+    // Breaks between videos would only make this take longer.
+    let set = rig.ask(r#"{"cmd":"set_settings","settings":{"SiteGentle":false}}"#);
+    assert!(set.contains(r#""SiteGentle":false"#), "{set}");
     has("b a");
     let link = "https://video.example/playlist/k";
     let said = rig.ok(&["follow", "add", link, "--keep", "2", "-o", "videos", "-p", "720p"]);

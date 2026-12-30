@@ -38,8 +38,18 @@ public final class Files extends ContentProvider {
         return new Uri.Builder().scheme("content").authority(c.getPackageName() + ".files").path(f.getPath()).build();
     }
 
+    /** The extensions of film and sound: the same as in src/kinds.rs. */
+    private static final String FILM = " mkv mp4 m4v webm avi mov ts m2ts mpg mpeg wmv flv 3gp ogv vob divx xvid asf f4v m1v m2v mpe m2p m2t mts tp trp evo mk3d mxf rm rmvb ogm qt dv 3g2 3gpp wtv amv ";
+    private static final String SOUND = " mp3 flac m4a m4b ogg opus oga wav aac wma aiff ape aif aifc mka weba m4r mp2 mpa ac3 eac3 ec3 dts dtshd thd mlp amr awb caf au w64 wv tta tak shn mpc spx dsf dff ra ";
+
     static String type(String name, String otherwise) {
-        String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT));
+        String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        // Android doesn't know all of them, or as something players don't look for.
+        if (type == null || !type.startsWith("video/") && !type.startsWith("audio/")) {
+            String all = FILM.contains(" " + ext + " ") ? "video/*" : SOUND.contains(" " + ext + " ") ? "audio/*" : null;
+            type = all == null ? type : all;
+        }
         return type == null ? otherwise : type;
     }
 

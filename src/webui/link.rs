@@ -192,6 +192,7 @@ fn pick(y: Page, quality: u32) -> Result<(Source, Info)> {
             width: video.width as i64,
             height: video.height as i64,
             mime: video_mime(&video.vcodec),
+            mixed: false,
         });
         if split {
             let input = |a: &&Format| AudioInput { url: a.url.clone(), language: a.language.clone(), codec: a.acodec.clone() };

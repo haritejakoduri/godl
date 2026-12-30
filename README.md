@@ -724,6 +724,10 @@ fills up as it comes in.
   Chromecast on the same network, and is its remote then. What the TV
   can't play is converted by ffmpeg on the way (in the Android app only
   the sound is, as its ffmpeg has no encoder for pictures).
+- **Old videos on a phone.** AVI (DivX, Xvid), WMV, FLV, MPEG-1 and -2 and
+  the like, which no phone's browser shows, are decoded in the page by the
+  phone apps, with FFmpeg as WebAssembly. If a film is too much for the
+  phone, godl says so and offers to hand it to another app.
 - **Live TV.** Channels from your own provider's M3U playlist or Xtream
   login, with an XMLTV programme guide, favourites and recording. A
   playlist's link pasted under *Add a download* is recognised, and its
@@ -818,7 +822,9 @@ browser can read as they are are handed to it directly; anything else
 by godl's own ffmpeg — picture copied, sound converted to AAC only when
 it isn't already — and streamed straight to the page with no temporary
 files. Changing language or seeking restarts that stream at the current
-position. Sites that slow down long downloads (YouTube) are fetched in
+position. Sound that browsers don't know (APE, WavPack, TTA, DTS, Dolby,
+WMA, AMR, DSD, Musepack) becomes AAC the same way, on a computer and in
+the Android app. Sites that slow down long downloads (YouTube) are fetched in
 10 MB pieces, as yt-dlp does, so playback stays well ahead. If a site
 asks you to sign in (YouTube's "confirm you're not a bot"), enter the
 browser you're signed in with under *Just watch* — its login is read on

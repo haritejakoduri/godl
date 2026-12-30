@@ -4,8 +4,8 @@
   const meta = (name) => { const m = document.querySelector(`meta[property="${name}"], meta[name="${name}"]`); return (m && m.content) || ''; };
   const web = (url) => { if (!url) return ''; try { const u = new URL(url, location.href); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
   const TYPES = {
-    film: 'mkv mp4 m4v webm avi mov mpg mpeg wmv flv',
-    note: 'mp3 flac m4a m4b ogg opus oga wav aac',
+    film: 'mkv mp4 m4v webm avi mov mpg mpeg wmv flv 3gp ogv vob m2ts divx asf f4v mk3d mxf rmvb',
+    note: 'mp3 flac m4a m4b ogg opus oga wav aac wma aiff aif ape mka ac3 eac3 amr caf wv tta mpc dsf dff',
     zip: 'zip tar gz tgz bz2 xz zst 7z rar',
     disc: 'iso img dmg',
     app: 'exe msi deb rpm apk appimage flatpak pkg',

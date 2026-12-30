@@ -20,7 +20,7 @@ use axum::{
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 use super::{Place, leads_up};
-use crate::{folders::Private, format, httpserve::text, webui};
+use crate::{folders::Private, format, httpserve::text, kinds, webui};
 
 const CSS: &str = concat!(include_str!("../water.css"), include_str!("page.css"));
 const JS: &str = include_str!("page.js");
@@ -56,23 +56,12 @@ pub fn file(name: &str) -> Response {
     (headers, data).into_response()
 }
 
-/// What a file is, by its name: the same kinds as on godl's own page, in
-/// webui/static/app.js.
-const KINDS: &[(&str, &str)] = &[
-    ("film", "mkv mp4 m4v webm avi mov ts m2ts mpg mpeg wmv flv 3gp ogv vob"),
-    ("note", "mp3 flac m4a m4b ogg opus oga wav aac wma aiff ape"),
-    ("picture", "jpg jpeg png gif webp avif heic bmp tif tiff svg raw dng cr2 nef psd"),
-    ("zip", "zip tar gz tgz bz2 xz txz zst 7z rar lz lz4 cab"),
-    ("disc", "iso img dmg vhd vhdx vmdk qcow2 wim"),
-    ("app", "exe msi deb rpm apk appimage flatpak snap pkg jar msix xapk"),
-    ("doc", "pdf epub mobi azw3 txt md doc docx odt rtf xls xlsx ods csv ppt pptx odp html json xml srt vtt"),
-];
-
 /// What browsers play by themselves; the rest they save.
 const PLAYS: &str = "mp4 m4v webm mp3 m4a ogg oga wav flac aac";
 
+/// What a file is, by its name.
 fn kind(name: &str) -> &'static str {
-    KINDS.iter().find(|(_, exts)| has_ext(name, exts)).map_or("file", |(kind, _)| kind)
+    kinds::type_of(name).unwrap_or("file")
 }
 
 fn has_ext(name: &str, exts: &str) -> bool {
@@ -426,7 +415,7 @@ mod tests {
     fn kinds_are_those_of_the_main_page() {
         let (_, js) = webui::asset("app.js").unwrap();
         let js = std::str::from_utf8(js).unwrap();
-        for (kind, exts) in KINDS {
+        for (kind, exts) in kinds::TYPES {
             assert!(js.contains(&format!("\n  {kind}: '{exts}',\n")), "{kind}");
             assert!(CSS.contains(&format!(".{kind} {{ background-color:")), "{kind}");
         }

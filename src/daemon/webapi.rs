@@ -31,7 +31,9 @@ use super::{
 use crate::{
     browsers,
     connections::{Connection, Kind},
-    fileserver, folders, format, httpserve, jobreq, limiter, paths, qr,
+    fileserver, folders, format, httpserve, jobreq,
+    kinds::is_media,
+    limiter, paths, qr,
     reqhdr::{self, HeaderSet},
     social,
     store::{DEFAULT_WEBUI_PORT, JobOptions, JobStatus, JobType, Settings},
@@ -39,7 +41,7 @@ use crate::{
     urlname::{self, Playlist},
     version::VERSION,
     webdav,
-    webui::{Broadcaster, Failure, Input, OpenRequest, OrStatus, Place, Reply, Source, body, is_media, json},
+    webui::{Broadcaster, Failure, Input, OpenRequest, OrStatus, Place, Reply, Source, body, json},
 };
 
 const BAD_REQUEST: StatusCode = StatusCode::BAD_REQUEST;

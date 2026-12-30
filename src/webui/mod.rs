@@ -28,7 +28,7 @@ pub use self::player::try_out;
 pub use self::{
     events::Broadcaster,
     media::run as run_tool,
-    media::{Info, Pack, Place, Source, is_media, is_sound},
+    media::{Info, Pack, Place, Source},
     player::{OpenRequest, Player, Showing},
     preview::{Preview, fetch as fetch_picture, preview},
 };
@@ -179,6 +179,7 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "app.js": "text/javascript; charset=utf-8",
     "app.css": "text/css; charset=utf-8",
     "play.js": "text/javascript; charset=utf-8",
+    "soft.js": "text/javascript; charset=utf-8",
     "folders.js": "text/javascript; charset=utf-8",
     "folders.css": "text/css; charset=utf-8",
     "follow.js": "text/javascript; charset=utf-8",
@@ -204,6 +205,29 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "icon-512.png": "image/png",
     "icon-maskable-512.png": "image/png",
 };
+
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+macro_rules! decoder {
+    ($($end:literal: $kind:literal),* $(,)?) => {
+        &[$((
+            concat!("libav/1/libav-6.11.9.0.2-oldvideo.wasm.", $end),
+            $kind,
+            include_bytes!(concat!("libav/libav-6.11.9.0.2-oldvideo.wasm.", $end, ".gz")),
+        )),*]
+    };
+}
+
+/// What soft.js decodes old films with, packed by gzip. Only the phone apps
+/// have it: a computer converts such films with ffmpeg. The 1 is its build,
+/// see libav/README.md.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+const DECODER: &[(&str, &str, &[u8])] = decoder! { "mjs": "text/javascript; charset=utf-8", "wasm": "application/wasm" };
+#[cfg(not(any(target_os = "android", target_os = "ios", test)))]
+const DECODER: &[(&str, &str, &[u8])] = &[];
+
+/// A worker goes by the policy its script came with. So only this one may
+/// run WebAssembly, and it can reach nothing but godl; the page can't.
+const DECODER_POLICY: &str = "default-src 'none'; script-src 'wasm-unsafe-eval'; connect-src 'self'";
 
 /// All the page says, and each of its scripts and styles together, for the tests.
 #[cfg(test)]
@@ -231,6 +255,16 @@ pub async fn static_files(req: Request) -> Response {
         "" => "index.html",
         n => n,
     };
+    if let Some((_, kind, data)) = DECODER.iter().find(|(n, ..)| *n == name) {
+        let headers = [
+            (header::CONTENT_TYPE, *kind),
+            (header::CONTENT_ENCODING, "gzip"),
+            (header::CONTENT_SECURITY_POLICY, DECODER_POLICY),
+            // Another build gets another address.
+            (header::CACHE_CONTROL, "max-age=31536000, immutable"),
+        ];
+        return (headers, *data).into_response();
+    }
     match asset(name) {
         // Checked on every load: an old script against a new godl breaks.
         Some((kind, data)) => ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache")], data).into_response(),

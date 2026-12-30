@@ -184,7 +184,18 @@ cd "$OUT/work"
 echo "ffmpeg..."
 # It joins streams and repairs what's around them, for which it has to know
 # what's in them, and makes AAC of sound that Android can't play. Pictures
-# are never converted.
+# are never converted, but it can tell which kind they are, and take them
+# out. All of it is FFmpeg's own: nothing else is linked in.
+DEMUXERS=aac,ac3,aiff,amr,amrnb,amrwb,ape,asf,ass,au,avi,caf,concat,dsf,dts,dtshd,dv,eac3,flac,flv,h264,hevc,hls,iff,image2,m4v,matroska
+DEMUXERS+=,mlp,mov,mp3,mpc,mpc8,mpegps,mpegts,mpegvideo,mxf,ogg,rm,rtp,rtsp,shorten,srt,tak,truehd,tta,vc1,vc1t,w64,wav,webvtt,wtv,wv
+DECODERS=aac,aac_latm,ac3,alac,amrnb,amrwb,ape,ass,av1,dca,dsd_lsbf,dsd_lsbf_planar,dsd_msbf,dsd_msbf_planar,dst,eac3,flac,h264,hevc,mjpeg
+DECODERS+=,mlp,movtext,mp1,mp2,mp3,mp3float,mpc7,mpc8,opus,png,shorten,speex,srt,ssa,subrip,tak,truehd,tta,vorbis,vp8,vp9,wavpack,webp,webvtt
+DECODERS+=,wmalossless,wmapro,wmav1,wmav2,wmavoice
+# What old films have for sound: RealMedia, QuickTime, Flash, AVI and 3G2.
+DECODERS+=,cook,evrc,gsm,gsm_ms,ilbc,mace3,mace6,nellymoser,qcelp,qdm2,qdmc,ra_144,ra_288,ralf,sipr,atrac3,truespeech
+DECODERS+=,adpcm_g722,adpcm_g726,adpcm_g726le,adpcm_ima_amv,adpcm_ima_qt,adpcm_ima_wav,adpcm_ms,adpcm_swf,adpcm_yamaha
+DECODERS+=,pcm_alaw,pcm_bluray,pcm_dvd,pcm_f32be,pcm_f32le,pcm_f64be,pcm_f64le,pcm_mulaw,pcm_s16be,pcm_s16le,pcm_s16le_planar
+DECODERS+=,pcm_s24be,pcm_s24le,pcm_s32be,pcm_s32le,pcm_s8,pcm_s8_planar,pcm_u8
 archive="$(part ffmpeg.tar.xz)"
 tar -xJf "$archive"
 licence FFmpeg ffmpeg-*/LICENSE.md ffmpeg-*/COPYING.LGPLv2.1
@@ -197,10 +208,10 @@ ln -s "$LIB/libcrypto_python.so" openssl/libcrypto.so
 	--enable-shared --disable-static --disable-autodetect --disable-debug --disable-doc --disable-ffplay --disable-avdevice \
 	--disable-everything --enable-openssl --enable-zlib \
 	--enable-protocol=concat,crypto,data,file,http,https,pipe,rtmp,rtmps,rtp,tcp,tls,udp \
-	--enable-demuxer=aac,ac3,asf,ass,avi,concat,eac3,flac,flv,h264,hevc,hls,image2,matroska,mov,mp3,mpegps,mpegts,ogg,rtp,rtsp,srt,wav,webvtt \
+	--enable-demuxer="$DEMUXERS" \
 	--enable-muxer=aac,ac3,adts,ass,flac,flv,hls,image2,ipod,matroska,mov,mp3,mp4,mpegts,null,ogg,opus,srt,wav,webm,webvtt \
 	--enable-parsers --enable-bsfs \
-	--enable-decoder=aac,aac_latm,ac3,alac,ass,av1,dca,eac3,flac,h264,hevc,mjpeg,mlp,movtext,mp1,mp2,mp3,mp3float,opus,pcm_bluray,pcm_dvd,pcm_s16be,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8,png,srt,ssa,subrip,truehd,vorbis,vp8,vp9,webp,webvtt,wmapro,wmav1,wmav2 \
+	--enable-decoder="$DECODERS" \
 	--enable-filter=aformat,anull,aresample,atrim,null --enable-encoder=aac,ass,movtext,srt,ssa,subrip,webvtt &&
 	quietly make -j"$JOBS" ffmpeg ffprobe)
 cp ffmpeg-*/lib*/lib*.so "$LIB/"

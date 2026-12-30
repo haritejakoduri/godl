@@ -63,6 +63,8 @@ const LINK_TTL: Duration = Duration::from_secs(12 * 3600);
 /// A magnet without peers or a dead server shouldn't hang the page.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const SEEK_TIMEOUT: Duration = Duration::from_secs(20);
+/// For finding out how long a sound file is. A guess will do after that.
+const MEASURE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SUBS: u64 = 16 << 20;
 
 /// What to play. The page can't name a path, only things godl knows, so
@@ -487,7 +489,8 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
                 true => Info::unseen(&src.name),
                 false => match media::probe(&ffprobe, &src).await {
                     Err(_) if p.app => Info::unseen(&src.name),
-                    found => found?,
+                    Err(e) => return Err(e),
+                    Ok(info) => p.measure(&src, info).await,
                 },
             };
             anyhow::Ok((src, info))
@@ -626,6 +629,18 @@ async fn subs(State(p): This, Path(id): Path<String>, Query(q): Params) -> Reply
 }
 
 impl Player {
+    /// With how long it really is, if ffprobe can only guess.
+    async fn measure(&self, src: &Source, info: Info) -> Info {
+        if !media::unmeasured(src, &info) {
+            return info;
+        }
+        let find = async { media::measured(&media::run(&self.tool("ffmpeg").await.ok()?, media::measure_args(src)).await.ok()?) };
+        let found = timeout(MEASURE_TIMEOUT, find).await.ok().flatten();
+        // Older versions of ffmpeg leave out the last bit, so a good guess is better.
+        let close = |d: &f64| (d - info.duration).abs() < info.duration * 0.01;
+        Info { duration: found.filter(|d| !close(d)).unwrap_or(info.duration), ..info }
+    }
+
     async fn keyframe(&self, s: &Session, t: f64) -> f64 {
         let find = async {
             let args = media::keyframe_args(self.input(s).await.ok()?, t);
@@ -912,6 +927,19 @@ mod tests {
         assert_eq!(got.text().await.unwrap(), "moving");
         assert_eq!(r.post("/api/play/open", json!({ "kind": "link", "link": "https://a.test/" })).await.0, 501);
         assert!(Info::unseen("a.OGG").video.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_guess_at_the_length_is_checked() {
+        let r = rig("echo out_time_us=4500000").await;
+        let probe = r#"{"streams":[{"codec_type":"audio","codec_name":"dts"}]}"#;
+        std::fs::write(r.dir.path().join("ffprobe"), format!("#!/bin/sh\necho '{probe}'\n")).unwrap();
+        let (_, info) = r.post("/api/play/open", json!({ "kind": "job", "path": "/x" })).await;
+        assert_eq!((&info["duration"], &info["video"]), (&json!(4.5), &Value::Null), "{info}");
+        // It isn't worth giving up for.
+        std::fs::write(r.dir.path().join("ffmpeg"), "#!/bin/sh\nexit 1\n").unwrap();
+        let (status, info) = r.post("/api/play/open", json!({ "kind": "job", "path": "/x" })).await;
+        assert_eq!((status, &info["duration"]), (200, &json!(0.0)));
     }
 
     #[tokio::test(flavor = "multi_thread")]

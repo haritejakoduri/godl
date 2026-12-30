@@ -16,6 +16,8 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -84,6 +86,8 @@ public final class MainActivity extends Activity {
     private boolean asked;
     /** What the page's player is at, or null if there's nothing playing. */
     private JSONObject playing;
+    /** While other apps are silent for it. */
+    private AudioFocusRequest heard;
     private boolean onScreen;
 
     @Override
@@ -260,6 +264,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         PlayService.over(this);
+        takeSound(false);
         root.removeAllViews();
         if (web != null) {
             web.destroy();
@@ -454,12 +459,40 @@ public final class MainActivity extends Activity {
     private void plays(JSONObject what) {
         playing = what == null || what.length() == 0 ? null : what;
         PlayService.tell(this, playing);
+        // For a video the web view does both of these. When the page draws and sounds a film by itself, it's for the app to do.
+        boolean own = playing != null && playing.optBoolean("own");
+        if (own && filmRuns()) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+        takeSound(own && !playing.optBoolean("paused"));
         if (shrinks()) {
             try {
                 setPictureInPictureParams(small());
             } catch (IllegalStateException e) {
                 // This phone has none after all.
             }
+        }
+    }
+
+    /** Has other apps be silent meanwhile, and pauses when one of them, or a call, is to be heard. */
+    private void takeSound(boolean take) {
+        AudioManager sound = getSystemService(AudioManager.class);
+        if (take && heard == null) {
+            heard = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
+                    .setOnAudioFocusChangeListener(change -> {
+                        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                            play("pause", 0);
+                        }
+                    })
+                    .build();
+            sound.requestAudioFocus(heard);
+        } else if (!take && heard != null) {
+            sound.abandonAudioFocusRequest(heard);
+            heard = null;
         }
     }
 

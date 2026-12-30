@@ -15,6 +15,7 @@ pub mod alloc;
 pub mod android;
 pub mod appwindow;
 pub mod autostart;
+pub mod bin_it;
 pub mod browsers;
 pub mod canceled;
 pub mod cast;

@@ -406,7 +406,7 @@ fn moving_to_another_computer() {
     let said = old.ok(&["backup", "plain.godl"]);
     assert!(said.contains("The login of the server “nas”"), "{said}");
     assert!(old.fails(&["backup", "plain.godl"]).contains("--force"));
-    assert!(old.fails(&["backup", "x.godl", "--only", "nothing"]).contains("isn't part of a backup"));
+    assert!(old.fails(&["backup", "x.godl", "--only", "nothing"]).contains("part of a backup; there are settings"));
     old.ok(&["backup", "locked.godl", "--with-passwords", "--password", "correct horse"]);
 
     let file = old.path("locked.godl");

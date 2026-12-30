@@ -7,6 +7,7 @@ use crate::{
     store::{
         Job, JobStatus, JobType, Watched,
         follow::{Follow, Seen, Video},
+        library::Called,
     },
     testutil::Reply,
 };
@@ -88,6 +89,9 @@ async fn used() -> Rig {
         ..Default::default()
     });
     a.store.add_videos("f", &videos.collect::<Vec<_>>()).unwrap();
+    let called = Called { title: "Dawn of the day".into(), ..Default::default() };
+    a.store.know("aaaaaaaa", "Dawn.mkv", |k| (k.called, k.seen, k.keep) = (called, 1_700_000_200, true)).unwrap();
+    a.keys.take("sftp://me:sftp-secret@box.test/x").unwrap();
     a.connections.add(server("nas", "https://nas.test/dav", "nas-secret")).unwrap();
     a
 }
@@ -105,7 +109,7 @@ async fn moves_to_another_computer() {
     let seen = look(PASSWORD).await.unwrap();
     assert_eq!(
         seen.parts.iter().map(|p| (p.id.as_str(), p.count)).skip(1).collect::<Vec<_>>(),
-        [("follows", 1), ("history", 4), ("servers", 1)]
+        [("follows", 1), ("history", 4), ("servers", 2)]
     );
     assert!(seen.secrets.iter().any(|s| s.contains("TorBox")) && seen.secrets.iter().any(|s| s.contains("“nas”")));
 
@@ -114,7 +118,7 @@ async fn moves_to_another_computer() {
     fs::write(b.out("Clip.mp4"), "12345").unwrap();
     fs::write(b.out("half.zip"), "something else").unwrap();
     let done = b.load_backup(c, all(true)).await.unwrap();
-    assert_eq!(done.parts.iter().map(|p| p.added).collect::<Vec<_>>(), [1, 1, 4, 1], "{:?}", done.notes);
+    assert_eq!(done.parts.iter().map(|p| p.added).collect::<Vec<_>>(), [1, 1, 4, 2], "{:?}", done.notes);
 
     let s = b.settings();
     assert_eq!((s.max_concurrent, s.torbox_api_key.as_str(), s.film_key.as_str()), (3, "tb-secret", "film-secret"));
@@ -145,6 +149,11 @@ async fn moves_to_another_computer() {
     assert!(jobs.iter().all(|j| j.options.follow.is_empty()));
     assert_eq!(b.connections.get("nas").unwrap().password, "nas-secret");
 
+    let known = &b.store.library().unwrap()[0];
+    assert_eq!((known.job.as_str(), known.called.title.as_str(), known.keep), (jobs[0].id.as_str(), "Dawn of the day", true));
+    assert!(known.seen > 1_700_000_200, "it isn't deleted the moment it's here");
+    assert_eq!(b.keys.passwords().unwrap().into_values().collect::<Vec<_>>(), ["sftp-secret"]);
+
     // Once more, and nothing is there twice.
     let again = b.load_backup(made(&a, PASSWORD).await.0, all(true)).await.unwrap();
     assert_eq!(again.parts.iter().skip(1).map(|p| p.added).collect::<Vec<_>>(), [0, 0, 0]);
@@ -157,7 +166,7 @@ async fn leaves_secrets_out_unless_its_locked() {
     let (c, about) = made(&a, "").await;
     let text = serde_json::to_string(&c).unwrap();
     assert!(!text.contains("secret"), "{text}");
-    for what in ["TorBox", "film posters", "from other devices", "proxy", "“nas”", "“Kitchen”"] {
+    for what in ["TorBox", "film posters", "from other devices", "proxy", "“nas”", "“Kitchen”", "FTP"] {
         assert!(about.again.iter().any(|s| s.contains(what)), "{what}: {:?}", about.again);
     }
     b.set(|s| s.torbox_api_key = "mine".into());

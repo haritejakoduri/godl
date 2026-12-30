@@ -330,17 +330,17 @@ async fn closing_a_server() {
 /// one answers for both, and a const of that name stops its script altogether.
 #[test]
 fn no_two_scripts_have_a_name_in_common() {
-    let page = String::from_utf8_lossy(asset("index.html").unwrap().1).into_owned();
+    let page = asset("index.html");
     let scripts = Regex::new(r#"script src="([^"]+)""#).unwrap();
     let functions = Regex::new(r"(?m)^(?:async )?(?:function\*? ?|class )([\w$]+)").unwrap();
     let values = Regex::new(r"(?m)^(?:const|let) (.*)$").unwrap();
     // The names of "let a = 1, b;" and "const { a, b } = c;".
     let named = Regex::new(r"(?:^|, )[\[{]? ?([A-Za-z_$][\w$]*)").unwrap();
     let mut seen: std::collections::HashMap<String, String> = Default::default();
-    for script in scripts.captures_iter(&page).map(|c| c[1].to_string()) {
-        let text = String::from_utf8_lossy(asset(&script).unwrap().1).into_owned();
-        let mut names: HashSet<String> = functions.captures_iter(&text).map(|c| c[1].into()).collect();
-        for line in values.captures_iter(&text) {
+    for script in scripts.captures_iter(page).map(|c| c[1].to_string()) {
+        let text = asset(&script);
+        let mut names: HashSet<String> = functions.captures_iter(text).map(|c| c[1].into()).collect();
+        for line in values.captures_iter(text) {
             let first = named.captures(&line[1]).map(|c| c[1].to_string());
             names.extend(first);
             // Past a call or a list it's no longer names.

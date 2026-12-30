@@ -2,7 +2,12 @@
 //! itself. In a file of its own that only this user can read, as the
 //! connections' passwords are.
 
-use std::{collections::BTreeMap, fs, io, path::PathBuf, sync::Mutex};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    fs, io,
+    path::PathBuf,
+    sync::Mutex,
+};
 
 use anyhow::{Context, Result};
 use percent_encoding::percent_decode_str;
@@ -95,6 +100,25 @@ impl Keys {
             let _ = url.set_password(None);
         }
         Ok(url.into())
+    }
+
+    /// All the passwords, by scheme, user and server.
+    pub fn passwords(&self) -> Result<BTreeMap<String, String>> {
+        Ok(self.load()?.passwords)
+    }
+
+    /// Adds those of `more` for which there's none yet, and says how many.
+    pub fn add(&self, more: BTreeMap<String, String>) -> Result<usize> {
+        let mut added = 0;
+        self.change(|c| {
+            for (whose, password) in more {
+                if let Entry::Vacant(e) = c.passwords.entry(whose) {
+                    e.insert(password);
+                    added += 1;
+                }
+            }
+        })?;
+        Ok(added)
     }
 
     pub(super) fn login(&self, p: &Place, url: &Url) -> Result<Login> {

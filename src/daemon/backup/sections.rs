@@ -23,12 +23,13 @@ use crate::{
     store::{
         self, Job, JobOptions, JobStatus, JobType, Settings, VIA_TORBOX, Watched,
         follow::{Follow, Video},
+        library::{Called, Known},
     },
 };
 
 /// In the order they're loaded: channels that are followed look for the
-/// downloads of their videos.
-pub(super) const SECTIONS: &[&dyn Section] = &[&TheSettings, &History, &Follows, &Servers, &TvLists];
+/// downloads of their videos, and so does what's known of films.
+pub(super) const SECTIONS: &[&dyn Section] = &[&TheSettings, &History, &Library, &Follows, &Servers, &Logins, &TvLists];
 
 /// Reads a list one by one, as one that makes no sense is no reason to do
 /// without the others.
@@ -449,6 +450,65 @@ impl Section for History {
     }
 }
 
+// ---------- what's known of films ----------
+
+struct Library;
+
+/// What the user calls a film, and whether it was watched or is kept.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Film {
+    job: String,
+    file: String,
+    called: Called,
+    length: f64,
+    seen: bool,
+    keep: bool,
+}
+
+impl Section for Library {
+    fn name(&self) -> &'static str {
+        "library"
+    }
+
+    fn part(&self) -> &'static str {
+        "history"
+    }
+
+    fn pack(&self, d: &Daemon, _: &mut Packing) -> Result<Value> {
+        let film = |k: Known| Film { job: k.job, file: k.file, called: k.called, length: k.length, seen: k.seen > 0, keep: k.keep };
+        Ok(serde_json::to_value(d.store.library()?.into_iter().map(film).collect::<Vec<_>>())?)
+    }
+
+    /// They're part of the downloads, which have been counted.
+    fn look(&self, _: &Value, _: &mut Seen) {}
+
+    fn load(&self, d: &Arc<Daemon>, data: Value, to: &mut Loading) -> Result<()> {
+        let now = Local::now().timestamp();
+        for f in each::<Film>(data, MOST_JOBS * 5)? {
+            let Some(job) = to.jobs.get(&f.job).filter(|_| f.file.len() < 2000) else { continue };
+            let called = f.called;
+            let sound = matches!(&called.kind[..], "" | "film" | "series") && called.title.chars().count() <= 200;
+            d.store.know(job, &f.file, |k| {
+                if sound && k.called == Called::default() {
+                    k.called = called;
+                }
+                if k.length <= 0.0 && f.length.is_finite() {
+                    k.length = f.length.max(0.0);
+                }
+                // As if watched just now: the days until watched films are
+                // deleted begin anew.
+                if f.seen && k.seen == 0 {
+                    k.seen = now;
+                }
+                k.keep |= f.keep;
+            })?;
+        }
+        d.library.changed();
+        Ok(())
+    }
+}
+
 // ---------- what's followed ----------
 
 struct Follows;
@@ -689,6 +749,46 @@ impl Section for Servers {
             }
             d.connections.add(c)?;
             to.added += 1;
+        }
+        Ok(())
+    }
+}
+
+/// The passwords for FTP and SFTP servers.
+struct Logins;
+
+const LOGINS: &str = "The passwords for FTP and SFTP servers";
+
+impl Section for Logins {
+    fn name(&self) -> &'static str {
+        "logins"
+    }
+
+    fn part(&self) -> &'static str {
+        "servers"
+    }
+
+    fn pack(&self, d: &Daemon, out: &mut Packing) -> Result<Value> {
+        let all = d.keys.passwords()?;
+        if !all.is_empty() && !out.secrets {
+            out.again.push(LOGINS.into());
+            return Ok(serde_json::json!({}));
+        }
+        Ok(serde_json::to_value(all)?)
+    }
+
+    fn look(&self, data: &Value, seen: &mut Seen) {
+        let n = data.as_object().map_or(0, Map::len);
+        seen.count += n;
+        if n > 0 {
+            seen.secrets.push(LOGINS.into());
+        }
+    }
+
+    fn load(&self, d: &Arc<Daemon>, data: Value, to: &mut Loading) -> Result<()> {
+        if to.secrets {
+            let all: BTreeMap<String, String> = serde_json::from_value(data).context("it’s damaged")?;
+            to.added += d.keys.add(all.into_iter().take(500).collect())?;
         }
         Ok(())
     }

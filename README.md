@@ -736,6 +736,9 @@ fills up as it comes in.
   shows what takes the most, to tick what can go.
 - **Watched videos** can be deleted some days later. You're told the day
   before, and can keep any. What you half watched, moved or share stays.
+  On a computer they go to the Recycle Bin or Trash, and stay if their
+  drive has none; on a phone they're deleted. *Make room* always deletes
+  for good, as the bin would take up as much.
 - **How much was downloaded** is counted by week and month, on your own
   device only.
 - **Proxy.** HTTP, HTTPS or SOCKS5 (`socks5h://` has it look names up),

@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use super::{Daemon, files, follow::being_watched, hold::at};
 use crate::{
-    disk, folders, format, kinds, paths,
+    bin_it, disk, folders, format, kinds, paths,
     store::{Job, JobStatus, JobType, library::Known},
     webui::{OrStatus, Reply, json},
 };
@@ -24,16 +24,26 @@ use crate::{
 const HOUR: i64 = 10 * 60;
 const LOOK: Duration = Duration::from_secs(10 * 60);
 
-/// Deletes a file or a folder that the library lets go of, whether by itself
-/// or as the user asked. All of its deleting is done here: this is the place
-/// for the main session to put `bin(path)` in, which moves it to the Recycle
-/// Bin where there is one.
-pub(super) fn away(path: &Path) -> Result<()> {
+/// Deletes for good. That's for what the user ticked to make room: in the
+/// Recycle Bin it would take as much as before.
+fn delete(path: &Path) -> Result<()> {
     let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
     match gone {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(anyhow!("{}: {e}", path.display())),
         _ => Ok(()),
     }
+}
+
+/// Puts all of these in the bin. False says that one of them can't be, and is
+/// still there.
+fn all_binned(paths: &[PathBuf]) -> Result<bool> {
+    for p in paths {
+        // It may have been in another one of them.
+        if p.symlink_metadata().is_ok() && !bin_it::bin(p)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// One that was watched to its end.
@@ -134,6 +144,15 @@ impl Daemon {
                 }
             } else if g.at <= now.timestamp() {
                 crate::log!("deleting {}, which was watched", g.name);
+                // Phones have no bin, and the page doesn't speak of one there.
+                if bin_it::has_one() && !disk::wait(|| all_binned(&its_own(j)))? {
+                    // Nobody agreed to have it gone for good.
+                    self.store.know(&g.job, "", |k| (k.keep, k.told) = (true, 0))?;
+                    let why = format!("There’s no {} for where it’s saved. You can delete it yourself in godl.", bin_it::NAME);
+                    self.tell(format!("{} stays", g.name), why);
+                    self.library.changed();
+                    continue;
+                }
                 self.let_go(j).await?;
                 gone += 1;
             }
@@ -149,9 +168,9 @@ impl Daemon {
         Ok((soon.len(), gone))
     }
 
-    /// Deletes a job and what it brought.
+    /// Deletes a job and what it brought, or what's still there of it.
     pub(super) async fn let_go(self: &Arc<Self>, j: &Job) -> Result<()> {
-        disk::wait(|| its_own(j).iter().try_for_each(|p| away(p)))?;
+        disk::wait(|| its_own(j).iter().try_for_each(|p| delete(p)))?;
         self.remove(&j.id, true).await?;
         Ok(())
     }
@@ -187,7 +206,7 @@ impl Daemon {
             if !own.iter().any(|o| f.path.starts_with(o)) {
                 bail!("{n} isn’t godl’s to delete");
             }
-            disk::wait(|| away(&f.path))?;
+            disk::wait(|| delete(&f.path))?;
         }
         self.look_at_files();
         self.look_at_room();
@@ -200,7 +219,9 @@ pub(super) fn routes<S>(d: Arc<Daemon>) -> Router<S> {
     let show = async |State(d): State<Arc<Daemon>>| -> Reply {
         let s = d.settings();
         let all = d.to_go(Local::now()).or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
-        Ok(json(serde_json::json!({ "on": s.clean_on, "days": s.clean_days, "items": all })))
+        Ok(json(
+            serde_json::json!({ "on": s.clean_on, "days": s.clean_days, "items": all, "bin": if bin_it::has_one() { bin_it::NAME } else { "" } }),
+        ))
     };
     Router::new().route("/api/clean", get(show)).with_state(d)
 }
@@ -268,6 +289,17 @@ mod tests {
         {
             assert!(rig.out(name).exists() && rig.store.job(id).is_ok(), "{name}");
         }
+        // One where there's no bin stays, and isn't tried again.
+        let far = rig.out("no-bin");
+        std::fs::create_dir(&far).unwrap();
+        let id = rig.add(Cmd::AddUrl, &srv.url("/a"), &far.join("far.mkv"), |_| {}).await;
+        rig.completed(&id).await;
+        rig.left_at(&id, "far.mkv", 99.0, 100.0);
+        rig.store.know(&id, "far.mkv", |k| k.seen = days(-20).timestamp()).unwrap();
+        assert_eq!(rig.clean_up(noon).await.unwrap(), (1, 0));
+        assert_eq!(rig.clean_up(days(2)).await.unwrap(), (0, 0));
+        assert!(far.join("far.mkv").exists() && rig.to_go(noon).unwrap().iter().any(|g| g.job == id && g.keep));
+        rig.remove(&id, true).await.unwrap();
         rig.set(|s| s.clean_on = false);
         assert_eq!(rig.clean_up(days(30)).await.unwrap(), (0, 0));
         assert!(rig.out("later.mkv").exists());

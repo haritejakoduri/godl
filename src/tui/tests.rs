@@ -1244,7 +1244,7 @@ fn a_browser_to_sign_in_with() {
 
 #[test]
 fn a_saved_secret_is_never_shown() {
-    let at = ALL.iter().position(|f| matches!(f.edit, Edit::Secret(_))).unwrap();
+    let at = ALL.iter().position(|f| f.label == "Password" && matches!(f.edit, Edit::Secret(_))).unwrap();
     // Some of those above it aren't there while what they belong to is off.
     let start = || {
         let set = Settings { webui_password: "hunter2".into(), auto_retry: false, ..Default::default() };

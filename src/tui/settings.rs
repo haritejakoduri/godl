@@ -572,11 +572,6 @@ mod tests {
         }
         assert_eq!((clock(1380), clock(5)), ("11:00 PM".into(), "12:05 AM".into()));
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn days_as_they_are_written() {

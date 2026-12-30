@@ -41,15 +41,15 @@
 #watch-lib > .over a { display: flex; align-items: center; min-height: 44px; margin: -10px 0; padding: 0 6px; color: inherit; }
 #watch-live { margin-top: 24px; }
 
-.lib-ask { max-width: 640px; margin-top: 22px; }
+.lib-ask { max-width: 640px; }
+#watch-home > #lib-ask { margin-top: 22px; }
 .lib-ask p { padding: 0 18px; font-size: 15px; color: var(--soft); }
 .lib-ask .chips { padding: 10px 14px 10px; }
 
 .lib-top { display: flex; align-items: flex-end; margin-top: 18px; }
 .lib-top .poster { flex: none; width: 128px; margin-right: 18px; }
 .lib-top > div { flex: 1; min-width: 0; padding-bottom: 4px; }
-.lib-top h2 { font-size: 24px; font-weight: 740; line-height: 1.15; letter-spacing: -0.01em; overflow-wrap: anywhere; }
-.lib-top p { margin-top: 6px; font-size: 15px; }
+.lib-top p { margin-top: 6px; font-size: 16px; }
 .lib-top .cta { max-width: 260px; margin-top: 14px; }
 #watch-item .rows { margin-top: 18px; padding: 6px 0; }
 #watch-item .foot-note { margin-left: 0; }
@@ -81,6 +81,9 @@
   .hero { max-width: 560px; }
   .lib-top .poster { width: 180px; }
   #watch-item .rows, #find-out > .card, .find-all { max-width: 760px; }
+}
+@media (min-width: 1100px) {
+  #watch-home > #watch-going { flex-basis: 100%; }
 }
 @media (hover: hover) and (pointer: fine) {
   .lib-one:hover .poster { transform: scale(1.02); transition: transform 0.2s; }

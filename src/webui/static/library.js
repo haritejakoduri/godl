@@ -204,7 +204,7 @@ function renderItem() {
   const next = i.entries.find((e) => e.at) || (i.kind === 'series' && i.entries.find((e) => !e.seen)) || i.entries[0];
   const says = joined([i.kind === 'film' ? 'Film' : { series: 'Series', music: 'Music', channel: 'Channel you follow' }[i.kind], i.by, i.year > 0 && String(i.year), i.kind === 'film' ? entrySays(next, i) : count(i.entries.length, { series: 'episode', music: 'song' }[i.kind] || 'video')]);
   const does = next.at ? 'Go on' : i.kind === 'film' && next.seen ? 'Watch again' : i.kind === 'music' ? 'Play' : 'Watch';
-  const top = el('div', { class: 'lib-top' }, poster(i.title, picturesOf(i), i.kind), el('div', {}, el('h2', { text: i.title }), el('p', { text: says }),
+  const top = el('div', { class: 'lib-top' }, poster(i.title, picturesOf(i), i.kind), el('div', {}, el('p', { text: says }),
     i.kind === 'series' && episodeIs(next) ? el('p', { text: joined([episodeIs(next), next.name]) }) : null, button(does, 'play', () => playEntry(i, next), 'cta')));
   const rows = [];
   if (i.kind !== 'film' || i.entries.length > 1) {

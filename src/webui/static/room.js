@@ -82,7 +82,7 @@ function renderMost() {
   const total = () => [...space.ticked.values()].reduce((n, p) => n + p.size, 0);
   const cta = button('', 'trash', async () => {
     const all = [...space.ticked.values()], size = bytes(total());
-    if (!(await ask('Delete ' + size + '?', count(all.length, 'thing') + ' that godl downloaded, with ' + (all.length === 1 ? 'its' : 'their') + ' files.', [['Delete ' + size, true, 'cta']]))) return;
+    if (!(await ask('Delete ' + size + '?', count(all.length, 'thing') + ' that godl downloaded. That’s for good: it only makes room once it’s gone.', [['Delete ' + size, true, 'cta']]))) return;
     cta.disabled = true;
     try { await api('POST', 'api/room', { items: all.map((p) => ({ job: p.job, files: p.files || [] })) }); toast(size + ' deleted'); } catch (err) { sorry(err); }
     loadMost();
@@ -137,7 +137,7 @@ async function loadClean() {
       loadClean();
     }))));
   $('clean-note').textContent = !r.on ? 'Nothing is deleted by itself, except what you set for a channel you follow.'
-    : (go_.length ? bytes(size) + ' in all. ' : 'Nothing will be deleted. ') + 'You’re told the day before. What you only half watched, moved, share or marked as kept stays. Channels you follow have a setting of their own for how many to keep.';
+    : (go_.length ? bytes(size) + (r.bin ? ' goes to the ' + r.bin + ', and makes room once that’s emptied. ' : ' is deleted for good. ') : 'Nothing will be deleted. ') + 'You’re told the day before. ' + (r.bin ? 'What’s on a drive without a ' + r.bin + ' stays, too. ' : '') + 'What you only half watched, moved, share or marked as kept stays. Channels you follow have a setting of their own for how many to keep.';
 }
 $('s-clean-on').addEventListener('change', (e) => keep({ clean_on: e.target.checked }).then(loadClean));
 

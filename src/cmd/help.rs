@@ -257,7 +257,22 @@ like any other. Videos from before you followed are left alone.
   godl follow check                     # look now
   godl follow set <name> --download no  # only list what's new
   godl follow set <name> -o ~/Diaries   # save its videos there from now on
-  godl follow remove <name>             # its videos stay"#;
+  godl follow remove <name>             # its videos stay
+  godl follow add <feed> --with desktop # a podcast, or a feed of torrents
+  godl follow import takeout.zip --list # what's in an export from YouTube"#;
+
+pub const FOLLOW_IMPORT: &str = r#"Follows channels out of an export from Google Takeout, and downloads
+playlists out of it. Order one at takeout.google.com: only "YouTube" is
+needed, with subscriptions and playlists. Pass the .zip as it came, or
+the .csv files in it.
+
+  godl follow import takeout.zip --list
+  godl follow import takeout.zip --only "Kitchen Diaries" --only "Slow Trains"
+  godl follow import takeout.zip --all -p 1080p --keep 10
+
+Nothing is done without --all or --only. --all follows every channel;
+a playlist is only downloaded if --only names it. Of the channels only
+new videos are downloaded."#;
 
 pub const FOLLOW_ADD: &str = r#"Follows the channel or playlist a link is to. With the link of a video
 it's the channel that has it. What's there already is left alone; to

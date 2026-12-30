@@ -5,8 +5,10 @@ godl is under the MIT licence: https://github.com/haritejakoduri/godl
 
 For video sites the app also has the programs and libraries below, each under
 its own licence. scripts/android-parts.sh in godl's source fetches the exact
-versions used, and shows how they're built. yt-dlp isn't one of them; godl
-downloads it from its makers.
+versions used, and shows how they're built. yt-dlp and gallery-dl aren't among
+them; godl downloads those from their makers, gallery-dl only once pictures of a
+post are wanted. It's a program of its own, under the GNU General Public
+License, version 2: https://codeberg.org/mikf/gallery-dl
 
 FFmpeg 9.0.2 is under the GNU Lesser General Public License, version 2.1 or
 later. Its source is https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz, and the

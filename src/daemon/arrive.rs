@@ -60,7 +60,11 @@ impl Daemon {
                 }
             }
             JobType::Social if output == home => {
-                j.output = paths::to_string(&folder(if j.format == social::AUDIO { "note" } else { "film" }));
+                j.output = paths::to_string(&folder(match j.format.as_str() {
+                    _ if j.options.pictures => "picture",
+                    social::AUDIO => "note",
+                    _ => "film",
+                }));
             }
             JobType::Torrent | JobType::WebDav if output == home => j.options.sort = true,
             _ => {}

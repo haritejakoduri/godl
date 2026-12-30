@@ -42,6 +42,12 @@ fn system_dir(look: Look) -> Option<PathBuf> {
     Some(look(&ffmpeg)?.parent()?.to_path_buf())
 }
 
+/// The program itself.
+pub async fn exe(emit: Emit<'_>) -> Result<PathBuf> {
+    let at = ensure(emit).await?;
+    Ok(if at.is_dir() { at.join(ghrelease::exe_name("ffmpeg")) } else { at })
+}
+
 /// A directory holding ffmpeg and ffprobe, installing or updating godl's
 /// copy as needed. In the Android app, which comes with them under names of
 /// their own, it's ffmpeg's path; yt-dlp finds the other one by it.

@@ -179,7 +179,8 @@ pub struct Response {
     pub downloads: String,
     #[serde(skip_serializing_if = "unset")]
     pub usual_downloads: String,
-    /// job_files: why the listing is partial.
+    /// job_files: why the listing is partial. add_social: that it was
+    /// downloaded before.
     #[serde(skip_serializing_if = "unset")]
     pub note: String,
     #[serde(skip_serializing_if = "unset")]

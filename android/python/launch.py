@@ -1,8 +1,8 @@
-"""Runs yt-dlp in the Android app. android/ytdlp.rs starts it.
+"""Runs yt-dlp or gallery-dl in the Android app. android/ytdlp.rs starts it.
 
 Python's modules are read out of the app's package. Those that are machine
 code can't be, and are among the app's libraries as libpy.<module>.so.
-yt-dlp is the file godl fetched, which is a zip of modules too.
+Each of the two is the file godl fetched, which is a zip of modules too.
 """
 
 import marshal
@@ -86,17 +86,22 @@ def as_file(name):
 
 def run():
     sys.meta_path.insert(0, Native)
+    name = 'gallery-dl' if os.environ.get('GODL_RUN') == 'gallery-dl' else 'yt-dlp'
     # Through the open file, as an update may put another in its place.
-    fetched = os.open(os.path.join(os.environ['GODL_DATA_DIR'], 'bin/yt-dlp'), os.O_RDONLY)
-    ytdlp = f'/proc/self/fd/{fetched}'
+    fetched = os.open(os.path.join(os.environ['GODL_DATA_DIR'], 'bin', name), os.O_RDONLY)
+    program = f'/proc/self/fd/{fetched}'
     keep(APK, 'app')
-    keep(ytdlp, 'yt-dlp')
+    keep(program, name)
     # For ffmpeg, which fetches live streams by itself.
     os.environ['SSL_CERT_FILE'] = as_file('certifi/cacert.pem')
     sys.path_hooks.insert(0, Zip)
     sys.path_importer_cache.clear()
-    sys.path.insert(0, ytdlp)
-    sys.argv[0] = 'yt-dlp'
+    sys.path.insert(0, program)
+    sys.argv[0] = name
+    if name == 'gallery-dl':
+        import gallery_dl
+
+        sys.exit(gallery_dl.main())
     import yt_dlp
 
     yt_dlp.main()

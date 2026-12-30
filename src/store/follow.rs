@@ -35,6 +35,30 @@ pub struct Follow {
     /// How many times in a row that failed, and why.
     pub fails: i64,
     pub error: String,
+    pub feed: Feed,
+}
+
+/// Its public feed, which is quicker to read than its page and which
+/// nobody minds being asked for.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Feed {
+    /// Where that is, or "" if it has none that's known.
+    pub link: String,
+    /// It's all there is: a podcast, say, and no channel of a video site.
+    pub rss: bool,
+    /// What the server wants to be told, to answer only if it has changed.
+    pub tag: String,
+    pub modified: String,
+    /// What was in it when its page was last read. Some of those never
+    /// show up there, such as shorts.
+    pub last: Vec<String>,
+    /// When that was, in Unix time.
+    pub full: i64,
+    /// Only what has one of the first words in its name, and none of the
+    /// second, separated by commas.
+    pub with: String,
+    pub without: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +88,33 @@ pub struct Video {
     pub job: String,
     /// Never deleted to make room.
     pub kept: bool,
+    pub about: About,
+}
+
+/// What more a feed says of one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct About {
+    /// The link is to a .torrent file, or a magnet link.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub torrent: bool,
+    /// It's to the file itself, of this kind: "audio/mpeg".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub picture: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub artist: String,
+    /// In Unix time.
+    #[serde(skip_serializing_if = "naught")]
+    pub published: i64,
+    /// What yt-dlp's archives call it. Not kept.
+    #[serde(skip)]
+    pub key: String,
+}
+
+fn naught(n: &i64) -> bool {
+    *n == 0
 }
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
@@ -100,14 +151,20 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             UNIQUE (follow, id)
         );",
     )?;
+    for (table, column, def) in [("follows", "feed", "'{}'"), ("follow_videos", "about", "'{}'")] {
+        let there = db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?")?.exists([table, column])?;
+        if !there {
+            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT {def}"))?;
+        }
+    }
     Ok(())
 }
 
-const COLUMNS: &str = "id, link, name, playlist, picture, auto, format, keep, tell, output, options, created, checked, due, fails, error";
-const VIDEO_COLUMNS: &str = "n, id, link, title, duration, found, seen, job, kept";
+const COLUMNS: &str = "id, link, name, playlist, picture, auto, format, keep, tell, output, options, created, checked, due, fails, error, feed";
+const VIDEO_COLUMNS: &str = "n, id, link, title, duration, found, seen, job, kept, about";
 
 fn follow(r: &Row) -> rusqlite::Result<Follow> {
-    let options: String = r.get(10)?;
+    let (options, feed): (String, String) = (r.get(10)?, r.get(16)?);
     Ok(Follow {
         id: r.get(0)?,
         link: r.get(1)?,
@@ -125,6 +182,7 @@ fn follow(r: &Row) -> rusqlite::Result<Follow> {
         due: r.get(13)?,
         fails: r.get(14)?,
         error: r.get(15)?,
+        feed: serde_json::from_str(&feed).unwrap_or_default(),
     })
 }
 
@@ -144,6 +202,7 @@ fn video(r: &Row) -> rusqlite::Result<Video> {
         seen,
         job: r.get(7)?,
         kept: r.get(8)?,
+        about: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
     })
 }
 
@@ -156,10 +215,10 @@ fn write(db: &Connection, f: &Follow) -> Result<()> {
     // In place, or it'd move to the end.
     db.execute(
         &format!(
-            "INSERT INTO follows ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            "INSERT INTO follows ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                  link=excluded.link, name=excluded.name, playlist=excluded.playlist, picture=excluded.picture, auto=excluded.auto,
                  format=excluded.format, keep=excluded.keep, tell=excluded.tell, output=excluded.output, options=excluded.options,
-                 checked=excluded.checked, due=excluded.due, fails=excluded.fails, error=excluded.error"
+                 checked=excluded.checked, due=excluded.due, fails=excluded.fails, error=excluded.error, feed=excluded.feed"
         ),
         params![
             f.id,
@@ -177,7 +236,8 @@ fn write(db: &Connection, f: &Follow) -> Result<()> {
             f.checked,
             f.due,
             f.fails,
-            f.error
+            f.error,
+            serde_json::to_string(&f.feed)?
         ],
     )?;
     Ok(())
@@ -189,6 +249,13 @@ impl Store {
         let db = self.db();
         let mut q = db.prepare_cached(&format!("SELECT {COLUMNS} FROM follows ORDER BY created, rowid"))?;
         Ok(q.query_map([], follow)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Their IDs and when each is due, without all the rest.
+    pub fn follow_dues(&self) -> Result<Vec<(String, i64)>> {
+        let db = self.db();
+        let mut q = db.prepare_cached("SELECT id, due FROM follows ORDER BY created, rowid")?;
+        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn follow(&self, id: &str) -> Result<Follow> {
@@ -237,8 +304,8 @@ impl Store {
         let tx = db.transaction()?;
         for v in all {
             tx.execute(
-                "INSERT OR IGNORE INTO follow_videos (follow, id, link, title, duration, found, seen, job, kept) VALUES (?,?,?,?,?,?,?,?,?)",
-                params![follow, v.id, v.link, v.title, v.duration, now(), v.seen as i64, v.job, v.kept],
+                "INSERT OR IGNORE INTO follow_videos (follow, id, link, title, duration, found, seen, job, kept, about) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                params![follow, v.id, v.link, v.title, v.duration, now(), v.seen as i64, v.job, v.kept, serde_json::to_string(&v.about)?],
             )?;
         }
         Ok(tx.commit()?)
@@ -278,6 +345,7 @@ mod tests {
         let s = Store::open(&t.path().join("godl.db")).unwrap();
         let mut f = Follow { id: "k".into(), link: "https://x/@k".into(), auto: true, keep: 10, created: 5, ..Default::default() };
         f.options.cookies_from_browser = "firefox".into();
+        f.feed = Feed { rss: true, last: vec!["1".into()], ..Default::default() };
         s.save_follow(&f).unwrap();
         s.save_follow(&Follow { id: "l".into(), created: 5, ..Default::default() }).unwrap();
         f = s.modify_follow("k", |f| f.name = "Kitchen Diaries".into()).unwrap();

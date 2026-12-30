@@ -29,13 +29,14 @@ use url::Url;
 use super::{Cmd, Daemon, Request, run::ytdlp_error};
 use crate::{
     disk,
+    feed::{self, Answer, Item},
     follow::{self, Add, Ask, Change, Listing, VideoView, View},
     jobreq,
     refusal::{self, Refused},
     social,
     store::{
         Job, JobOptions, JobStatus, JobType,
-        follow::{Follow, Seen, Video},
+        follow::{Feed, Follow, Seen, Video},
     },
     webui::{Input, OrStatus, Reply, fetch_picture, json},
 };
@@ -55,7 +56,12 @@ const TICK: Duration = Duration::from_secs(60);
 const LOOK_TIMEOUT: Duration = Duration::from_secs(150);
 /// So many of its videos are shown.
 const SHOWN: usize = 60;
-const MOST_FOLLOWED: usize = 200;
+const MOST_FOLLOWED: usize = 1000;
+/// Its feed says whether there's something new. Now and then its page is
+/// read all the same.
+const WEEK: i64 = 7 * 24 * HOUR;
+/// A feed has some videos before the page does.
+const SOON: i64 = 2 * HOUR;
 
 #[derive(Default)]
 pub(crate) struct Follower {
@@ -73,7 +79,21 @@ pub(crate) struct Follower {
     pub exe: std::sync::OnceLock<PathBuf>,
 }
 
+/// What a feed says of a channel.
+enum Light {
+    /// Nothing's new, and what to know the next time.
+    Nothing(Feed),
+    /// There may be: its page is to be read. If the feed could be, that's
+    /// what's in it.
+    Look(Option<(Feed, Vec<Item>)>),
+}
+
 impl Follower {
+    /// There's something else to look at next.
+    pub(super) fn replanned(&self) {
+        self.wake.notify_one();
+    }
+
     pub(super) fn changed(&self) {
         self.changes.fetch_add(1, Relaxed);
     }
@@ -94,7 +114,7 @@ impl Follower {
     }
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     Local::now().timestamp()
 }
 
@@ -113,9 +133,29 @@ fn next(now: i64, fails: i64, every: i64) -> i64 {
     now + wait + rand::rng().random_range(0..=wait / SPREAD)
 }
 
-fn is_due(f: &Follow, now: i64, every: i64) -> bool {
+/// The middle of the longest time from `from` to `to` at which there's none
+/// of the `others`, so that they don't all come at once.
+fn between(from: i64, to: i64, mut others: Vec<i64>) -> i64 {
+    others.retain(|t| (from..=to).contains(t));
+    if others.is_empty() {
+        return rand::rng().random_range(from..=to.max(from));
+    }
+    others.extend([from, to]);
+    others.sort_unstable();
+    let longest = others.windows(2).max_by_key(|w| w[1] - w[0]).unwrap();
+    longest[0] + (longest[1] - longest[0]) / 2
+}
+
+/// How long to wait between two whose time has come: with many of them
+/// there's less for each, but never none.
+fn gap(all: usize, every: i64) -> Duration {
+    let fair = (every * 500 / all.max(1) as i64).clamp(5000, 30_000);
+    Duration::from_millis(rand::rng().random_range(fair * 7 / 10..=fair * 13 / 10) as u64)
+}
+
+fn is_due(due: i64, now: i64, every: i64) -> bool {
     // Further off than ever set: the clock was wrong then, or is now.
-    f.due <= now || f.due > now + 2 * every.max(RARELY)
+    due <= now || due > now + 2 * every.max(RARELY)
 }
 
 /// The site's own reason, as a download that failed gives it.
@@ -131,7 +171,14 @@ fn plain(e: anyhow::Error, link: &str) -> anyhow::Error {
     }
 }
 
-fn check(format: &str, keep: i64) -> Result<()> {
+pub(super) fn room_for(more: usize, all: usize) -> Result<()> {
+    if all + more > MOST_FOLLOWED {
+        bail!("that's more than godl can follow; stop following one first");
+    }
+    Ok(())
+}
+
+pub(super) fn check(format: &str, keep: i64) -> Result<()> {
     if !(0..=1000).contains(&keep) {
         bail!("it can keep up to 1000 videos, or all of them with 0");
     }
@@ -151,10 +198,8 @@ impl Daemon {
     pub(super) async fn follow(self: &Arc<Self>, ask: Ask) -> Result<Vec<View>> {
         let id = match ask {
             Ask::List => return self.store.follows()?.into_iter().map(|f| self.follow_view(f)).collect(),
-            Ask::Add(a) => {
-                crate::process::possible()?;
-                self.follow_new(*a).await?
-            }
+            Ask::Add(a) => self.follow_new(*a).await?,
+            Ask::Import(i) => return self.follow_import(*i).await,
             Ask::Change { id, to } => self.follow_change(id, to).await?,
             Ask::Remove { id } => {
                 let was = self.follow_view(self.store.follow(&id)?)?;
@@ -166,14 +211,14 @@ impl Daemon {
                 let (mut all, began) = (vec![], Local::now().timestamp_millis());
                 for f in self.store.follows()? {
                     // One refusal answers for all from that site.
-                    let _ = self.look(&f.id, self.refused_since(&f, began)).await;
+                    let _ = self.look(&f.id, self.refused_since(&f, began), true).await;
                     // It may have been given up meanwhile.
                     all.extend(self.store.follow(&f.id).and_then(|f| self.follow_view(f)));
                 }
                 return Ok(all);
             }
             Ask::Check { id } => {
-                self.look(&id, false).await?;
+                self.look(&id, false, false).await?;
                 id
             }
             Ask::Seen { id } => {
@@ -185,7 +230,7 @@ impl Daemon {
                 let all = self.store.follow_videos(&id, SHOWN)?;
                 let v = all.iter().find(|v| v.id == video).context("that video isn't in the list any more")?;
                 if v.job.is_empty() || self.store.job(&v.job).is_err() {
-                    self.download_video(&f, v)?;
+                    self.download_video(&f, v).await?;
                 }
                 id
             }
@@ -198,10 +243,10 @@ impl Daemon {
         Ok(vec![self.follow_view(self.store.follow(&id)?)?])
     }
 
-    fn follow_view(&self, f: Follow) -> Result<View> {
+    pub(super) fn follow_view(&self, f: Follow) -> Result<View> {
         let mut videos = vec![];
         for v in self.store.follow_videos(&f.id, SHOWN)? {
-            if v.seen == Seen::Before && v.job.is_empty() {
+            if v.seen == Seen::Before && v.job.is_empty() && !f.feed.rss {
                 continue;
             }
             let job = if v.job.is_empty() { None } else { self.store.job(&v.job).ok() };
@@ -228,6 +273,9 @@ impl Daemon {
             name: f.name,
             link: f.link,
             playlist: f.playlist,
+            rss: f.feed.rss,
+            with: f.feed.with,
+            without: f.feed.without,
             auto: f.auto,
             format: f.format,
             keep: f.keep,
@@ -245,19 +293,36 @@ impl Daemon {
             bail!("{link:?} isn't a link; those start with https:// or http://");
         }
         check(&a.format, a.keep)?;
-        let output = if a.output.is_empty() { a.output } else { self.usable_folder(&a.output)? };
+        let output = if a.output.is_empty() { String::new() } else { self.usable_folder(&a.output)? };
+        let page = follow::of_feed(link);
+        let link = page.as_deref().unwrap_or(link);
         let _one = self.follower.looking.lock().await;
+        let mut named = None;
+        // A video site has pages of its own for what it feeds.
+        if page.is_none() && Url::parse(link).is_ok_and(|u| !social::is_video(&u)) {
+            match feed::find(link).await {
+                Ok(Some((at, contents))) if at == link || crate::paths::on_iphone() => return self.follow_feed(&a, output, at, contents).await,
+                Ok(found) => named = found.filter(|(_, c)| !c.videos().is_empty()),
+                Err(e) if crate::paths::on_iphone() => return Err(e),
+                Err(_) => {}
+            }
+        }
+        if crate::paths::on_iphone() {
+            bail!("the iPhone app can follow podcasts and other feeds, and there's none at that link");
+        }
         let args = self.auth_args(&a.options);
         let exe = self.follower.ytdlp().await?;
         let found = tokio::time::timeout(LOOK_TIMEOUT, follow::find(&exe, link, a.options.single, &args)).await;
-        let l = found.context("the site didn't answer")?.map_err(|e| plain(e, link))?;
+        let l = match (found.context("the site didn't answer").and_then(|l| l.map_err(|e| plain(e, link))), named) {
+            // A page with a podcast on it, say.
+            (Err(_), Some((at, contents))) => return self.follow_feed(&a, output, at, contents).await,
+            (l, _) => l?,
+        };
         let all = self.store.follows()?;
         if let Some(f) = all.iter().find(|f| f.link == l.link) {
             bail!("you follow {} already", f.name);
         }
-        if all.len() >= MOST_FOLLOWED {
-            bail!("that's more than godl can follow; stop following one first");
-        }
+        room_for(1, all.len())?;
         let JobOptions { headers, cookies_file, cookies_from_browser, .. } = a.options;
         let f = Follow {
             id: self.store.new_id()?,
@@ -273,7 +338,8 @@ impl Daemon {
             options: JobOptions { headers, cookies_file, cookies_from_browser, ..Default::default() },
             created: now(),
             checked: now(),
-            due: next(now(), 0, self.follow_every()),
+            due: self.look_after(now(), 0, ""),
+            feed: Feed { link: l.feed, full: now(), ..Default::default() },
             ..Default::default()
         };
         // Those there already are left alone.
@@ -299,6 +365,8 @@ impl Daemon {
             if let Some(format) = to.format {
                 f.format = format;
             }
+            f.feed.with = to.with.unwrap_or(std::mem::take(&mut f.feed.with));
+            f.feed.without = to.without.unwrap_or(std::mem::take(&mut f.feed.without));
         })?;
         if moved {
             self.redirect(&self.store.follow(&id)?)?;
@@ -336,11 +404,11 @@ impl Daemon {
         let look = async {
             tokio::time::sleep(AT_FIRST).await;
             loop {
-                let wait = match self.next_follow() {
+                let wait = match self.next_follow(0) {
                     Ok(Some((id, true))) => {
                         // What went wrong is kept with it.
-                        let _ = self.look(&id, true).await;
-                        Duration::from_millis(rand::rng().random_range(3000..10_000))
+                        let _ = self.look(&id, true, true).await;
+                        gap(self.store.follow_dues().map_or(1, |all| all.len()), self.follow_every())
                     }
                     Ok(None) => Duration::MAX,
                     _ => TICK,
@@ -355,16 +423,24 @@ impl Daemon {
     }
 
     /// In seconds, how often each is looked at.
-    fn follow_every(&self) -> i64 {
+    pub(super) fn follow_every(&self) -> i64 {
         self.settings.read().unwrap().follow_hours.clamp(1, 24) * HOUR
     }
 
     /// How often to look may have changed.
     pub(super) fn follow_replan(&self) {
         if self.follower.planned.load(Relaxed) != self.follow_every() {
-            let _ = self.next_follow();
+            let _ = self.next_follow(0);
             self.follower.wake.notify_one();
         }
+    }
+
+    /// When to look at one next that was looked at `from`, and that has
+    /// failed so many times since: when there are few others.
+    pub(super) fn look_after(&self, from: i64, fails: i64, id: &str) -> i64 {
+        let wait = wait(fails, self.follow_every());
+        let others = self.store.follow_dues().unwrap_or_default();
+        between(from + wait, from + wait + wait / SPREAD, others.into_iter().filter(|(i, _)| i != id).map(|(_, due)| due).collect())
     }
 
     /// Moves those that were planned by another setting, perhaps before godl
@@ -373,7 +449,8 @@ impl Daemon {
         for f in self.store.follows()? {
             let fits = |f: &Follow| {
                 let wait = wait(f.fails, every);
-                (f.checked + wait..=f.checked + wait + wait / SPREAD).contains(&f.due)
+                // Those that came with others are looked at one by one first.
+                f.checked == 0 || (f.checked + wait..=f.checked + wait + wait / SPREAD).contains(&f.due)
             };
             if !fits(&f) {
                 // It may be looked at, or given up, at this moment.
@@ -388,16 +465,17 @@ impl Daemon {
         Ok(())
     }
 
-    /// The one to look at next, and whether it's time to.
-    fn next_follow(&self) -> Result<Option<(String, bool)>> {
+    /// The one to look at next, and whether it's time to, or will be in so
+    /// many seconds.
+    fn next_follow(&self, ahead: i64) -> Result<Option<(String, bool)>> {
         let every = self.follow_every();
         if self.follower.planned.load(Relaxed) != every {
             self.plan_follows(every)?;
         }
-        let (all, now) = (self.store.follows()?, now());
-        let next = all.iter().min_by_key(|f| (!is_due(f, now, every), f.due));
-        self.follower.due.store(next.map_or(0, |f| f.due), Relaxed);
-        Ok(next.map(|f| (f.id.clone(), is_due(f, now, every))))
+        let (all, now) = (self.store.follow_dues()?, now());
+        let next = all.into_iter().min_by_key(|(_, due)| (!is_due(*due, now, every), *due));
+        self.follower.due.store(next.as_ref().map_or(0, |(_, due)| *due), Relaxed);
+        Ok(next.map(|(id, due)| (id, is_due(due, now + ahead, every))))
     }
 
     /// When there's something to look at next, in Unix time, or 0.
@@ -405,26 +483,44 @@ impl Daemon {
     pub fn follow_due(&self) -> i64 {
         // Before the first look at them that isn't known.
         if self.follower.due.load(Relaxed) == 0 {
-            let _ = self.next_follow();
+            let _ = self.next_follow(0);
         }
         self.follower.due.load(Relaxed)
     }
 
-    /// Looks at all whose time has come, one after another.
+    /// Looks at all whose time has come, one after another. A phone that's
+    /// awake for one takes those along that come soon, or it'd have to wake
+    /// for each.
     #[cfg(any(target_os = "android", test))]
     pub async fn follow_now(self: &Arc<Self>) {
-        while let Ok(Some((id, true))) = self.next_follow() {
-            let _ = self.look(&id, true).await;
+        let ahead = if cfg!(test) { 0 } else { self.follow_every() / 4 };
+        while let Ok(Some((id, true))) = self.next_follow(ahead) {
+            if ahead > 0 {
+                let _ = self.store.modify_follow(&id, |f| f.due = f.due.min(now()));
+            }
+            let _ = self.look(&id, true, true).await;
         }
     }
 
     /// Looks for new videos of one: if it's `due` only, unless that has
-    /// happened while waiting for others.
-    async fn look(self: &Arc<Self>, id: &str, due: bool) -> Result<()> {
+    /// happened while waiting for others. `light` asks its feed first, and
+    /// its page only if there's something new.
+    async fn look(self: &Arc<Self>, id: &str, due: bool, light: bool) -> Result<()> {
         let _one = self.follower.looking.lock().await;
         let f = self.store.follow(id)?;
-        if due && !is_due(&f, now(), self.follow_every()) {
+        if due && !is_due(f.due, now(), self.follow_every()) {
             return Ok(());
+        }
+        if f.feed.rss {
+            let done = self.look_at_feed(&f).await;
+            return self.looked(id, done, false);
+        }
+        let mut seen = None;
+        if light && !f.feed.link.is_empty() {
+            match self.ask_feed(&f).await? {
+                Light::Nothing(feed) => return self.looked(id, Ok(feed), false),
+                Light::Look(found) => seen = found,
+            }
         }
         // By hand it's asked in any case.
         if due && let Some((then, why)) = self.look_later(&f) {
@@ -443,35 +539,84 @@ impl Daemon {
         let done = match list.await {
             Ok(l) => {
                 let picture = if f.picture.is_empty() { picture(&l).await } else { String::new() };
-                self.found(id, l, picture).await
+                let feed = after(&f, &l, seen);
+                self.found(id, l, picture).await.map(|()| feed)
             }
             Err(e) => Err(e),
         };
         if bot {
             self.site_refused(&f.link, "");
         }
+        self.looked(id, done, bot)
+    }
+
+    /// Notes how a look went, and when the next is.
+    fn looked(&self, id: &str, done: Result<Feed>, bot: bool) -> Result<()> {
+        let was = self.store.follow(id)?;
+        let next = |fails| self.look_after(now(), fails, id);
+        let (fine, failed) = (next(0), next(was.fails + i64::from(!bot)));
         self.store.modify_follow(id, |f| {
             f.checked = now();
-            (f.fails, f.error) = match &done {
-                Ok(()) => (0, String::new()),
-                // It's no fault of the channel's.
-                Err(e) if bot => (f.fails, format!("{e:#}")),
-                Err(e) => (f.fails + 1, format!("{e:#}")),
-            };
-            f.due = next(f.checked, f.fails, self.follow_every());
+            match &done {
+                Ok(feed) => {
+                    // The words may have been changed meanwhile.
+                    let (with, without) = (std::mem::take(&mut f.feed.with), std::mem::take(&mut f.feed.without));
+                    f.feed = Feed { with, without, ..feed.clone() };
+                    (f.fails, f.error, f.due) = (0, String::new(), fine);
+                }
+                Err(e) => {
+                    // A site that takes godl for a bot is no fault of the channel's.
+                    f.fails += i64::from(!bot);
+                    (f.error, f.due) = (format!("{e:#}"), failed);
+                }
+            }
             if bot && let Some((then, why)) = self.look_later(f) {
                 (f.due, f.error) = (then, why);
             }
         })?;
-        let _ = self.next_follow();
+        let _ = self.next_follow(0);
         self.follower.changed();
-        done
+        done.map(drop)
+    }
+
+    /// Whether a channel's feed has something that isn't known.
+    async fn ask_feed(&self, f: &Follow) -> Result<Light> {
+        let whole = now() - f.feed.full >= WEEK || f.feed.full > now();
+        let (contents, tag, modified) = match feed::read(&f.feed).await {
+            Ok(Answer::Same) if !whole => return Ok(Light::Nothing(f.feed.clone())),
+            Ok(Answer::New { contents, tag, modified }) => (contents, tag, modified),
+            _ => return Ok(Light::Look(None)),
+        };
+        let feed = Feed { tag, modified, ..f.feed.clone() };
+        // Of a long playlist it has the first, and what's new may be last.
+        let all = !f.playlist || contents.items.len() < feed::YOUTUBE_ITEMS || f.link.contains("list=UU");
+        let mut known = self.store.known_videos(&f.id)?;
+        if f.checked == 0 && known.is_empty() && !f.playlist {
+            // It was followed without asking what there is already.
+            let old = contents.videos().into_iter().rev().filter(|v| v.about.published <= f.created);
+            let old: Vec<_> = old.map(|v| Video { about: Default::default(), ..v }).collect();
+            known.extend(old.iter().map(|v| v.id.clone()));
+            self.store.add_videos(&f.id, &old)?;
+        }
+        let new = contents.items.iter().any(|i| !known.contains(&i.id) && !feed.last.contains(&i.id));
+        if whole || new || !all {
+            return Ok(Light::Look(Some((feed, contents.items))));
+        }
+        Ok(Light::Nothing(feed))
+    }
+
+    /// The same for one that has nothing but its feed.
+    async fn look_at_feed(self: &Arc<Self>, f: &Follow) -> Result<Feed> {
+        let Answer::New { contents, tag, modified } = feed::read(&f.feed).await? else { return Ok(f.feed.clone()) };
+        let l = Listing { videos: contents.videos(), ..Default::default() };
+        self.found(&f.id, l, String::new()).await?;
+        Ok(Feed { tag, modified, full: now(), ..f.feed.clone() })
     }
 
     /// Doesn't look at one before then.
     fn put_off(&self, id: &str, then: i64, why: String) -> Result<()> {
         self.store.modify_follow(id, |f| (f.due, f.error) = (then, why))?;
-        let _ = self.next_follow();
+        let _ = self.next_follow(0);
         self.follower.changed();
         Ok(())
     }
@@ -492,7 +637,19 @@ impl Daemon {
                 f.picture = picture;
             }
         })?;
-        let mut found = follow::unseen(l, &self.store.known_videos(id)?);
+        let known = self.store.known_videos(id)?;
+        let mut found = follow::unseen(l, &known);
+        if f.checked == 0 && known.is_empty() {
+            // It was followed without asking what there is already.
+            found.iter_mut().for_each(|v| v.seen = Seen::Before);
+        }
+        for v in found.iter_mut().filter(|v| v.seen == Seen::New) {
+            if f.feed.rss && !feed::wanted(&v.title, &f.feed.with, &f.feed.without) {
+                v.seen = Seen::Before;
+            } else if f.auto && self.has_had(v, &f.format)? {
+                v.seen = Seen::Seen;
+            }
+        }
         if f.auto && f.keep > 0 {
             // No use in downloading what'd be deleted at once.
             let new = found.iter_mut().rev().filter(|v| v.seen == Seen::New);
@@ -501,18 +658,27 @@ impl Daemon {
         self.store.add_videos(id, &found)?;
         found.retain(|v| v.seen == Seen::New);
         if f.auto {
+            let mut failed = Ok(());
             for v in &found {
-                self.download_video(&f, v)?;
+                if let Err(e) = self.download_video(&f, v).await {
+                    // It's found again the next time.
+                    self.store.forget_video(id, &v.id)?;
+                    failed = Err(e);
+                }
             }
+            failed?;
         } else if f.tell && !found.is_empty() {
             self.tell_of(&f, &found);
         }
         self.make_room(id).await
     }
 
-    fn download_video(self: &Arc<Self>, f: &Follow, v: &Video) -> Result<()> {
+    async fn download_video(self: &Arc<Self>, f: &Follow, v: &Video) -> Result<()> {
         let output = if f.output.is_empty() { crate::paths::to_string(&self.downloads()?) } else { f.output.clone() };
         crate::folders::prepare(std::path::Path::new(&output))?;
+        if v.about.torrent || !v.about.file.is_empty() {
+            return self.download_item(f, v, output).await;
+        }
         let options = JobOptions { title: v.title.clone(), single: true, follow: f.id.clone(), from: f.name.clone(), ..f.options.clone() };
         let req = Request { source: v.link.clone(), output, format: f.format.clone(), options, ..Request::new(Cmd::AddSocial) };
         let job = self.create_job(JobType::Social, req)?;
@@ -551,6 +717,7 @@ impl Daemon {
                 {
                     // It's found again once it can be watched.
                     let _ = d.store.forget_video(&id, &v.id);
+                    let _ = d.store.modify_follow(&id, |f| f.feed.last.retain(|l| *l != v.id));
                 }
             });
         }
@@ -577,7 +744,7 @@ impl Daemon {
             return Ok(());
         }
         let videos = self.store.follow_videos(id, usize::MAX >> 1)?;
-        let its = |v: &Video| self.store.job(&v.job).ok().filter(|j| j.status == JobStatus::Completed && j.options.follow == id);
+        let its = |v: &Video| self.store.job(&v.job).ok().filter(|j| j.status.finished() && j.options.follow == id);
         let there: Vec<Job> = videos.iter().filter(|v| !v.kept && !v.job.is_empty()).filter_map(its).collect();
         let old = there.get(f.keep as usize..).unwrap_or_default();
         if old.is_empty() {
@@ -585,9 +752,9 @@ impl Daemon {
         }
         let all = self.store.jobs()?;
         for j in old {
-            let paths: HashSet<_> = j.resolved_paths.iter().collect();
-            let shared = all.iter().any(|o| o.id != j.id && o.resolved_paths.iter().any(|p| paths.contains(p)));
-            let moved = !disk::wait(|| paths.iter().any(|p| Path::new(p).is_file()));
+            let paths: HashSet<_> = files_of(j).into_iter().collect();
+            let shared = all.iter().any(|o| o.id != j.id && files_of(o).iter().any(|p| paths.contains(p)));
+            let moved = !disk::wait(|| paths.iter().any(|p| p.exists()));
             if !(shared || moved || being_watched(j)) {
                 crate::log!("{}: deleting {} to keep {}", f.name, j.name(), f.keep);
                 self.remove(&j.id, true).await?;
@@ -595,6 +762,32 @@ impl Daemon {
         }
         Ok(())
     }
+}
+
+/// Where a job's files are.
+fn files_of(j: &Job) -> Vec<PathBuf> {
+    match j.kind {
+        JobType::Url => vec![j.output.clone().into()],
+        JobType::Torrent => j.resolved_paths.iter().map(|p| Path::new(&j.output).join(p)).collect(),
+        _ => j.resolved_paths.iter().map(PathBuf::from).collect(),
+    }
+}
+
+/// What to know of a channel's feed once its page was read, `seen` being
+/// what the feed had just before.
+fn after(f: &Follow, l: &Listing, seen: Option<(Feed, Vec<Item>)>) -> Feed {
+    let mut feed = Feed { full: now(), ..f.feed.clone() };
+    if feed.link.is_empty() {
+        feed.link.clone_from(&l.feed);
+    }
+    if let Some((new, items)) = seen {
+        let there: HashSet<&String> = l.videos.iter().map(|v| &v.id).collect();
+        // Shorts and the like never are on that page, but others come late.
+        let left_out = |i: &Item| !l.later.contains(&i.id) && i.published < now() - SOON;
+        feed.last = items.into_iter().filter(|i| there.contains(&i.id) || left_out(i)).map(|i| i.id).collect();
+        (feed.tag, feed.modified) = (new.tag, new.modified);
+    }
+    feed
 }
 
 /// Left half-way, or opened and still in use a moment ago: the player says
@@ -635,6 +828,8 @@ struct Form {
     auto: Option<bool>,
     keep: i64,
     tell: Option<bool>,
+    with: String,
+    without: String,
 }
 
 async fn add(State(d): This, Input(f): Input<Form>) -> Reply {
@@ -644,7 +839,7 @@ async fn add(State(d): This, Input(f): Input<Form>) -> Reply {
     let Some(r) = reqs.into_iter().next() else { return Err(anyhow!("paste a link")).or_status(StatusCode::BAD_REQUEST) };
     let output = if output.is_empty() { output } else { r.output };
     let (auto, tell) = (f.auto.unwrap_or(true), f.tell.unwrap_or(true));
-    let add = Add { link: r.source, auto, format: r.format, keep: f.keep, tell, output, options: r.options };
+    let add = Add { link: r.source, auto, format: r.format, keep: f.keep, tell, output, options: r.options, with: f.with, without: f.without };
     answer(&d, Ask::Add(Box::new(add))).await
 }
 
@@ -933,17 +1128,17 @@ echo ']}'
         // As godl planned it when it looked every four hours.
         set(f.checked + 4 * HOUR + 60, 0);
         c.follower.planned.store(0, Relaxed);
-        c.next_follow().unwrap();
+        c.next_follow(0).unwrap();
         assert!((HOUR..=HOUR * 11 / 10).contains(&wait()), "{}", wait());
         let was = wait();
         c.follower.planned.store(0, Relaxed);
-        c.next_follow().unwrap();
+        c.next_follow(0).unwrap();
         assert_eq!(wait(), was, "started again, it stays as it is");
 
         let hours = async |n| c.apply_settings(Settings { follow_hours: n, ..c.settings() }).await;
         hours(24).await.unwrap();
         assert!((24 * HOUR..=27 * HOUR).contains(&wait()), "{}", wait());
-        assert_eq!(c.next_follow().unwrap(), Some((f.id.clone(), false)));
+        assert_eq!(c.next_follow(0).unwrap(), Some((f.id.clone(), false)));
         hours(2).await.unwrap();
         assert!((2 * HOUR..=2 * HOUR + HOUR / 5).contains(&wait()), "{}", wait());
         for bad in [0, 25] {

@@ -18,6 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::paths;
 
 pub mod follow;
+pub mod had;
 
 macro_rules! string_enum {
     ($(#[$m:meta])* $name:ident { $($var:ident = $s:literal),* $(,)? }) => {
@@ -167,6 +168,43 @@ pub struct JobOptions {
     /// unpacked.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// Leaves out what was downloaded before (social, a list).
+    #[serde(skip_serializing_if = "is_false")]
+    pub only_new: bool,
+    /// How many videos of a list there are where only godl knows which: they
+    /// came from an export, and are in a file of its own (social).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub listed: i64,
+    /// Only this part of a video, from and to in seconds (social).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<[f64; 2]>,
+    /// The pictures of a post, and not its video (social), and which of
+    /// them: counted from 1, or none for all.
+    #[serde(skip_serializing_if = "is_false")]
+    pub pictures: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
+    pub chosen: Vec<usize>,
+    /// What's written into the file (social, url).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub song: Option<Song>,
+}
+
+/// What a music app shows of a file. Empty is whatever the site says.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Song {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub artist: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub album: String,
+    /// "2024" or "2024-05-31".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub date: String,
+    /// A link to its cover (url).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cover: String,
 }
 
 /// How far a film has been watched, in seconds.
@@ -864,7 +902,8 @@ fn migrate(db: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs(created_at);
          CREATE INDEX IF NOT EXISTS jobs_status_created_at ON jobs(status, created_at);",
     )?;
-    follow::migrate(db)
+    follow::migrate(db)?;
+    had::migrate(db)
 }
 
 /// An iPhone gives an app's folder another path whenever the app is updated or

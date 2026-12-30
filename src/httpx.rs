@@ -167,6 +167,14 @@ fn literal(url: &Url) -> Option<IpAddr> {
     url.host_str()?.trim_matches(['[', ']']).parse().ok()
 }
 
+/// Whether something from `from` may have godl ask for `url`: nothing at
+/// home, unless it's there itself.
+pub fn may_lead(from: &str, url: &str) -> bool {
+    let Ok(url) = Url::parse(url) else { return false };
+    let web = matches!(url.scheme(), "http" | "https");
+    web && (!at_home(&url) || Url::parse(from).is_ok_and(|f| f.host_str() == url.host_str()))
+}
+
 /// Finds addresses, leaving out those at home.
 struct PublicOnly;
 
@@ -196,6 +204,11 @@ fn at_home(url: &Url) -> bool {
 /// the server the user named may be there, if `typed` says that `url` is
 /// all theirs, or if it's plain that they meant one at home.
 pub async fn get_from(url: &str, from: &str, typed: bool) -> Result<Response> {
+    get_if_changed(url, from, typed, &[]).await
+}
+
+/// The same, with headers that say what's here of it already.
+pub async fn get_if_changed(url: &str, from: &str, typed: bool, known: &[(&str, &str)]) -> Result<Response> {
     let mut url = Url::parse(url).context("invalid URL")?;
     let from = Url::parse(from).ok();
     for _ in 0..=MAX_REDIRECTS {
@@ -206,7 +219,8 @@ pub async fn get_from(url: &str, from: &str, typed: bool) -> Result<Response> {
         if !home && literal(&url).is_some_and(|ip| !is_public(ip)) {
             bail!("it leads to an address in the home network");
         }
-        let resp = Transfer::with(false, false, home)?.send(|c| c.get(url.clone())).await?;
+        let with = |r: RequestBuilder| known.iter().filter(|(_, v)| !v.is_empty()).fold(r, |r, (name, value)| r.header(*name, *value));
+        let resp = Transfer::with(false, false, home)?.send(|c| with(c.get(url.clone()))).await?;
         let location = match resp.status().as_u16() {
             301 | 302 | 303 | 307 | 308 => resp.headers().get(LOCATION),
             _ => None,

@@ -17,6 +17,7 @@ pub mod protocol;
 mod queue;
 mod run;
 mod settings;
+mod sources;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -121,6 +122,7 @@ pub struct Daemon {
     stream_server: OnceCell<StreamServer>,
     web: web::Web,
     tv: tv::Tv,
+    shown: sources::Shown,
     pub(crate) follower: follow::Follower,
     /// What's playing on the TV.
     pub cast: crate::cast::Caster,
@@ -183,6 +185,7 @@ impl Daemon {
             logs: broadcast::channel(1024).0,
             stream_server: OnceCell::new(),
             web: Default::default(),
+            shown: Default::default(),
             follower: Default::default(),
             cast: Default::default(),
             devices,
@@ -328,7 +331,8 @@ impl Daemon {
             }
             Cmd::AddSocial => {
                 process::possible()?;
-                self.add(JobType::Social, req)?
+                let note = self.had_note(&req);
+                Response { note, ..self.add(JobType::Social, req)? }
             }
             Cmd::AddWebDav => self.add(JobType::WebDav, req)?,
             Cmd::AddTorrent => {

@@ -12,7 +12,7 @@ use super::{
     link::{Format, Page},
     media,
 };
-use crate::{follow, httpx, urlname};
+use crate::{follow, httpx, song, store::Song, urlname};
 
 /// Of a long list, only so many are looked at.
 const LISTED: usize = 100;
@@ -35,6 +35,9 @@ pub struct Preview {
     pub sizes: BTreeMap<&'static str, i64>,
     /// As a data URI, or empty.
     pub picture: String,
+    /// What'd be written into the file of one song.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub song: Option<Song>,
     /// The channel or playlist whose new videos could be followed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow: Option<Whose>,
@@ -81,6 +84,20 @@ pub async fn preview(ytdlp: &Path, link: &str, args: Vec<String>, picture: bool)
     Ok(p)
 }
 
+/// As a download would have it, so that it can be put right before.
+fn song_of(y: &Page) -> Song {
+    let split = song::split(&y.title).filter(|_| y.artist.is_empty() && y.track.is_empty());
+    let first = |all: [&str; 3]| all.into_iter().find(|s| !s.is_empty()).unwrap_or_default().to_string();
+    let year = if y.release_year > 0 { y.release_year.to_string() } else { y.upload_date.chars().take(4).collect() };
+    Song {
+        title: first([split.map_or("", |s| s.1), &y.track, &y.title]),
+        artist: first([split.map_or("", |s| s.0), &y.artist, if y.uploader.is_empty() { &y.channel } else { &y.uploader }]),
+        album: y.album.clone(),
+        date: year,
+        ..Default::default()
+    }
+}
+
 fn describe(mut y: Page) -> Preview {
     // Many sites have a list of one, or of a video's parts.
     if y.entries.len() == 1 && y.formats.is_empty() {
@@ -102,7 +119,8 @@ fn describe(mut y: Page) -> Preview {
         0.0
     };
     let lines = best(&y).map_or(0.0, Format::lines) as i64;
-    Preview { duration, live: y.is_live, count, lines, sizes: sizes(&y), name: y.title, ..Default::default() }
+    let song = (listed == 0).then(|| song_of(&y));
+    Preview { duration, live: y.is_live, count, lines, sizes: sizes(&y), song, name: y.title, ..Default::default() }
 }
 
 /// The formats with a picture, or that may have one, from worst to best as
@@ -166,6 +184,17 @@ fn pictures(y: &Page) -> Vec<String> {
 
 /// A picture as a data URI. `near` is where the link itself leads.
 pub async fn fetch(url: &str, near: &Url) -> Option<String> {
+    let (kind, data) = fetch_data(url, near, MAX_PICTURE).await?;
+    Some(format!("data:{kind};base64,{}", BASE64_STANDARD.encode(data)))
+}
+
+/// The same as it is, if it's what a music app can show.
+pub async fn fetch_jpeg(url: &str, near: &Url) -> Option<Vec<u8>> {
+    fetch_data(url, near, 2 * MAX_PICTURE).await.filter(|(kind, _)| *kind == "image/jpeg").map(|(_, data)| data)
+}
+
+/// A picture and what kind it is, of no more than `most` bytes.
+pub async fn fetch_data(url: &str, near: &Url, most: usize) -> Option<(&'static str, Vec<u8>)> {
     let url = Url::parse(url).ok()?;
     if !outside(&url) && url.host() != near.host() {
         return None;
@@ -174,13 +203,13 @@ pub async fn fetch(url: &str, near: &Url) -> Option<String> {
     let mut data = vec![];
     while let Some(more) = resp.chunk().await.ok()? {
         data.extend_from_slice(&more);
-        if data.len() > MAX_PICTURE {
+        if data.len() > most {
             return None;
         }
     }
     let kind = urlname::sniff(&data);
     let shown = matches!(kind, "image/jpeg" | "image/png" | "image/webp" | "image/gif");
-    shown.then(|| format!("data:{kind};base64,{}", BASE64_STANDARD.encode(data)))
+    shown.then_some((kind, data))
 }
 
 /// Whether an address is out on the internet. A web page mustn't be able to
@@ -243,6 +272,16 @@ mod tests {
         let one = r#"{"title": "Post", "entries": [{"title": "", "duration": 9, "formats": [{"vcodec": "avc1", "height": 480, "filesize": 7}]}]}"#;
         let p = describe(page(one));
         assert_eq!((p.name.as_str(), p.count, p.duration, p.lines, p.sizes["best"]), ("Post", 1, 9.0, 480, 7));
+    }
+
+    #[test]
+    fn what_a_song_is_called() {
+        let is = |json: &str| describe(page(json)).song.map(|s| [s.title, s.artist, s.album, s.date].join("|")).unwrap_or_default();
+        assert_eq!(is(r#"{"title": "Anu - Rain (Official)", "uploader": "Label", "upload_date": "20240531"}"#), "Rain (Official)|Anu||2024");
+        let known = r#"{"title": "Rain - Live", "track": "Rain", "artist": "Anu", "album": "Monsoon", "release_year": 2023, "upload_date": "2024"}"#;
+        assert_eq!(is(known), "Rain|Anu|Monsoon|2023");
+        assert_eq!(is(r#"{"title": "Rain", "channel": "Anu"}"#), "Rain|Anu||");
+        assert_eq!(is(r#"{"entries": [{"title": "1"}, {"title": "2"}]}"#), "");
     }
 
     #[test]

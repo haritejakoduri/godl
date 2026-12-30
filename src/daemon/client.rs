@@ -200,14 +200,17 @@ pub async fn call(req: Request) -> Result<Response> {
 /// A yt-dlp job just started, and its output as it runs.
 pub struct SocialJob {
     pub job: JobView,
+    /// What the daemon has to say of it.
+    pub note: String,
     conn: Connection,
 }
 
 impl SocialJob {
     pub async fn start(req: Request) -> Result<Self> {
         let mut conn = Connection::open(&req).await?;
-        let job = conn.answer().await?.job.context("the daemon didn't say which job it started")?;
-        Ok(Self { job, conn })
+        let r = conn.answer().await?;
+        let job = r.job.context("the daemon didn't say which job it started")?;
+        Ok(Self { job, note: r.note, conn })
     }
 
     /// The next line, `None` once the job has ended. The job runs in the

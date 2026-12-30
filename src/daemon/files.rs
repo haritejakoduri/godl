@@ -41,15 +41,25 @@ impl Daemon {
         if !jobreq::is_web(&source) {
             return Ok(source);
         }
-        let url = Url::parse(&source).context("invalid URL")?;
-        let fetch = async {
-            let resp = httpx::client(httpx::METADATA_TIMEOUT)?.get(url.clone()).send().await.map_err(httpx::plain)?;
+        let resp = async { httpx::client(httpx::METADATA_TIMEOUT)?.get(&source).send().await.map_err(httpx::plain) };
+        self.answered_torrent(&source, resp.await).await
+    }
+
+    /// The same of a link that's in someone's feed.
+    pub(super) async fn fed_torrent(&self, source: &str, from: &str) -> Result<String> {
+        self.answered_torrent(source, httpx::get_from(source, from, false).await).await
+    }
+
+    async fn answered_torrent(&self, source: &str, resp: Result<reqwest::Response>) -> Result<String> {
+        let url = Url::parse(source).context("invalid URL")?;
+        let read = async {
+            let resp = resp?;
             if !resp.status().is_success() {
                 return Err(httpx::refused(resp.status()));
             }
             Ok(axum::body::to_bytes(axum::body::Body::from_stream(resp.bytes_stream()), MAX_TORRENT).await?)
         };
-        let data = fetch.await.context("fetching the .torrent")?;
+        let data = tokio::time::timeout(httpx::METADATA_TIMEOUT, read).await.context("the server didn't answer")?.context("fetching the .torrent")?;
         self.keep_torrent(&percent_decode_str(url.path()).decode_utf8_lossy(), &data)
     }
 

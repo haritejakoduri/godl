@@ -36,7 +36,7 @@ use crate::{
     limiter, paths, qr,
     reqhdr::{self, HeaderSet},
     social,
-    store::{DEFAULT_WEBUI_PORT, JobOptions, JobStatus, JobType, Settings},
+    store::{DEFAULT_WEBUI_PORT, JobOptions, JobStatus, JobType, Settings, Song},
     torrent::{self, Selection},
     urlname::{self, Playlist},
     version::VERSION,
@@ -352,6 +352,13 @@ pub(super) struct AddForm {
     pub start_at: i64,
     pub wifi: bool,
     pub now: bool,
+    /// Only this part of a video, from and to in seconds.
+    pub part: Option<[f64; 2]>,
+    /// What to write into a song.
+    pub song: Option<Song>,
+    /// The pictures of a post, and which of them, counted from 1.
+    pub pictures: bool,
+    pub chosen: Vec<usize>,
 }
 
 impl Daemon {
@@ -462,6 +469,12 @@ impl AddForm {
                 let (mut options, _) = self.headers()?;
                 options.cookies_from_browser = self.cookies_from_browser.trim().into();
                 options.single = self.single;
+                if self.pictures {
+                    (options.pictures, options.chosen, options.single) = (true, self.chosen, true);
+                } else if links.len() == 1 {
+                    options.part = self.part;
+                    options.song = self.song.filter(|s| *s != Song::default());
+                }
                 if links.len() == 1 {
                     options.title = format::truncate(self.title.trim(), 200);
                 }
@@ -490,7 +503,7 @@ impl AddForm {
         }
     }
 
-    fn headers(&self) -> Result<(JobOptions, HeaderSet)> {
+    pub(super) fn headers(&self) -> Result<(JobOptions, HeaderSet)> {
         let headers = self.headers.iter().map(|h| h.trim()).filter(|h| !h.is_empty()).map(String::from).collect();
         let mut o = JobOptions { headers, ..Default::default() };
         if !self.cookie.trim().is_empty() {

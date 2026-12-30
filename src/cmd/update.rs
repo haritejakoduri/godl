@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use super::{or_interrupted, out::StatusLine};
 use crate::{
-    ffmpeg,
+    ffmpeg, gallerydl,
     selfupdate::{self, Outcome},
     ytdlp,
 };
@@ -27,6 +27,11 @@ pub async fn run() -> Result<()> {
         report(tool_result(ytdlp::force_update(&emit).await));
         println!("ffmpeg:");
         report(tool_result(ffmpeg::force_update(&emit).await));
+        // Only of those who have had pictures of a post.
+        if let Some(r) = gallerydl::force_update(&emit).await {
+            println!("gallery-dl:");
+            report(tool_result(r));
+        }
         Ok(())
     })
     .await

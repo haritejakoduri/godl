@@ -16,7 +16,7 @@ pub enum Refused {
 }
 
 /// What begins as these is for whoever has an account there.
-const ACCOUNT: [&str; 26] = [
+const ACCOUNT: [&str; 28] = [
     "private video",
     "video is private",
     "playlist is private",
@@ -43,9 +43,11 @@ const ACCOUNT: [&str; 26] = [
     "use --username",
     "use --netrc",
     "account cookies",
+    "'authenticated cookies' needed",
+    "redirect to login page",
 ];
 
-const BOT: [&str; 11] = [
+const BOT: [&str; 12] = [
     "not a bot",
     "http error 429",
     "too many requests",
@@ -57,6 +59,7 @@ const BOT: [&str; 11] = [
     "ip address is blocked",
     "ip has been blocked",
     "ip is blocked",
+    "cloudflare challenge",
 ];
 
 /// What yt-dlp says when it can't get at a browser's cookies.

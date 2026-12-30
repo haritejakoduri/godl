@@ -183,9 +183,10 @@ cd "$OUT/work"
 
 echo "ffmpeg..."
 # It joins streams and repairs what's around them, for which it has to know
-# what's in them, and makes AAC of sound that Android can't play. Pictures
-# are never converted, but it can tell which kind they are, and take them
-# out. All of it is FFmpeg's own: nothing else is linked in.
+# what's in them, and makes AAC of sound that Android can't play. Of pictures
+# it only converts covers, to the JPEG that music apps know; it can tell which
+# kind others are, and take them out. All of it is FFmpeg's own: nothing else
+# is linked in.
 DEMUXERS=aac,ac3,aiff,amr,amrnb,amrwb,ape,asf,ass,au,avi,caf,concat,dsf,dts,dtshd,dv,eac3,flac,flv,h264,hevc,hls,iff,image2,m4v,matroska
 DEMUXERS+=,mlp,mov,mp3,mpc,mpc8,mpegps,mpegts,mpegvideo,mxf,ogg,rm,rtp,rtsp,shorten,srt,tak,truehd,tta,vc1,vc1t,w64,wav,webvtt,wtv,wv
 DECODERS=aac,aac_latm,ac3,alac,amrnb,amrwb,ape,ass,av1,dca,dsd_lsbf,dsd_lsbf_planar,dsd_msbf,dsd_msbf_planar,dst,eac3,flac,h264,hevc,mjpeg
@@ -212,7 +213,7 @@ ln -s "$LIB/libcrypto_python.so" openssl/libcrypto.so
 	--enable-muxer=aac,ac3,adts,ass,flac,flv,hls,image2,ipod,matroska,mov,mp3,mp4,mpegts,null,ogg,opus,srt,wav,webm,webvtt \
 	--enable-parsers --enable-bsfs \
 	--enable-decoder="$DECODERS" \
-	--enable-filter=aformat,anull,aresample,atrim,null --enable-encoder=aac,ass,movtext,srt,ssa,subrip,webvtt &&
+	--enable-filter=aformat,anull,aresample,atrim,format,null,scale --enable-encoder=aac,ass,mjpeg,movtext,srt,ssa,subrip,webvtt &&
 	quietly make -j"$JOBS" ffmpeg ffprobe)
 cp ffmpeg-*/lib*/lib*.so "$LIB/"
 cp ffmpeg-*/ffmpeg "$LIB/libffmpeg.so"

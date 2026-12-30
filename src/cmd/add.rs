@@ -94,12 +94,15 @@ async fn start(reqs: Vec<Request>) -> Result<()> {
     for req in reqs {
         let (source, output) = (req.source.clone(), req.output.clone());
         match (start_one(req).await, total) {
-            (Ok(id), 1) => {
+            (Ok((id, note)), 1) => {
+                if !note.is_empty() {
+                    println!("{note}");
+                }
                 println!("Started job {id} -> {output}\nTrack it with \"godl status\" or \"godl list\".");
                 return Ok(());
             }
             (Err(e), 1) => return Err(e),
-            (Ok(id), _) => println!("Started job {id} -> {output}"),
+            (Ok((id, note)), _) => println!("Started job {id} -> {output}{}{note}", if note.is_empty() { "" } else { " — " }),
             (Err(e), _) => {
                 failed += 1;
                 eprintln!("failed: {source}: {e:#}");
@@ -114,12 +117,15 @@ async fn start(reqs: Vec<Request>) -> Result<()> {
     Ok(())
 }
 
-async fn start_one(req: Request) -> Result<String> {
-    let job = client::call(req).await?.into_job()?.job;
+/// Its ID, and what the daemon has to say of it.
+async fn start_one(req: Request) -> Result<(String, String)> {
+    let mut r = client::call(req).await?;
+    let note = std::mem::take(&mut r.note);
+    let job = r.into_job()?.job;
     if job.status == JobStatus::Failed {
         bail!("job {} failed immediately: {}", job.id, job.error_msg);
     }
-    Ok(job.id)
+    Ok((job.id, note))
 }
 
 impl Response {
@@ -255,6 +261,15 @@ pub struct Social {
     output: String,
     #[command(flatten)]
     format: FormatFlags,
+    /// Download only a part of the video, from this time on, e.g. 2:10
+    #[arg(long, value_name = "TIME", value_parser = time)]
+    from: Option<f64>,
+    /// Where that part ends, e.g. 5:40
+    #[arg(long, value_name = "TIME", value_parser = time)]
+    to: Option<f64>,
+    /// Download the pictures of a post instead of its video: all, or those with these numbers
+    #[arg(long, value_name = "1,3,…", num_args = 0..=1, default_missing_value = "", conflicts_with_all = ["from", "to"])]
+    photos: Option<String>,
     /// Stay attached and stream yt-dlp's output live instead of returning immediately
     #[arg(short, long)]
     wait: bool,
@@ -274,6 +289,10 @@ pub struct Social {
     request: RequestFlags,
 }
 
+fn time(s: &str) -> Result<f64, String> {
+    crate::format::clock(s).ok_or_else(|| "a time such as 2:10 or 1:02:03".into())
+}
+
 impl Social {
     pub async fn run(self) -> Result<()> {
         if self.list_presets {
@@ -281,7 +300,21 @@ impl Social {
             return Ok(());
         }
         let all = self.links.all()?;
-        let options = JobOptions { cookies_from_browser: self.cookies_from_browser, ..self.request.options()? };
+        let part = match (self.from, self.to) {
+            (None, None) => None,
+            (_, None) => bail!("say where the part ends, too: --to 5:40"),
+            (from, Some(to)) => Some([from.unwrap_or(0.0), to]),
+        };
+        let chosen = self.photos.as_deref().unwrap_or_default().split(',').map(str::trim).filter(|n| !n.is_empty());
+        let chosen = chosen.map(str::parse).collect::<Result<_, _>>().context("--photos takes numbers, such as 1,3")?;
+        let options = JobOptions {
+            cookies_from_browser: self.cookies_from_browser,
+            part,
+            pictures: self.photos.is_some(),
+            chosen,
+            single: part.is_some() || self.photos.is_some(),
+            ..self.request.options()?
+        };
         if self.list_formats {
             let [link] = &all[..] else { bail!("--list-formats takes exactly one link") };
             return or_interrupted(list_formats(link, &options)).await;
@@ -309,6 +342,9 @@ impl Social {
         client::ensure_running().await?;
         let mut job = client::SocialJob::start(reqs.remove(0)).await?;
         let id = job.job.job.id.clone();
+        if !job.note.is_empty() {
+            println!("{}", job.note);
+        }
         println!("Started job {id} -> {output}");
         let follow = async {
             while let Some(line) = job.next_line().await {

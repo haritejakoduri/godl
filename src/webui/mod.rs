@@ -27,10 +27,11 @@ use serde::{Serialize, de::DeserializeOwned};
 pub use self::player::try_out;
 pub use self::{
     events::Broadcaster,
+    media::command as tool,
     media::run as run_tool,
     media::{Info, Pack, Place, Source},
     player::{OpenRequest, Player, Showing},
-    preview::{Preview, fetch as fetch_picture, preview},
+    preview::{Preview, fetch as fetch_picture, fetch_data, fetch_jpeg, preview},
 };
 use crate::{
     httpserve::{self, random_token, same, text},

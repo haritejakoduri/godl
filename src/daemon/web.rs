@@ -232,6 +232,7 @@ impl Daemon {
         let player = Arc::new(player);
         let mut app: Router = webapi::routes(self.clone(), events, key.network)
             .merge(super::tv::routes(self.clone()))
+            .merge(super::sources::routes(self.clone()))
             .merge(super::casting::routes(self.clone(), player.clone()))
             .merge(super::devices::routes(self.clone()))
             .merge(player.routes())

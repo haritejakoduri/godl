@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    social,
+    feed, social,
     store::{
         JobOptions,
-        follow::{Seen, Video},
+        follow::{About, Seen, Video},
         nullable,
     },
     webui,
@@ -29,6 +29,8 @@ const PLAYLIST: usize = 2000;
 pub enum Ask {
     List,
     Add(Box<Add>),
+    /// Answers with those that weren't followed yet.
+    Import(Box<Import>),
     Change {
         id: String,
         #[serde(flatten)]
@@ -70,12 +72,52 @@ pub struct Add {
     pub tell: bool,
     pub output: String,
     pub options: JobOptions,
+    /// Of a feed: only what has such words in its name, and none of those.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub with: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub without: String,
+}
+
+/// Channels and playlists that are followed without asking about each.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Import {
+    pub all: Vec<Listed>,
+    pub format: String,
+    pub keep: i64,
+    /// Those of them of which only the newest ten are kept.
+    pub few: Vec<String>,
+    /// Whether each gets a folder of its own, in `output`.
+    pub folders: bool,
+    pub output: String,
+    /// These aren't followed: all their videos are downloaded.
+    pub playlists: Vec<Playlist>,
+}
+
+/// A playlist of an export, with the IDs of its videos.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playlist {
+    /// Its own ID, if the export has it.
+    pub id: String,
+    pub name: String,
+    pub videos: Vec<String>,
+}
+
+/// One of an export: its ID at YouTube, and its name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Listed {
+    pub id: String,
+    pub name: String,
 }
 
 impl Default for Add {
     fn default() -> Self {
         let none = String::new;
-        Self { link: none(), auto: true, format: none(), keep: 0, tell: true, output: none(), options: Default::default() }
+        let (options, with, without) = Default::default();
+        Self { link: none(), auto: true, format: none(), keep: 0, tell: true, output: none(), options, with, without }
     }
 }
 
@@ -94,6 +136,10 @@ pub struct Change {
     /// Where its videos go. Empty is where downloads go anyway.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub without: Option<String>,
 }
 
 /// One that's followed, as clients are told of it.
@@ -104,6 +150,10 @@ pub struct View {
     pub name: String,
     pub link: String,
     pub playlist: bool,
+    /// It's a feed: a podcast, or one of torrents.
+    pub rss: bool,
+    pub with: String,
+    pub without: String,
     /// Whether there's a picture of it.
     pub picture: bool,
     pub auto: bool,
@@ -164,6 +214,8 @@ struct Page {
     is_live: bool,
     #[serde(deserialize_with = "nullable")]
     availability: String,
+    #[serde(deserialize_with = "nullable")]
+    channel_id: String,
     #[serde(flatten)]
     by: By,
     #[serde(deserialize_with = "nullable")]
@@ -220,6 +272,10 @@ pub struct Listing {
     pub videos: Vec<Video>,
     /// Whether there may be more than these.
     pub more: bool,
+    /// Those that can't be watched yet.
+    pub later: Vec<String>,
+    /// Its feed, if it's known to have one.
+    pub feed: String,
 }
 
 /// Whether a link says by itself that it's to a channel.
@@ -231,7 +287,7 @@ pub fn is_channel(link: &str) -> bool {
 /// of lists: videos, shorts and streams.
 fn videos_of(link: &str) -> String {
     let Ok(mut u) = Url::parse(link) else { return link.into() };
-    let youtube = u.host_str().is_some_and(|h| h == "youtube.com" || h.ends_with(".youtube.com"));
+    let youtube = on_youtube(&u);
     let parts: Vec<_> = u.path().trim_end_matches('/').split('/').skip(1).map(String::from).collect();
     let named = |n: usize| parts.len() == n || (parts.len() == n + 1 && matches!(parts[n].as_str(), "featured" | "home"));
     let channel = match parts.first().map(String::as_str) {
@@ -346,7 +402,38 @@ fn describe(page: Page, link: String, playlist: bool, most: usize) -> Result<Lis
     let own = own.iter().filter(|t| t.width >= 160.0).min_by(|a, b| a.width.total_cmp(&b.width)).or(own.last()).map(|t| t.url.clone());
     let picture = own.or_else(|| entries.iter().find_map(|e| small(&e.thumbnails))).unwrap_or_default();
     let videos = entries.iter().filter(|e| e.is_there()).filter_map(Page::video).collect();
-    Ok(Listing { link, name, playlist, picture, videos, more: listed >= most })
+    let later = entries.iter().filter(|e| !e.id.is_empty() && e.is_to_come()).map(|e| e.id.clone()).collect();
+    let feed = feed_of(&link, &page.channel_id, &page.by, playlist).unwrap_or_default();
+    Ok(Listing { link, name, playlist, picture, videos, more: listed >= most, later, feed })
+}
+
+fn on_youtube(u: &Url) -> bool {
+    u.host_str().is_some_and(|h| h == "youtube.com" || h.ends_with(".youtube.com"))
+}
+
+/// Where YouTube has the feed of what's at `link`.
+fn feed_of(link: &str, channel: &str, by: &By, playlist: bool) -> Option<String> {
+    let u = Url::parse(link).ok().filter(on_youtube)?;
+    if playlist {
+        return feed::of_youtube(&u.query_pairs().find(|(n, _)| n == "list")?.1);
+    }
+    let in_link = |l: &str| l.split("/channel/").nth(1).map(|rest| rest.split('/').next().unwrap_or_default().to_string());
+    let found = [Some(channel.to_string()), in_link(by.link()), in_link(link)];
+    feed::of_youtube(&found.into_iter().flatten().find(|id| feed::is_channel_id(id))?)
+}
+
+/// The page of a channel or playlist of YouTube's, by its ID.
+pub fn youtube_page(id: &str) -> Option<String> {
+    let safe = feed::of_youtube(id).is_some();
+    let link = if feed::is_channel_id(id) { format!("https://www.youtube.com/channel/{id}/videos") } else { format!("https://www.youtube.com/playlist?list={id}") };
+    safe.then_some(link)
+}
+
+/// What a link to YouTube's feed is about.
+pub fn of_feed(link: &str) -> Option<String> {
+    let u = Url::parse(link).ok().filter(|u| on_youtube(u) && u.path() == "/feeds/videos.xml")?;
+    let id = u.query_pairs().find(|(n, _)| n == "channel_id" || n == "playlist_id")?.1.into_owned();
+    youtube_page(&id)
 }
 
 impl Page {
@@ -363,10 +450,13 @@ impl Page {
     /// Whether it can be watched by now, and by anyone. What's still to come
     /// is found once it can.
     fn is_there(&self) -> bool {
-        !self.is_live
-            && !matches!(self.live_status.as_str(), "is_upcoming" | "is_live" | "post_live")
+        !self.is_to_come()
             && !matches!(self.availability.as_str(), "private" | "premium_only" | "subscriber_only")
             && !matches!(self.title.as_str(), "[Private video]" | "[Deleted video]")
+    }
+
+    fn is_to_come(&self) -> bool {
+        self.is_live || matches!(self.live_status.as_str(), "is_upcoming" | "is_live" | "post_live")
     }
 
     fn video(&self) -> Option<Video> {
@@ -375,7 +465,9 @@ impl Page {
             return None;
         }
         let id = if self.id.is_empty() { link } else { &self.id };
-        Some(Video { id: id.into(), link: link.into(), title: self.title.clone(), duration: self.duration, ..Default::default() })
+        let key = if self.ie_key.is_empty() { String::new() } else { format!("{} {id}", self.ie_key.to_lowercase()) };
+        let about = About { key, ..Default::default() };
+        Some(Video { id: id.into(), link: link.into(), title: self.title.clone(), duration: self.duration, about, ..Default::default() })
     }
 }
 
@@ -412,6 +504,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn where_its_feed_is() {
+        let id = "UCabcdefghijklmnopqrstuv";
+        let by = By { channel_url: format!("https://www.youtube.com/channel/{id}"), ..Default::default() };
+        let feed = Some(format!("https://www.youtube.com/feeds/videos.xml?channel_id={id}"));
+        assert_eq!(feed_of("https://www.youtube.com/@k/videos", "", &by, false), feed);
+        assert_eq!(feed_of("https://www.youtube.com/@k/videos", id, &By::default(), false), feed);
+        assert_eq!(feed_of("https://vimeo.com/@k", id, &by, false), None);
+        let list = feed_of("https://www.youtube.com/playlist?list=PLabcdefghijkl", id, &by, true).unwrap();
+        assert!(list.ends_with("?playlist_id=PLabcdefghijkl"));
+        assert_eq!(of_feed(&list).unwrap(), "https://www.youtube.com/playlist?list=PLabcdefghijkl");
+        assert_eq!(of_feed(&feed.unwrap()).unwrap(), format!("https://www.youtube.com/channel/{id}/videos"));
+    }
+
     fn page(json: &str) -> Page {
         serde_json::from_str(json).unwrap()
     }
@@ -433,6 +539,7 @@ mod tests {
         let l = describe(p, "https://x/@k".into(), false, 30).unwrap();
         assert_eq!((l.name.as_str(), l.picture.as_str(), l.more), ("Kitchen Diaries", "face", false));
         assert_eq!(l.videos.iter().map(|v| (v.id.as_str(), v.duration)).collect::<Vec<_>>(), [("b", 60.5), ("a", 0.0)]);
+        assert_eq!(l.later, ["u", "l"]);
         // A playlist is called what it's called, and shown by its latest.
         let p = r#"{"title": "Slow Trains", "uploader": "Someone", "entries": [{"id": "1", "url": "https://x/1", "thumbnails": [{"url": "p"}]}]}"#;
         let l = describe(page(p), "https://x/playlist?list=1".into(), true, 1).unwrap();

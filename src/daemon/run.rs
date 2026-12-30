@@ -5,7 +5,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -22,12 +22,12 @@ use super::{
 use crate::{
     browsers,
     canceled::Canceled,
-    disk, downloader, ffmpeg, folders, jsruntime,
+    disk, downloader, ffmpeg, folders, gallerydl, jsruntime,
     limiter::Limiter,
     paths, process,
     progress::Emit,
-    refusal, reqhdr, social,
-    store::{Job, JobOptions, JobStatus, JobType},
+    refusal, reqhdr, social, song,
+    store::{Job, JobOptions, JobStatus, JobType, Song},
     torrent::Selection,
     webdav,
     webui::{self, Preview},
@@ -106,6 +106,18 @@ impl Daemon {
         )
         .await;
         rt.live.lock().unwrap().done = out.bytes_done;
+        if out.result.is_ok()
+            && let Some(song) = &j.options.song
+            && !paths::on_iphone()
+        {
+            // What it has of its own is still there if this doesn't work.
+            if let Err(e) = write_song(j, song).await {
+                crate::log!("{}: writing what it's called into the file: {e:#}", j.name());
+            } else if let Ok(m) = std::fs::metadata(&j.output) {
+                let mut l = rt.live.lock().unwrap();
+                (l.done, l.total) = (m.len() as i64, m.len() as i64);
+            }
+        }
         out.result
     }
 
@@ -207,37 +219,63 @@ impl Daemon {
     }
 
     async fn run_social(&self, j: &Job, rt: &Runtime) -> Result<()> {
-        let r = self.download_social(j, rt).await;
+        let r = if j.options.pictures { self.download_pictures(j, rt).await } else { self.download_video_of(j, rt).await };
         if let Err(e) = &r {
             self.log(&j.id, &format!("error: {e:#}"));
         }
         r
     }
 
-    async fn download_social(&self, j: &Job, rt: &Runtime) -> Result<()> {
+    async fn download_video_of(&self, j: &Job, rt: &Runtime) -> Result<()> {
+        let covers = Mutex::new(vec![]);
+        let mut r = self.download_social(j, rt, true, &covers).await;
+        // A song without a cover is better than none.
+        if r.is_err() && !covers.lock().unwrap().is_empty() && !self.has_saved(j) {
+            self.log(&j.id, "its cover couldn't be put in the file; going on without it");
+            r = self.download_social(j, rt, false, &covers).await;
+        }
+        for p in covers.into_inner().unwrap() {
+            for p in [p.with_extension("jpg"), p] {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        r
+    }
+
+    fn has_saved(&self, j: &Job) -> bool {
+        self.store.job(&j.id).is_ok_and(|now| now.resolved_paths.len() > j.resolved_paths.len())
+    }
+
+    async fn download_social(&self, j: &Job, rt: &Runtime, cover: bool, covers: &Mutex<Vec<PathBuf>>) -> Result<()> {
         let emit = |line: &str| self.log(&j.id, line);
         let exe = self.ytdlp(&emit).await?;
         // Whether any of it was downloaded by this, or was there before.
         let ours = AtomicBool::new(!j.options.begun.is_empty() || !j.resolved_paths.is_empty());
         let mut cmd = Command::new(exe);
-        cmd.args(self.ytdlp_args(j).await).arg(&j.source);
+        cmd.args(self.ytdlp_args(j, cover).await?);
+        if j.options.listed > 0 { cmd.arg("-a").arg(self.listed(&j.id)) } else { cmd.arg(&j.source) };
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let (mut child, _group) = process::spawn_group(&mut cmd).context("starting yt-dlp")?;
         let named = AtomicBool::new(!j.options.title.is_empty());
-        let error = Mutex::new(String::new());
+        let errors = Mutex::new(Vec::<String>::new());
         let resting = AtomicBool::new(false);
+        let (asked, had) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let length = j.options.part.map_or(0.0, |[from, to]| to - from);
         let on_line = |line: &str| {
             let rests = pace::a_break(line);
             if rests != resting.swap(rests, Ordering::Relaxed) {
                 rt.set_phase(if rests { "a short break before the next one" } else { "" });
             }
-            if pace::next_of_list(line) {
+            let another = j.options.listed > 0 && line.contains("] Extracting URL: ") && asked.fetch_add(1, Ordering::Relaxed) > 0;
+            if another || pace::next_of_list(line) {
                 self.another_video(j);
             }
             if let Some((done, total, title)) = parse_progress(line) {
                 if !title.is_empty() && !named.swap(true, Ordering::Relaxed) {
                     let _ = self.store.modify_job(&j.id, |j| j.options.title = title.into());
                 }
+                self.report(&j.id, rt, done, total, false);
+            } else if let Some((done, total)) = ffmpegs_progress(line, length) {
                 self.report(&j.id, rt, done, total, false);
             } else if let Some(step) = line.strip_prefix(FILE_PREFIX) {
                 // Its last one. Before it there may be a video that goes
@@ -250,7 +288,11 @@ impl Daemon {
                     ours.store(true, Ordering::Relaxed);
                     let _ = self.store.begin_file(&j.id, path);
                 } else if let Some(e) = ytdlp_error(line) {
-                    *error.lock().unwrap() = e.into();
+                    errors.lock().unwrap().push(e.into());
+                } else if line.contains("has already been recorded in the archive") {
+                    had.fetch_add(1, Ordering::Relaxed);
+                } else if let Some((_, path)) = line.split_once("] Writing video thumbnail ").and_then(|(_, l)| l.split_once(" to: ")) {
+                    covers.lock().unwrap().push(path.into());
                 }
                 emit(line);
             }
@@ -258,12 +300,23 @@ impl Daemon {
         let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         tokio::join!(each_line(out, &on_line), each_line(err, &on_line));
         let status = child.wait().await?;
-        if !status.success() {
-            let why = error.into_inner().unwrap();
-            bail!("yt-dlp: {}", if why.is_empty() { status.to_string() } else { why });
+        let (errors, had) = (errors.into_inner().unwrap(), had.into_inner());
+        let some = had > 0 || !self.store.job(&j.id)?.resolved_paths.is_empty();
+        // What isn't there any more won't come by trying again.
+        let gone = pace::is_list(j) && some && !errors.is_empty() && errors.iter().all(|e| is_gone(e));
+        if !status.success() && !gone {
+            bail!("yt-dlp: {}", errors.last().cloned().unwrap_or_else(|| status.to_string()));
+        }
+        if gone {
+            let n = errors.len();
+            let note = if n == 1 { "One of the videos isn’t there any more.".into() } else { format!("{n} of the videos aren’t there any more.") };
+            self.store.modify_job(&j.id, |j| j.options.note = note)?;
         }
         // Separate streams were begun too, and are gone once merged.
         let saved = self.store.modify_job(&j.id, |j| j.options.begun.clear())?.resolved_paths;
+        if saved.is_empty() && had > 0 {
+            bail!("you’ve had all of these before; “Try again” downloads them anyway");
+        }
         // Its progress counts one stream at a time, and nothing at all if
         // the file was already there. What's on disk is the truth.
         let size = saved_size(&saved)?;
@@ -273,6 +326,55 @@ impl Daemon {
         let mut l = rt.live.lock().unwrap();
         (l.done, l.total) = (size, size);
         Ok(())
+    }
+
+    /// Downloads the pictures of a post.
+    async fn download_pictures(&self, j: &Job, rt: &Runtime) -> Result<()> {
+        let emit = |line: &str| self.log(&j.id, line);
+        let exe = self.gallerydl(&emit).await?;
+        folders::create(Path::new(&j.output))?;
+        let rate = lower_rate(j.limit_rate, self.global_limiter.rate());
+        let mut cmd = gallerydl::command(&exe, gallerydl::download_args(&self.signed_in(&j.options), &j.output, rate));
+        cmd.arg(&j.source).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (mut child, _group) = process::spawn_group(&mut cmd).context("starting gallery-dl")?;
+        let error = Mutex::new(String::new());
+        let saved = Mutex::new(Vec::<String>::new());
+        let on_line = |line: &str| {
+            // One that was there already has "# " before it.
+            let path = line.strip_prefix("# ").unwrap_or(line);
+            if Path::new(path).is_absolute() {
+                let _ = self.store.append_resolved_path(&j.id, path);
+                let mut saved = saved.lock().unwrap();
+                saved.push(path.into());
+                let done = saved_size(&saved).unwrap_or_default();
+                let all = j.options.chosen.len().max(saved.len()) as i64;
+                self.report(&j.id, rt, done, if j.options.chosen.is_empty() { 0 } else { done / saved.len() as i64 * all }, false);
+            } else if let Some(e) = gallerydl::error(line) {
+                *error.lock().unwrap() = e.into();
+            }
+            emit(line);
+        };
+        let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        tokio::join!(each_line(out, &on_line), each_line(err, &on_line));
+        let (status, why, saved) = (child.wait().await?, error.into_inner().unwrap(), saved.into_inner().unwrap());
+        if !status.success() {
+            bail!("gallery-dl: {}", if why.is_empty() { status.to_string() } else { why });
+        }
+        if saved.is_empty() {
+            bail!("there are no pictures in that post");
+        }
+        let size = saved_size(&saved)?;
+        let mut l = rt.live.lock().unwrap();
+        (l.done, l.total) = (size, size);
+        Ok(())
+    }
+
+    pub(super) async fn gallerydl(&self, emit: Emit<'_>) -> Result<PathBuf> {
+        #[cfg(test)]
+        if let Some(exe) = self.follower.exe.get() {
+            return Ok(exe.with_file_name("gallery-dl"));
+        }
+        gallerydl::ensure(emit).await
     }
 
     async fn ytdlp(&self, emit: Emit<'_>) -> Result<PathBuf> {
@@ -293,7 +395,7 @@ impl Daemon {
         browsers::signed_in(o, &self.settings.read().unwrap().sign_in_with)
     }
 
-    async fn ytdlp_args(&self, j: &Job) -> Vec<String> {
+    async fn ytdlp_args(&self, j: &Job, cover: bool) -> Result<Vec<String>> {
         let emit = |line: &str| self.log(&j.id, line);
         let mut args: Vec<String> = vec![
             "--newline".into(),
@@ -306,7 +408,7 @@ impl Daemon {
             // yt-dlp's usual name, but no longer than a file's can be: that's
             // counted in bytes, and in many scripts a letter has three.
             "-o".into(),
-            "%(title).180B [%(id)s].%(ext)s".into(),
+            format!("%(title).180B [%(id)s]{}.%(ext)s", j.options.part.map(in_name).unwrap_or_default()),
             "--progress-template".into(),
             format!(
                 "download:{PROGRESS_PREFIX}%(progress.status)s|%(progress.downloaded_bytes)s|\
@@ -322,7 +424,16 @@ impl Daemon {
             // It doesn't know that names are as limited there.
             args.push("--windows-filenames".into());
         }
-        args.extend(social::args(&j.format));
+        if let Some([from, to]) = j.options.part {
+            args.extend(["--download-sections".into(), format!("*{from}-{to}")]);
+        }
+        args.extend(["--download-archive".into(), paths::to_string(&self.archive_for(j)?)]);
+        if cfg!(target_os = "android") && j.format == social::AUDIO {
+            // The one kind that the ffmpeg there puts a cover in.
+            args.extend(social::args(&format!("ba[ext=m4a][acodec!*=?c-3]/{}", social::AUDIO)));
+        } else {
+            args.extend(social::args(&j.format));
+        }
         if j.options.single {
             args.push("--no-playlist".into());
         }
@@ -331,7 +442,7 @@ impl Daemon {
         #[cfg(test)]
         if self.follower.exe.get().is_some() {
             // A stand-in needs none of the tools below.
-            return args;
+            return Ok(args);
         }
         // YouTube's streams need a JavaScript runtime.
         args.extend(jsruntime::args(&emit).await);
@@ -346,12 +457,20 @@ impl Daemon {
                 args.extend(["--ffmpeg-location".into(), paths::to_string(&dir)]);
                 if j.format == social::AUDIO {
                     args.push("-x".into());
+                    args.extend(song::ytdlp_args(j.options.song.as_ref().unwrap_or(&Song::default()), cover));
                 }
             }
+            Err(e) if j.options.part.is_some() => return Err(e.context("only a part of a video needs ffmpeg")),
             Err(e) => emit(&format!("warning: {e:#} — separately downloaded video/audio streams won't be merged")),
         }
-        args
+        Ok(args)
     }
+}
+
+async fn write_song(j: &Job, song: &Song) -> Result<()> {
+    let near = url::Url::parse(&j.source)?;
+    let cover = if song.cover.is_empty() { None } else { webui::fetch_jpeg(&song.cover, &near).await };
+    song::write(&ffmpeg::exe(&|_| {}).await?, Path::new(&j.output), song, cover).await
 }
 
 /// A remote file's path below the output directory: with the downloaded
@@ -427,6 +546,36 @@ pub(super) fn parse_progress(line: &str) -> Option<(i64, i64, &str)> {
     }
 }
 
+/// The same of ffmpeg, which fetches a part of a video: "size= 4609kB
+/// time=00:00:29.98". How large it'll be follows from its `length`.
+fn ffmpegs_progress(line: &str, length: f64) -> Option<(i64, i64)> {
+    if length <= 0.0 || !line.contains("size=") {
+        return None;
+    }
+    let field = |name: &str| line.split_once(name)?.1.split_whitespace().next();
+    let size = field("size=")?.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse::<i64>().ok()? * 1024;
+    let at = field("time=").and_then(crate::format::clock).unwrap_or(0.0);
+    let total = if at > 1.0 { (size as f64 * (length / at).max(1.0)) as i64 } else { 0 };
+    Some((size, total))
+}
+
+/// " 2.10-5.40", so that a part of a video doesn't take the whole one's
+/// name. A colon can't be in one everywhere.
+fn in_name([from, to]: [f64; 2]) -> String {
+    let at = |s: f64| {
+        let s = s as i64;
+        if s < 3600 { format!("{}.{:02}", s / 60, s % 60) } else { format!("{}.{:02}.{:02}", s / 3600, s / 60 % 60, s % 60) }
+    };
+    format!(" {}-{}", at(from), at(to))
+}
+
+/// Whether a video of a list isn't there any more, or never was for others.
+fn is_gone(error: &str) -> bool {
+    let e = error.to_lowercase();
+    let words = ["video unavailable", "private video", "video is private", "has been removed", "no longer available", "video is not available"];
+    words.iter().chain(&["been terminated", "video has been deleted", "video does not exist"]).any(|w| e.contains(w))
+}
+
 /// The file one of yt-dlp's steps starts on: "[download] Destination: a.mp4".
 pub(super) fn begun(line: &str) -> Option<&str> {
     line.strip_prefix('[')?.split_once("] ")?.1.strip_prefix("Destination: ")
@@ -442,13 +591,24 @@ pub(super) fn ytdlp_error(line: &str) -> Option<&str> {
 async fn each_line(r: impl tokio::io::AsyncRead + Unpin, on_line: &(dyn Fn(&str) + Send + Sync)) {
     let mut r = tokio::io::BufReader::new(r);
     let mut buf = vec![];
-    while r.read_until(b'\n', &mut buf).await.is_ok_and(|n| n > 0) {
-        let line = String::from_utf8_lossy(&buf);
-        let line = line.trim_end_matches(['\r', '\n']);
-        if !line.is_empty() {
-            on_line(line);
+    loop {
+        // ffmpeg ends a line with \r if it means to write over it.
+        let (used, whole) = match r.fill_buf().await {
+            Ok([]) | Err(_) => break,
+            Ok(more) => {
+                let end = more.iter().position(|b| matches!(b, b'\n' | b'\r'));
+                buf.extend_from_slice(&more[..end.unwrap_or(more.len())]);
+                (end.map_or(more.len(), |e| e + 1), end.is_some())
+            }
+        };
+        r.consume(used);
+        if whole && !buf.is_empty() {
+            on_line(&String::from_utf8_lossy(&buf));
+            buf.clear();
         }
-        buf.clear();
+    }
+    if !buf.is_empty() {
+        on_line(&String::from_utf8_lossy(&buf));
     }
 }
 
@@ -525,4 +685,24 @@ fn lower_rate_ignores_unset_ones() {
     for (a, b, want) in [(0, 0, 0), (5, 0, 5), (0, 5, 5), (3, 5, 3), (5, 3, 3), (-1, 5, 5), (-1, -1, 0)] {
         assert_eq!(lower_rate(a, b), want, "{a} {b}");
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn reads_lines_that_are_written_over() {
+    let all = Mutex::new(vec![]);
+    each_line(&b"a\r\nsize= 1kB\rsize= 2kB\n\nlast"[..], &|l| all.lock().unwrap().push(l.to_string())).await;
+    assert_eq!(*all.lock().unwrap(), ["a", "size= 1kB", "size= 2kB", "last"]);
+}
+
+#[cfg(test)]
+#[test]
+fn a_part_of_a_video() {
+    let line = "frame=1 size=    1000KiB time=00:00:10.00 bitrate=1259.1kbits/s speed= 532x";
+    assert_eq!(ffmpegs_progress(line, 30.0), Some((1024000, 3072000)));
+    assert_eq!(ffmpegs_progress("size=       0kB time=-00:00:02.01", 30.0), Some((0, 0)));
+    assert_eq!(ffmpegs_progress("video:4317kB audio:271kB", 30.0), None);
+    assert_eq!(ffmpegs_progress(line, 0.0), None, "it's no part");
+    assert_eq!(in_name([130.0, 340.4]), " 2.10-5.40");
+    assert_eq!(in_name([0.0, 3661.0]), " 0.00-1.01.01");
 }

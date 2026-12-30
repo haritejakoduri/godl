@@ -48,8 +48,8 @@ fn site_of(j: &Job) -> Option<String> {
 }
 
 /// Whether yt-dlp fetches one video after another for it.
-fn is_list(j: &Job) -> bool {
-    !j.options.single && social::is_list(&j.source)
+pub(super) fn is_list(j: &Job) -> bool {
+    j.options.listed > 0 || (!j.options.single && social::is_list(&j.source))
 }
 
 /// Between half as long and half as long again: a bot is more exact.

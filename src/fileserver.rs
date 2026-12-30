@@ -508,7 +508,7 @@ fn zipped(name: &str, write: impl FnOnce(Pipe) -> Result<()> + Send + 'static) -
 }
 
 /// Has a browser save what it's sent, under this name.
-fn attachment(name: &str) -> HeaderValue {
+pub fn attachment(name: &str) -> HeaderValue {
     let plain = |c: char| if c == ' ' || c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '%') { c } else { '_' };
     let plain: String = name.chars().map(plain).collect();
     let v = format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{}", utf8_percent_encode(name, NON_ALPHANUMERIC));

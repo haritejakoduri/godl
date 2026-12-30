@@ -25,6 +25,8 @@ use crate::{
     store::{Job, Settings},
 };
 
+pub mod frames;
+
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 /// Why the daemon isn't running, once it has stopped.
 static STOPPED: Mutex<Option<String>> = Mutex::new(None);

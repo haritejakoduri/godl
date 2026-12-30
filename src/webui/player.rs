@@ -47,7 +47,7 @@ use crate::{
     ghrelease::exe_name,
     httpserve::{self, Hangup, random_token, text},
     httpx::{self, Transfer},
-    jsruntime, paths, process, refusal,
+    jsruntime, paths, process, proxy, refusal,
     store::nullable,
     ytdlp,
 };
@@ -65,6 +65,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const SEEK_TIMEOUT: Duration = Duration::from_secs(20);
 /// For finding out how long a sound file is. A guess will do after that.
 const MEASURE_TIMEOUT: Duration = Duration::from_secs(5);
+/// What a site is asked for at a time that doesn't say.
+const RELAY_CHUNK: u64 = 10 << 20;
 const MAX_SUBS: u64 = 16 << 20;
 
 /// What to play. The page can't name a path, only things godl knows, so
@@ -327,9 +329,14 @@ impl Player {
 
     /// The source as ffmpeg should read it.
     async fn input<'a>(&self, s: &'a Session) -> Reply<&'a Source> {
-        let Some(link) = s.src.link.as_ref().filter(|l| l.chunk > 0) else { return Ok(&s.src) };
+        // Through a proxy that ffmpeg can't use, godl fetches it too. A list
+        // of pieces would still lead around that.
+        let plain = |url: &str| !url.split('?').next().is_some_and(|u| u.ends_with(".m3u8") || u.ends_with(".mpd"));
+        let beyond = matches!(&s.src.input, Input::Url(u) if s.src.channel.is_none() && plain(u) && proxy::beyond_ffmpeg(u));
+        let Some(link) = s.src.link.as_ref().filter(|l| l.chunk > 0 || beyond) else { return Ok(&s.src) };
         let relayed = async || {
-            let relay = |url: String| async move { self.relay.url(&url, &link.user_agent, link.chunk, LINK_TTL).await };
+            let chunk = if link.chunk > 0 { link.chunk } else { RELAY_CHUNK };
+            let relay = |url: String| async move { self.relay.url(&url, &link.user_agent, chunk, LINK_TTL).await };
             let mut src = s.src.clone();
             if let Input::Url(u) = &mut src.input {
                 *u = relay(u.clone()).await?;
@@ -381,6 +388,7 @@ impl Player {
 
     /// Starts ffmpeg, with what it writes and the slot it takes.
     async fn spawn(&self, args: Vec<String>, dir: Option<&std::path::Path>) -> Reply<(Child, ChildStdout, OwnedSemaphorePermit)> {
+        proxy::mind_ffmpeg(&args).or_status(StatusCode::BAD_GATEWAY)?;
         let exe = self.tool("ffmpeg").await?;
         // A stream just left, for another language say, takes a moment to
         // notice.

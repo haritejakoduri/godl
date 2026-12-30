@@ -191,11 +191,11 @@ const airSkip = (by) => { if (air.on && air.on.length && air.on.phase !== 'loadi
 function airPlay() {
   const c = air.on;
   if (!c || c.phase === 'loading') return;
-  if (c.phase === 'failed') moveTo(c.tv);
+  if (c.phase === 'failed') playOn(c.tv);
   else if (c.phase === 'paused') tellTV({ do: 'play' }, { phase: 'playing' });
   else tellTV({ do: 'pause' }, { phase: 'paused' });
 }
-async function moveTo(tv) {
+async function playOn(tv) {
   try { airHeard((await api('POST', 'api/cast', { tv: tv.id })).cast, true); } catch (err) { sorry(err); }
 }
 
@@ -214,7 +214,7 @@ for (const [id, done] of [
 $('oa-other').addEventListener('click', async () => {
   if (!air.on) return;
   const tv = await pickTV(air.on.title, 'Stay on ' + air.on.tv.name);
-  if (tv && air.on && (tv.id !== air.on.tv.id || air.on.phase === 'failed')) moveTo(tv);
+  if (tv && air.on && (tv.id !== air.on.tv.id || air.on.phase === 'failed')) playOn(tv);
 });
 $('oa-here').addEventListener('click', async () => {
   air.ended = true;

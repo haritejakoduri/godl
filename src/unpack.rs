@@ -13,7 +13,10 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 pub use rars::ReadCancellation as Stop;
 
-use crate::{canceled::Canceled, paths};
+use crate::{
+    canceled::{self, Canceled},
+    paths,
+};
 
 /// More than this many times its own size isn't an archive anyone made to be
 /// useful. Small ones may come to [`ALWAYS_FINE`].
@@ -75,14 +78,47 @@ pub fn workshop(p: &Path) -> PathBuf {
 
 /// Unpacks an archive into a folder of its own beside it, and answers with
 /// that. `tell` hears how much of it is done, in hundredths.
-pub fn unpack(archive: &Path, stop: &Stop, tell: &mut dyn FnMut(u64)) -> Result<PathBuf> {
+///
+/// If it needs a password, each of those is tried. That none of them fits
+/// shows in [`is_locked`].
+pub fn unpack(archive: &Path, passwords: &[String], stop: &Stop, tell: &mut dyn FnMut(u64)) -> Result<PathBuf> {
+    let mut done = open(archive, None, stop, tell);
+    for p in passwords {
+        if !done.as_ref().is_err_and(is_locked) || stop.is_cancelled() {
+            break;
+        }
+        // With a wrong one, some look damaged rather than locked.
+        done = open(archive, Some(p), stop, tell).map_err(|e| if canceled::is_canceled(&e) || no_room(&e) { e } else { Locked.into() });
+    }
+    done
+}
+
+/// What an error says when an archive needs a password that godl hasn't got.
+#[derive(Debug)]
+struct Locked;
+impl std::error::Error for Locked {}
+impl std::fmt::Display for Locked {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(LOCKED)
+    }
+}
+
+pub fn is_locked(e: &anyhow::Error) -> bool {
+    e.is::<Locked>()
+}
+
+fn no_room(e: &anyhow::Error) -> bool {
+    e.chain().filter_map(|e| e.downcast_ref::<io::Error>()).any(|e| e.kind() == io::ErrorKind::StorageFull)
+}
+
+fn open(archive: &Path, password: Option<&str>, stop: &Stop, tell: &mut dyn FnMut(u64)) -> Result<PathBuf> {
     let shop = workshop(archive);
     clear(&shop)?;
     fs::create_dir(&shop).with_context(|| format!("creating {}", shop.display()))?;
     let done = match extension(archive).as_str() {
-        "zip" => zip(archive, &shop, stop, tell),
-        "7z" => seven(archive, &shop, stop, tell),
-        _ => rar(archive, &shop, stop),
+        "zip" => zip(archive, password, &shop, stop, tell),
+        "7z" => seven(archive, password, &shop, stop, tell),
+        _ => rar(archive, password, &shop, stop),
     };
     let done = done.and_then(|()| settle(archive, &shop));
     if done.is_err() {
@@ -200,9 +236,9 @@ impl<'a> Out<'a> {
     }
 }
 
-const LOCKED: &str = "it needs a password";
+pub const LOCKED: &str = "it needs a password";
 
-fn zip(archive: &Path, shop: &Path, stop: &Stop, tell: &mut dyn FnMut(u64)) -> Result<()> {
+fn zip(archive: &Path, password: Option<&str>, shop: &Path, stop: &Stop, tell: &mut dyn FnMut(u64)) -> Result<()> {
     let mut z = ::zip::ZipArchive::new(BufReader::new(File::open(archive)?)).map_err(|e| match e {
         ::zip::result::ZipError::Io(e) => anyhow!(e).context("it can’t be read"),
         _ => anyhow!("it’s damaged, or no archive at all"),
@@ -214,8 +250,8 @@ fn zip(archive: &Path, shop: &Path, stop: &Stop, tell: &mut dyn FnMut(u64)) -> R
         let name = f.name().map_or_else(|_| String::from_utf8_lossy(f.name_raw()).into(), |n| n.into_owned());
         let (locked, dir, link, mode) = (f.encrypted(), f.is_dir(), f.is_symlink(), f.unix_mode());
         drop(f);
-        if locked {
-            bail!(LOCKED);
+        if locked && password.is_none() {
+            return Err(Locked.into());
         }
         if link {
             continue;
@@ -226,19 +262,21 @@ fn zip(archive: &Path, shop: &Path, stop: &Stop, tell: &mut dyn FnMut(u64)) -> R
             }
             continue;
         }
-        out.file(&name, &mut z.by_index(i)?, mode).with_context(|| format!("unpacking {name}"))?;
+        let how = ::zip::read::ZipReadOptions::new().password(password.filter(|_| locked).map(str::as_bytes));
+        out.file(&name, &mut z.by_index_with_options(i, how)?, mode).with_context(|| format!("unpacking {name}"))?;
     }
     Ok(())
 }
 
-fn seven(archive: &Path, shop: &Path, stop: &Stop, tell: &mut dyn FnMut(u64)) -> Result<()> {
+fn seven(archive: &Path, password: Option<&str>, shop: &Path, stop: &Stop, tell: &mut dyn FnMut(u64)) -> Result<()> {
     use sevenz_rust2::{ArchiveReader, Error, Password};
     let plain = |e: Error| match e {
-        Error::PasswordRequired | Error::MaybeBadPassword(_) => anyhow!(LOCKED),
+        Error::PasswordRequired | Error::MaybeBadPassword(_) => Locked.into(),
         e => anyhow::Error::from(e),
     };
     let file = BufReader::new(File::open(archive)?);
-    let mut z = ArchiveReader::new_with_memory_limit(file, Password::empty(), (MEMORY >> 10) as usize).map_err(plain)?;
+    let mut z = ArchiveReader::new_with_memory_limit(file, password.map_or_else(Password::empty, Password::from), (MEMORY >> 10) as usize)
+        .map_err(plain)?;
     let total = z.archive().files.iter().map(|f| f.size()).fold(0, u64::saturating_add);
     let mut out = Out::new(archive, shop, stop, tell, z.archive().files.len(), total)?;
     let each = |e: &sevenz_rust2::ArchiveEntry, from: &mut dyn Read| {
@@ -255,14 +293,14 @@ fn seven(archive: &Path, shop: &Path, stop: &Stop, tell: &mut dyn FnMut(u64)) ->
     z.for_each_entries(each).map_err(plain)
 }
 
-fn rar(archive: &Path, shop: &Path, stop: &Stop) -> Result<()> {
+fn rar(archive: &Path, password: Option<&str>, shop: &Path, stop: &Stop) -> Result<()> {
     use rars::{ArchiveReadOptions, ArchiveReader, ErrorKind, ExtractDirOptions, SymlinkPolicy};
     let plain = |e: rars::Error| match e.kind() {
-        ErrorKind::PasswordRequired | ErrorKind::BadPassword => anyhow!(LOCKED),
+        ErrorKind::PasswordRequired | ErrorKind::BadPassword => Locked.into(),
         _ => anyhow::Error::from(e),
     };
     let parts = parts(archive);
-    let read = ArchiveReadOptions::default()
+    let read = ArchiveReadOptions::with_optional_password(password.map(str::as_bytes))
         .with_cancellation(stop)
         .with_max_header_count(MOST_FILES as u64)
         .with_max_reader_workspace_bytes(MEMORY)
@@ -296,6 +334,14 @@ pub mod tests {
             z.start_file(*name, SimpleFileOptions::default()).unwrap();
             z.write_all(data).unwrap();
         }
+        z.finish().unwrap().into_inner()
+    }
+
+    /// One with a password, as they are made now.
+    pub fn a_locked_zip(name: &str, data: &[u8], password: &str) -> Vec<u8> {
+        let mut z = ZipWriter::new(Cursor::new(vec![]));
+        z.start_file(name, SimpleFileOptions::default().with_aes_encryption(zip::AesMode::Aes256, password)).unwrap();
+        z.write_all(data).unwrap();
         z.finish().unwrap().into_inner()
     }
 
@@ -350,7 +396,7 @@ pub mod tests {
     }
 
     fn now(p: &Path) -> Result<PathBuf> {
-        unpack(p, &Stop::new(), &mut |_| {})
+        unpack(p, &[], &Stop::new(), &mut |_| {})
     }
 
     #[test]
@@ -366,7 +412,7 @@ pub mod tests {
         for (name, data) in kinds {
             let d = Dir::new();
             let mut heard = vec![];
-            let to = unpack(&d.put(name, &data), &Stop::new(), &mut |n| heard.push(n)).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            let to = unpack(&d.put(name, &data), &[], &Stop::new(), &mut |n| heard.push(n)).unwrap_or_else(|e| panic!("{name}: {e:#}"));
             assert_eq!(to, d.0.path().join(&name[..1]), "{name}");
             assert_eq!(fs::read(to.join("in").join("two.bin")).unwrap(), long, "{name}");
             assert!(heard.is_sorted() && heard.last().is_none_or(|n| *n == 100), "{name}: {heard:?}");
@@ -439,11 +485,22 @@ pub mod tests {
             sevenz_rust2::EncoderMethod::LZMA2.into(),
         ]);
         z.push_archive_entry(ArchiveEntry::new_file("a"), Some(&b"secret"[..])).unwrap();
+        // As ZIPs were locked before there was AES in them.
+        const OLD: &str = "UEsDBBQAAQAAAAAAIQDl6KJcEgAAAAYAAAABAAAAYQqNAEGv9iaFwj1MrtLFchQb7lBLAQIUABQAAQAAAAAAIQDl6KJcEgAAAAYAAAABAAAAAAAAAAAAAAAAAAAAAABhUEsFBgAAAAABAAEALwAAADEAAAAAAA==";
+        let old = base64::Engine::decode(&base64::prelude::BASE64_STANDARD, OLD).unwrap();
         for (name, data) in [
+            ("c.zip", a_locked_zip("a", b"secret", "x")),
+            ("d.zip", old),
             ("a.7z", z.finish().unwrap().into_inner()),
             ("b.rar", a_rar(ArchiveVersion::Rar50, &[("a", b"secret")], None, Some("x")).remove(0)),
         ] {
-            assert_eq!(now(&d.put(name, &data)).unwrap_err().to_string(), LOCKED, "{name}");
+            let p = d.put(name, &data);
+            let with = |all: &[&str]| unpack(&p, &all.iter().map(|p| p.to_string()).collect::<Vec<_>>(), &Stop::new(), &mut |_| {});
+            for wrong in [&[][..], &["y", "", "XX"]] {
+                let e = with(wrong).unwrap_err();
+                assert!(is_locked(&e) && e.to_string() == LOCKED, "{name}: {e:#}");
+            }
+            assert_eq!(fs::read(with(&["y", "x"]).unwrap().join("a")).unwrap(), b"secret", "{name}");
         }
     }
 
@@ -459,7 +516,7 @@ pub mod tests {
         assert!(o.file("x", &mut io::repeat(0).take(5000), None).unwrap_err().to_string().contains("larger"));
         assert!(Out::new(&p, d.0.path(), &stop, &mut |_| {}, 1, 1 << 50).is_err());
         stop.cancel();
-        assert!(crate::canceled::is_canceled(&unpack(&p, &stop, &mut |_| {}).unwrap_err()));
+        assert!(crate::canceled::is_canceled(&unpack(&p, &[], &stop, &mut |_| {}).unwrap_err()));
         assert!(!workshop(&p).exists());
     }
 }

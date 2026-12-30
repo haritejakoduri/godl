@@ -56,7 +56,7 @@ const TICK: Duration = Duration::from_secs(60);
 const LOOK_TIMEOUT: Duration = Duration::from_secs(150);
 /// So many of its videos are shown.
 const SHOWN: usize = 60;
-const MOST_FOLLOWED: usize = 1000;
+pub(super) const MOST_FOLLOWED: usize = 1000;
 /// Its feed says whether there's something new. Now and then its page is
 /// read all the same.
 const WEEK: i64 = 7 * 24 * HOUR;
@@ -68,7 +68,7 @@ pub(crate) struct Follower {
     /// Held while asking a site: one at a time, and nothing twice.
     looking: Mutex<()>,
     /// Something was changed that says when to look.
-    wake: Notify,
+    pub(super) wake: Notify,
     /// Goes up with each change that a client may want to show.
     changes: AtomicU64,
     /// When to look next, in Unix time, or 0.
@@ -737,6 +737,11 @@ impl Daemon {
         }
     }
 
+    /// Whether it's a video that the user wants kept, or had before.
+    pub(super) fn is_kept(&self, j: &Job) -> bool {
+        !j.options.follow.is_empty() && self.video_of(&j.options.follow, &j.id).is_some_and(|v| v.kept)
+    }
+
     /// Deletes the oldest videos of one that are more than it's to keep:
     /// only those that godl downloaded for it, and that are still where it
     /// put them and in its list.
@@ -794,7 +799,7 @@ fn after(f: &Follow, l: &Listing, seen: Option<(Feed, Vec<Item>)>) -> Feed {
 
 /// Left half-way, or opened and still in use a moment ago: the player says
 /// how far it is every few seconds.
-fn being_watched(j: &Job) -> bool {
+pub(super) fn being_watched(j: &Job) -> bool {
     !j.options.watched.is_empty() || (!j.options.fresh && now() - j.updated_at.timestamp() < 15 * 60)
 }
 

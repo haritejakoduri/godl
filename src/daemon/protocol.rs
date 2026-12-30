@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    follow,
+    backup, follow,
     store::{Job, JobOptions, Settings, nullable},
 };
 
@@ -49,8 +49,23 @@ pub enum Cmd {
     /// Every file of a torrent job, marked with whether it's chosen.
     TorrentChoice,
     SelectFiles,
+    /// Gives a job's files the name in `source`.
+    Rename,
+    /// Puts a waiting job before the one whose ID is in `source`, or first
+    /// if that's "first", or last if it's empty.
+    Move,
+    /// Has a job go on from the link in `source`.
+    NewLink,
+    /// The new key of the server a job's link is to, or the link in
+    /// `source`, is fine.
+    TrustServer,
+    /// What to do once everything is done: "sleep", "shutdown" or, to do
+    /// nothing, "nothing". Empty only asks.
+    WhenDone,
     /// See [`follow::Ask`].
     Follow,
+    /// See [`backup::Ask`].
+    Backup,
 }
 
 fn unset<T: Default + PartialEq>(v: &T) -> bool {
@@ -79,12 +94,18 @@ pub struct Request {
     pub job_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow: Option<follow::Ask>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<backup::Ask>,
     /// stream_torrent: from 1; 0 picks the largest media file.
     #[serde(skip_serializing_if = "unset")]
     pub file_index: usize,
     /// remove: delete the downloaded files too.
     #[serde(skip_serializing_if = "unset")]
     pub purge: bool,
+    /// The user was asked, and wants it all the same: see
+    /// [`Response::ask`].
+    #[serde(skip_serializing_if = "unset")]
+    pub sure: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
 }
@@ -163,6 +184,10 @@ pub struct Response {
     pub ok: bool,
     #[serde(skip_serializing_if = "unset")]
     pub error: String,
+    /// It isn't done before the user has been asked, and the error is what
+    /// about. Asked for again with `sure`, it is.
+    #[serde(skip_serializing_if = "unset")]
+    pub ask: bool,
     /// ping. Daemons before 0.8.1 leave it out.
     #[serde(skip_serializing_if = "unset")]
     pub version: String,
@@ -202,6 +227,11 @@ pub struct Response {
     /// follow: all of them, or the one that was asked about.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub follows: Vec<follow::View>,
+    /// when_done: what's going to be done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when_done: Option<super::whendone::View>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<backup::Answer>,
 }
 
 impl Response {

@@ -1578,6 +1578,11 @@ impl Session {
             trackers.extend(self.trackers.iter().cloned());
         }
 
+        // The SOCKS5 client only does TCP, and these would go around it.
+        if self.connector.is_proxied() {
+            trackers.retain(|t| t.scheme() != "udp");
+        }
+
         let tracker_rx_stats = PeerRxTorrentInfo {
             info_hash,
             session: self.clone(),

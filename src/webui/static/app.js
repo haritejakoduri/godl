@@ -414,7 +414,6 @@ function show() {
   if (view === 'remote') openFolder(at);
   if (view === 'settings' && from.view !== view) fillSettings();
   if (view === 'devices') renderDevices();
-  if (view === 'watch') renderGoing();
   if (view === 'share' && from.view !== view) openShare();
   if (view === 'new' && from.view !== view) openNew();
   settle(view !== from.view || here.name !== from.name);
@@ -508,7 +507,9 @@ let feed = null;
 // `onNew` comes after the form for a new download was drawn, `onJob` adds to
 // what's asked for with it.
 // `onDetail` is told of the download that's open, `onSettings` when they changed.
-const onFeed = [], onStart = [], onNew = [], onJob = [], onDetail = [], onSettings = [];
+// `onRow` hears of each row of what's on the way, `onForm` gets what's about
+// to be sent. `onEnded` comes when what's played has come to its end.
+const onFeed = [], onStart = [], onNew = [], onJob = [], onDetail = [], onSettings = [], onRow = [], onForm = [], onEnded = [];
 function leaveFeed() {
   if (feed) feed.close();
   feed = null;
@@ -766,7 +767,11 @@ const over = (j) => j.status === 'completed' || j.status === 'canceled';
 // Here to be opened, which one that's being uploaded to others is too.
 const ready = (j) => j.status === 'completed' || j.status === 'seeding';
 
+// Any address godl can fetch a file from.
+const WEB = /^(https?|ftps?|sftp):\/\//i;
+
 function jobName(j) {
+  if (j.rename) return j.rename;
   if (j.name) return j.name;
   if (j.type === 'webdav') return base(j.source.split(':').slice(1).join(':')) || j.source;
   if (j.type === 'url' && base(j.output)) return base(j.output);
@@ -776,7 +781,7 @@ function jobName(j) {
     // One that was sent or fetched is kept under a name of godl's making.
     if (!j.source.startsWith('magnet:')) return base(j.source).replace(/\.torrent$/i, '').replace(/^[0-9a-f]{8}-/, '');
   }
-  return j.source.replace(/^https?:\/\/(www\.)?/, '');
+  return j.source.replace(WEB, '').replace(/^www\./, '');
 }
 
 function jobFrom(j) {
@@ -983,6 +988,7 @@ function updateRow(row, j) {
       active && j.speed > 0 ? rate(j.speed) : '',
       active ? (j.eta >= 0 ? left(j.eta) : '') : j.status === 'queued' ? (first && !j.due ? 'Next' : 'Waiting') : j.status === 'paused' ? 'Paused' : ''];
     cols.forEach((c, i) => set(row, 'c' + i, c, (v) => (row.cols[i].textContent = v)));
+    onRow.forEach((hear) => hear(row, j));
   } else {
     set(row, 'fresh', !!j.fresh, (v) => (row.dot.hidden = !v));
   }
@@ -1078,8 +1084,8 @@ const JOB_SORTS = { newest: 'Newest', name: 'Name', size: 'Size', progress: 'Pro
 // Whether it's waiting for its turn without anything of it here yet.
 const inLine = (j) => j.status === 'queued' && !(j.done > 0);
 
-function sortJobs(list, usual) {
-  const by = JOB_ORDER[prefs.jobs], way = prefs.jobsRev ? -1 : 1;
+function sortJobs(list, usual, always) {
+  const by = !always && JOB_ORDER[prefs.jobs], way = !always && prefs.jobsRev ? -1 : 1;
   const pos = new Map(state.order.map((id, i) => [id, i]));
   const newest = (a, b) => pos.get(b.id) - pos.get(a.id);
   // Newest first where it's a tie, or equal rows would swap on every update.
@@ -1087,7 +1093,8 @@ function sortJobs(list, usual) {
 }
 // Newest first, but those waiting come after the others in the order
 // they'll start in. Pausing one never moves it.
-const onTheWay = (a, b, newest) => inLine(a) - inLine(b) || (inLine(a) ? -newest(a, b) : newest(a, b));
+const onTheWay = (a, b, newest) => inLine(a) - inLine(b) || (inLine(a) ? byTurn(a, b, newest) : newest(a, b));
+const byTurn = (a, b, newest) => (a.turn || 0) - (b.turn || 0) || -newest(a, b);
 const latest = (a, b, newest) => (b.ended || b.created) - (a.ended || a.created) || newest(a, b);
 
 let only = '';   // the status asked for
@@ -1157,7 +1164,7 @@ function renderJobs() {
   const focused = document.activeElement;
   const [now, done, off] = listed();
   state.shown = [...now, ...done, ...off];
-  state.next = sortJobs([...state.jobs.values()].filter((j) => j.status === 'queued' && !j.due), (a, b, newest) => -newest(a, b)).map((j) => j.id)[0];
+  state.next = sortJobs([...state.jobs.values()].filter((j) => j.status === 'queued' && !j.due), byTurn, true).map((j) => j.id)[0];
   for (const [id, row] of state.rows) if (!state.jobs.has(id)) { row.li.remove(); state.rows.delete(id); }
   let room = moreJobs.n;
   for (const [ul, jobs, own, card] of [[$('rows-now'), now, true], [$('rows-done'), done, false, $('card-done')], [$('rows-off'), off, false, $('card-off')]]) {
@@ -1271,12 +1278,22 @@ $('bulk').addEventListener('click', async (e) => {
 // ---------- acting on downloads ----------
 
 // Says whether it was done, rather than thought better of.
+// Something is only done once it's been asked about: then that's asked, and
+// it's sent again.
+async function askedFor(ids, what, title, yes) {
+  const r = await api('POST', 'api/jobs/action', Object.assign({ ids }, what)), asks = r.failed.filter((f) => f.ask);
+  if (!asks.length) return r;
+  if (!await ask(title, (asks.length > 1 ? count(asks.length, 'download') + ': ' : '') + sentence({ message: asks[0].error }), [[yes, true, 'chip bad']])) return null;
+  const again = await api('POST', 'api/jobs/action', Object.assign({ ids: asks.map((f) => f.source), sure: true }, what));
+  return { ok: r.ok + again.ok, failed: r.failed.filter((f) => !f.ask).concat(again.failed) };
+}
+
 async function jobAction(ids, action) {
   const jobs = ids.map((id) => state.jobs.get(id)).filter(Boolean), one = jobs.length === 1;
   const them = one ? '“' + jobName(jobs[0]) + '”' : count(jobs.length, 'download');
   let purge = false;
   if (action === 'remove') {
-    const how = await ask('Remove ' + them + '?', 'Taking ' + (one ? 'it' : 'them') + ' off the list leaves the files where they are. Deleted files can’t be brought back.', [
+    const how = await ask('Remove ' + them + '?', 'Taking ' + (one ? 'it' : 'them') + ' off the list leaves the files where they are. ' + (state.info.bin ? 'Deleted files go to the ' + state.info.bin + '.' : 'Deleted files can’t be brought back.'), [
       ['Remove from the list', 'list', 'cta'], ['Remove and delete the files', 'files', 'chip bad'],
     ]);
     if (!how) return false;
@@ -1285,7 +1302,8 @@ async function jobAction(ids, action) {
     if (!await ask('Download ' + them + ' again?', 'The finished ' + (one ? 'file is' : 'files are') + ' replaced.', [['Download again', true, 'cta']])) return false;
   }
   try {
-    const r = await api('POST', 'api/jobs/action', { ids, action, purge });
+    const r = await askedFor(ids, { action, purge }, 'Delete for good?', 'Delete for good');
+    if (!r) return false;
     if (r.failed.length) toast((r.failed.length > 1 ? r.failed.length + ' couldn’t be changed: ' : '') + r.failed[0].error, true);
     else if (action === 'remove') toast(one ? 'Removed' : count(jobs.length, 'download') + ' removed');
     return true;
@@ -1464,10 +1482,10 @@ function renderDetail() {
   set(D, 'facts', [j.source, j.output, j.via, j.type].join('\n'), () => {
     // Where godl keeps a .torrent it was handed is of no interest.
     const given = j.type === 'torrent' && /[\\/]uploads[\\/][0-9a-f]{8}-([^\\/]+)$/.exec(j.source);
-    const web = /^(https?|magnet):/i.test(j.source);
+    const web = WEB.test(j.source) || /^magnet:/i.test(j.source);
     const fact = (name, value, more) => el('div', {}, el('div', {}, el('dt', { text: name }), el('dd', { text: value })), more);
     $('d-facts').replaceChildren(
-      fact(j.type === 'webdav' ? 'On the server' : j.via === 'torbox' ? 'From, by way of TorBox' : 'From', given ? given[1] : web ? j.source.replace(/^https?:\/\/(www\.)?/, '') : j.source, web ? copyButton(() => j.source, 'Copy the link') : null),
+      fact(j.type === 'webdav' ? 'On the server' : j.via === 'torbox' ? 'From, by way of TorBox' : 'From', given ? given[1] : web ? j.source.replace(WEB, '').replace(/^www\./, '') : j.source, web ? copyButton(() => j.source, 'Copy the link') : null),
       fact('Saved to', onIphone() && j.output ? shownDir(j.output) + ', in the Files app' : j.output || '—', j.output && !onIphone() ? copyButton(() => j.output, 'Copy where it is') : null),
       fact('Added', new Date(j.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })));
   });
@@ -1486,7 +1504,7 @@ function copyButton(what, label) {
 $('d-more').addEventListener('click', () => {
   const j = state.jobs.get(D.id);
   if (!j) return;
-  const id = j.id, to = (action) => () => jobAction([id], action), web = /^(https?|magnet):/i.test(j.source);
+  const id = j.id, to = (action) => () => jobAction([id], action), web = WEB.test(j.source) || /^magnet:/i.test(j.source);
   openMenu($('d-more'), [
     j.status === 'queued' && { text: 'Pause', icon: 'pause', do: to('pause') },
     web && { text: 'Copy the link', icon: 'copy', now: true, do: async () => { if (await copyText(j.source)) toast('Link copied'); } },
@@ -1780,7 +1798,7 @@ function guessList(link) {
 }
 const listOf = (link) => (playlists.has(link) ? playlists.get(link) : guessList(link));
 const kindOf = (link) => (isTorrent(link) ? 'torrent' : isVideo(link) || listOf(link) === 'video' ? 'social' : 'url');
-const hostOf = (link) => { const m = /^https?:\/\/(?:[^@/]*@)?(?:www\.)?([^/:?#]+)/i.exec(link); return m ? m[1] : ''; };
+const hostOf = (link) => { const m = /^(?:https?|ftps?|sftp):\/\/(?:[^@/]*@)?(?:www\.)?([^/:?#]+)/i.exec(link); return m ? m[1] : ''; };
 // A link to one video that names the list it's in as well.
 const inList = (link) => /[?&]list=/.test(link) && (/[?&]v=/.test(link) || /^https?:\/\/(www\.)?youtu\.be\/\w/i.test(link));
 
@@ -1796,12 +1814,12 @@ const chosen = { preset: 'best', pieces: 4, whole: false, folder: '', via: '', s
 // its own making; what's shown is what they were called.
 let given = [];   // {name, path}
 const newLinks = () => [...given.map((g) => g.path), ...[].concat(...lines($('new-links').value).map(apart))];
-const apart = (line) => line.split(/\s+(?=https?:\/\/|magnet:\?)/i);
+const apart = (line) => line.split(/\s+(?=(?:https?|ftps?|sftp):\/\/|magnet:\?)/i);
 
 // The links in what was pasted, dropped or shared: apps like to put a title
 // in front of one, and something after it.
 function linksIn(text) {
-  const start = /https?:\/\/|magnet:\?/i;
+  const start = /(?:https?|ftps?|sftp):\/\/|magnet:\?/i;
   return [].concat(...lines(text).map((line) => apart(line).filter((part) => start.test(part)).map((part) => {
     const link = part.slice(part.search(start));
     return /^m/i.test(link) ? link : link.split(/\s/)[0];
@@ -1865,9 +1883,9 @@ function forgetOthers(links) {
 async function lookUp() {
   const all = newLinks(), link = all.length === 1 ? all[0] : '';
   // Not yet known to be what its address says.
-  const unsure = !kindChosen && !playlists.has(link) && !!guessList(link), body = { type: kind, links: [link], auto: unsure, ...(kind === 'torrent' ? {} : headerFields()) };
+  const unsure = !kindChosen && !playlists.has(link) && !!guessList(link), body = { type: kind, links: [withLogin(link)], auto: unsure, ...(kind === 'torrent' ? {} : headerFields()) };
   if (kind === 'social') Object.assign(body, { cookies_from_browser: field('new-browser'), single: inList(link) && !chosen.whole });
-  const can = isUnfit(link) && !unsure ? false : kind === 'torrent' ? isTorrent(link) : /^https?:\/\/[^/]+\.?[^/]*/i.test(link);
+  const can = (isUnfit(link) && !unsure) || rangeIn(link) ? false : kind === 'torrent' ? isTorrent(link) : /^(https?|ftps?|sftp):\/\/[^/]+/i.test(link);
   const key = can ? JSON.stringify(body) : '';
   if (key === look.key) return;
   const seq = ++look.seq;
@@ -1932,8 +1950,8 @@ function renderLook() {
     about = joined(['Torrent', bytes(sizeOf(picked.files)), picked.files.length > 1 && count(picked.files.length, 'file')]);
   } else if (kind === 'url') {
     name = of.name;
-    what = typeOf(name) || 'file';
-    about = of.page ? 'This is a web page, not a file. ' + (onIphone() ? 'The iPhone app can’t get a video out of one yet.' : 'If there’s a video in it, choose Video.') : joined([KIND_WORD[what], of.size >= 0 ? bytes(of.size) : 'size not known', hostOf(link)]);
+    what = of.folder ? 'folder' : typeOf(name) || 'file';
+    about = (of.login || of.new_key) && sentence({ message: of.login || of.new_key }) || (of.folder && joined([KIND_WORD.folder, bytes(of.size), count(of.folder.length, 'file'), hostOf(link)])) || (of.page ? 'This is a web page, not a file. ' + (onIphone() ? 'The iPhone app can’t get a video out of one yet.' : 'If there’s a video in it, choose Video.') : joined([KIND_WORD[what], of.size >= 0 ? bytes(of.size) : 'size not known', hostOf(link)]));
   } else {
     name = of.name || hostOf(link);
     about = joined([of.live && 'Live now', of.count > 1 ? count(of.count, 'video') : of.duration > 0 && lengthIs(of.duration), hostOf(link)]);
@@ -2010,7 +2028,9 @@ function renderNew() {
   const on = renderPick();
   let size = 0;
   if (one && of) size = kind === 'url' ? of.size : kind === 'social' ? of.sizes[chosen.preset] : on ? sizeOf(on) : sizeOf(picked.files);
-  const what = links.length > 1 ? ' ' + count(links.length - unfit || links.length, 'link') : one && of && of.count > 1 ? ' ' + count(of.count, 'video') : on && on.length < picked.files.length ? ' ' + count(on.length, 'file') : '';
+  const own = ownCount(links);
+  if (own) size = own.size;
+  const what = own ? ' ' + own.what : links.length > 1 ? ' ' + count(links.length - unfit || links.length, 'link') : one && of && of.count > 1 ? ' ' + count(of.count, 'video') : on && on.length < picked.files.length ? ' ' + count(on.length, 'file') : '';
   // Hours that begin in the day aren't tonight's.
   const start = chosen.start || usualStart(), evening = !state.info.settings.hours_on || state.info.settings.hours_from >= 17 * 60;
   choices($('starts'), [['now', 'Now'], ...(inApp() ? [['wifi', 'On Wi-Fi']] : []), ['tonight', evening ? 'Tonight' : 'At ' + clockTime(startTime('tonight'))], ['time', 'Pick a time']], start, (v) => { chosen.start = v; renderNew(); if (v === 'time') $('start-at').focus(); });
@@ -2027,7 +2047,7 @@ function renderNew() {
   if (onIphone() && at) $('start-says').textContent = 'It starts ' + says + ' if godl is open then, or else the next time you open it.';
   $('new-does').textContent = 'Download' + ({ wifi: ' on Wi-Fi', tonight: evening ? ' tonight' : ' at ' + clockTime(startTime('tonight')), time: at ? ' ' + says : ' later' }[start] || '') + what + (size > 0 && start !== 'time' ? ' · ' + bytes(size) : '');
   if (channels) $('new-does').textContent = 'Add its channels to Watch';
-  $('new-submit').disabled = (!!on && !on.length) || (unfit > 0 && unfit === links.length);
+  $('new-submit').disabled = (!!on && !on.length) || (!!own && own.none) || (unfit > 0 && unfit === links.length);
   $('new-watch').hidden = !(kind === 'social' && one && !(of && of.count > 1));
   onNew.forEach((hear) => hear());
 }
@@ -2257,10 +2277,12 @@ $('new-form').addEventListener('submit', async (e) => {
   for (const [type, some] of sorted) {
     if (some.some(isUnfit)) { failed.push(NO_VIDEOS); stay.push(...some); continue; }
     try {
-      const r = await api('POST', 'api/jobs', newJobs(type, some));
+      const body = newJobs(type, some);
+      onForm.forEach((f) => f(body));
+      const r = await api('POST', 'api/jobs', body);
       started += r.started.length;
       onStarted.forEach((hear) => hear(r.started, true));
-      for (const f of r.failed) { failed.push(f.error); stay.push(...(some.length === 1 ? some : [f.source])); }
+      for (const f of r.failed) { failed.push(f.error); stay.push(...(some.length === 1 && !r.started.length ? some : [f.source])); }
     } catch (err) { failed.push(err.message); stay.push(...some); }
   }
   $('new-submit').disabled = false;
@@ -2292,7 +2314,7 @@ $('new-watch').addEventListener('click', () => {
   openPlayer({ kind: 'link', link, quality, cookies: prefs.watchCookies }, (look.of && look.of.name) || link);
 });
 
-// ---------- devices, and what to go on watching ----------
+// ---------- devices ----------
 
 function renderDevices() {
   const rows = state.info.connections.map((c) => el('li', { class: 'row' }, el('span', { class: 't', 'data-k': 'folder', 'aria-hidden': 'true' }, icon('server')),
@@ -2300,20 +2322,6 @@ function renderDevices() {
   rows.push(el('li', { class: 'row' }, el('span', { class: 't', 'data-k': 'file', 'aria-hidden': 'true' }, icon('plus')),
     el('button', { type: 'button', class: 'x', onclick: () => { go('#remote'); setTimeout(addServer); } }, el('b', { text: 'Add a server' }), el('span', { text: 'A NAS, Nextcloud or another WebDAV server' }))));
   $('servers').replaceChildren(...rows);
-}
-
-function renderGoing() {
-  const all = [...state.jobs.values()].filter((j) => unseen(j) && playable(j)).sort((a, b) => (b.watched.when || b.ended || b.created) - (a.watched.when || a.ended || a.created));
-  const key = JSON.stringify(all.map((j) => [j.id, unseen(j)]));
-  $('watch-going').hidden = !all.length;
-  if ($('going').key === key) return;
-  $('going').key = key;
-  $('going').replaceChildren(...all.slice(0, 12).map((j) => {
-    const far = el('i');
-    far.style.width = Math.round((1 - unseen(j) / j.watched.length) * 100) + '%';
-    return el('button', { type: 'button', class: 'film', onclick: () => play(j) },
-      el('span', { class: 'pic', 'data-k': jobKind(j) }, icon('play'), el('i', { class: 'begun' }, far)), el('b', { text: jobName(j) }), el('small', { text: unseenLine(j) }));
-  }));
 }
 
 // ---------- servers ----------
@@ -2763,7 +2771,7 @@ let saving = Promise.resolve();
 function save(change) {
   saving = saving.then(async () => {
     const s = state.info.settings, body = { webui_password: '', torbox_api_key: '', torbox_key_clear: false };
-    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'download_dir', 'sign_in_with', 'site_gentle', 'site_at_once', 'site_gap', 'site_hourly', 'hours_days', 'slow_on', 'slow_from', 'slow_to', 'slow_days', 'slow_rate', 'proxy_sites', 'min_free', 'clean_on', 'clean_days', 'look_up_names', 'language', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
+    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'download_dir', 'sign_in_with', 'site_gentle', 'site_at_once', 'site_gap', 'site_hourly', 'hours_days', 'slow_on', 'slow_from', 'slow_to', 'slow_days', 'slow_rate', 'proxy_sites', 'min_free', 'clean_on', 'clean_days', 'look_up_names', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
     state.info.settings = await api('PUT', 'api/settings', Object.assign(body, change));
     if (change.download_dir !== undefined) await downloadsMoved();
   });
@@ -3308,7 +3316,7 @@ video.addEventListener('ended', () => {
   if (P.info && P.info.live) { fellOff(); return; }
   keepPlace();
   const next = P.files[P.files.indexOf(thisFile()) + 1];
-  if (P.info && !P.info.video && next) playFile(next.file);
+  if (P.info && !P.info.video && next) playFile(next.file); else onEnded.forEach((hear) => hear());
 });
 
 const dragged = () => ($('p-seek').value / 1000) * duration();
@@ -3436,6 +3444,7 @@ document.addEventListener('keydown', (e) => {
     else if (here.view === 'new') goBack();
     else if (here.view === 'downloads' ? D.id : here.at.length > 1) goUp();
   } else if (e.key === '/' && !typed && $('menu').hidden) {
+    if (here.view === 'watch') { e.preventDefault(); openFind(); return; }
     const box = [$('job-filter'), $('browse-filter')].find((b) => !b.closest('.tools').hidden && !b.closest('.find').hidden);
     if (box) { e.preventDefault(); box.focus(); }
   }

@@ -56,15 +56,21 @@ rand = "0.9"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex = "1"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream", "multipart", "system-proxy", "json", "query"] }
+# In use already, for the names of websites.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream", "multipart", "system-proxy", "socks", "json", "query"] }
 rpassword = "7"
+russh = { version = "0.67", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "key-rsa"] }
+russh-sftp = "4"
 rusqlite = { version = "0.44", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 socket2 = "0.6"
 subtle = "2"
+suppaftp = { version = "13", default-features = false, features = ["deprecated", "tokio-rustls-aws-lc-rs"] }
 tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
@@ -73,10 +79,12 @@ tokio-util = { version = "0.7", features = ["compat", "io", "rt"] }
 unicode-width = "0.2"
 url = "2"
 x509-parser = "0.18"
-zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2"] }
-rars = { version = "0.13", default-features = false }
-sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "ppmd", "deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2", "aes-crypto"] }
+rars = { version = "0.13", default-features = false, features = ["encryption"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "ppmd", "deflate", "aes256"] }
 qrcodegen = "1"
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -90,16 +98,19 @@ png = "0.18"
 tray-icon = "0.29"
 tao = { version = "0.38", default-features = false }
 
-# The versions must be the ones reqwest uses: it's their state that the app
-# sets up.
+# What tao and the tray icon use, for the Trash.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
+
+# The version must be the one that reqwest's rustls-platform-verifier uses,
+# and that one's the same as above: it's their state that the app sets up.
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"
-rustls-platform-verifier = "0.7"
 
 [target.'cfg(windows)'.dependencies]
 async-io = "2"
 uds_windows = "1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56"
 
 [dev-dependencies]

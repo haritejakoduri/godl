@@ -108,6 +108,28 @@ impl Store {
         Ok(q.query_row(params![what, kind as i64], |r| r.get(0)).optional()?)
     }
 
+    /// All of it, the latest first, and when that was.
+    pub fn everything_had(&self) -> Result<Vec<(String, Kind, i64)>> {
+        let db = self.db();
+        let mut q = db.prepare("SELECT what, kind, at FROM had ORDER BY at DESC LIMIT ?")?;
+        let kind = |n: i64| match n {
+            1 => Kind::Song,
+            2 => Kind::Pictures,
+            _ => Kind::Video,
+        };
+        Ok(q.query_map([MOST], |r| Ok((r.get(0)?, kind(r.get(1)?), r.get(2)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Adds what was downloaded elsewhere.
+    pub fn add_had(&self, all: &[(String, Kind, i64)]) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        for (what, kind, at) in all {
+            note(&tx, what, *kind, *at)?;
+        }
+        Ok(tx.commit()?)
+    }
+
     /// All of a kind that yt-dlp knows by the same name.
     pub fn all_had(&self, kind: Kind) -> Result<Vec<String>> {
         let db = self.db();

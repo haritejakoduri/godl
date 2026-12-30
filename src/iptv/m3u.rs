@@ -5,12 +5,14 @@
 use std::io::{self, BufRead, Read};
 
 use percent_encoding::percent_decode_str;
+use serde::{Deserialize, Serialize};
 
 /// A line longer than this isn't one, but some other file.
 const MAX_LINE: u64 = 64 << 10;
 pub const MAX_CHANNELS: usize = 200_000;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Channel {
     pub name: String,
     pub group: String,

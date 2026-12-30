@@ -496,6 +496,11 @@ fn removing_asks_first() {
     ui.shows("Remove “job1.bin” and delete its files?");
     assert_eq!(removed(ui.press("y")), ("job1".into(), true));
     assert_eq!(removed(ui.press("dy")), ("job1".into(), false));
+    ui.m.update(Msg::NoBin { ids: vec!["job1".into()], why: "There’s no bin there, so it would be gone for good.".into() });
+    ui.shows("Delete for good?");
+    assert!(ui.press("n").is_none());
+    ui.m.update(Msg::NoBin { ids: vec!["job1".into()], why: String::new() });
+    assert!(matches!(ui.press("y"), Some(Effect::ForGood(ids)) if ids == ["job1"]));
     assert!(ui.press("dD").is_none(), "that's asked about once more");
     assert_eq!(removed(ui.press("y")), ("job1".into(), true));
     assert!(ui.press("d\n").is_none());
@@ -1244,7 +1249,7 @@ fn a_browser_to_sign_in_with() {
 
 #[test]
 fn a_saved_secret_is_never_shown() {
-    let at = ALL.iter().position(|f| matches!(f.edit, Edit::Secret(_))).unwrap();
+    let at = ALL.iter().position(|f| f.label == "Password" && matches!(f.edit, Edit::Secret(_))).unwrap();
     // Some of those above it aren't there while what they belong to is off.
     let start = || {
         let set = Settings { webui_password: "hunter2".into(), auto_retry: false, ..Default::default() };

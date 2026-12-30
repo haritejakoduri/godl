@@ -19,6 +19,7 @@ use crate::paths;
 
 pub mod follow;
 pub mod had;
+pub mod library;
 
 macro_rules! string_enum {
     ($(#[$m:meta])* $name:ident { $($var:ident = $s:literal),* $(,)? }) => {
@@ -187,6 +188,19 @@ pub struct JobOptions {
     /// What's written into the file (social, url).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub song: Option<Song>,
+    /// Its place among those that wait, the lowest first. One nobody moved
+    /// has 0, and goes by its age.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub turn: i64,
+    /// What it's to be called once it's here.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rename: String,
+    /// What a renamed torrent was called, which it's checked by.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub was: String,
+    /// The server's own mark of the file's version (url).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub etag: String,
 }
 
 /// What a music app shows of a file. Empty is whatever the site says.
@@ -439,8 +453,6 @@ pub struct Settings {
     pub look_up_names: bool,
     /// The user's own key for films (TMDB).
     pub film_key: String,
-    /// "" goes by the device, else "en", "te" or "hi".
-    pub language: String,
 }
 
 impl Default for Settings {
@@ -493,7 +505,6 @@ impl Default for Settings {
             clean_days: 7,
             look_up_names: false,
             film_key: String::new(),
-            language: String::new(),
         }
     }
 }
@@ -548,7 +559,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 46] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 45] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -596,7 +607,6 @@ impl Settings {
             ("clean_days", &mut self.clean_days),
             ("look_up_names", &mut self.look_up_names),
             ("film_key", &mut self.film_key),
-            ("language", &mut self.language),
         ]
     }
 }
@@ -655,31 +665,17 @@ impl Store {
     pub fn create_job(&self, j: &mut Job) -> Result<()> {
         j.created_at = Local::now();
         j.updated_at = j.created_at;
-        self.db().execute(
-            &format!("INSERT INTO jobs ({JOB_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
-            params![
-                j.id,
-                j.kind.as_str(),
-                j.source,
-                j.output,
-                j.format,
-                j.concurrency,
-                j.status.as_str(),
-                j.bytes_done,
-                j.bytes_total,
-                j.resume_offset,
-                j.info_hash,
-                serde_json::to_string(&j.resolved_paths)?,
-                j.error_msg,
-                j.limit_rate,
-                j.sha256,
-                j.retry_count,
-                serde_json::to_string(&j.options)?,
-                j.created_at.timestamp(),
-                j.updated_at.timestamp()
-            ],
-        )?;
-        Ok(())
+        insert_job(&self.db(), j)
+    }
+
+    /// Adds jobs from a backup, all of them or none, from when they were.
+    pub fn add_old_jobs(&self, all: &[Job]) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        for j in all {
+            insert_job(&tx, j)?;
+        }
+        Ok(tx.commit()?)
     }
 
     /// Reads job `id`, lets `f` change it, and writes it back, atomically
@@ -765,10 +761,13 @@ impl Store {
         self.query_jobs("ORDER BY created_at ASC", &[])
     }
 
-    /// Jobs waiting for a slot, oldest first. Its own indexed query
-    /// because it runs on every job completion.
+    /// Jobs waiting for a slot, in the order they were put in and otherwise
+    /// oldest first. Its own indexed query because it runs on every job
+    /// completion.
     pub fn queued_jobs(&self) -> Result<Vec<Job>> {
-        self.query_jobs("WHERE status=? ORDER BY created_at ASC", &[&JobStatus::Queued.as_str()])
+        let mut all = self.query_jobs("WHERE status=? ORDER BY created_at ASC", &[&JobStatus::Queued.as_str()])?;
+        all.sort_by_key(|j| j.options.turn);
+        Ok(all)
     }
 
     pub fn settings(&self) -> Result<Settings> {
@@ -831,6 +830,34 @@ impl Store {
 
 fn get(db: &Connection, id: &str) -> Result<Option<Job>> {
     Ok(db.prepare_cached(&format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id=?"))?.query_row([id], job_from_row).optional()?)
+}
+
+fn insert_job(db: &Connection, j: &Job) -> Result<()> {
+    db.execute(
+        &format!("INSERT INTO jobs ({JOB_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+        params![
+            j.id,
+            j.kind.as_str(),
+            j.source,
+            j.output,
+            j.format,
+            j.concurrency,
+            j.status.as_str(),
+            j.bytes_done,
+            j.bytes_total,
+            j.resume_offset,
+            j.info_hash,
+            serde_json::to_string(&j.resolved_paths)?,
+            j.error_msg,
+            j.limit_rate,
+            j.sha256,
+            j.retry_count,
+            serde_json::to_string(&j.options)?,
+            j.created_at.timestamp(),
+            j.updated_at.timestamp()
+        ],
+    )?;
+    Ok(())
 }
 
 fn write_job(db: &Connection, j: &mut Job) -> Result<()> {
@@ -902,6 +929,7 @@ fn migrate(db: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs(created_at);
          CREATE INDEX IF NOT EXISTS jobs_status_created_at ON jobs(status, created_at);",
     )?;
+    library::migrate(db)?;
     follow::migrate(db)?;
     had::migrate(db)
 }

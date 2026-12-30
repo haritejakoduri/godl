@@ -138,6 +138,10 @@ pub(crate) struct StreamConnector {
 }
 
 impl StreamConnector {
+    pub fn is_proxied(&self) -> bool {
+        self.proxy_config.is_some()
+    }
+
     pub async fn new(config: StreamConnectorArgs) -> anyhow::Result<Self> {
         #[allow(clippy::single_match)]
         match (

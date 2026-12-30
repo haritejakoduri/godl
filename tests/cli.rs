@@ -199,7 +199,7 @@ fn pause_restart_resume_purge() {
     rig.wait("completed");
     assert_eq!(fs::read(rig.path("slow.bin")).unwrap(), content);
 
-    assert_eq!(rig.ok(&["remove", "--purge", &id]), format!("Removed {id} and deleted its downloaded file(s)\n"));
+    assert_eq!(rig.ok(&["remove", "--purge", &id]), format!("Removed {id}; what it downloaded is in the Trash\n"));
     assert!(!rig.path("slow.bin").exists());
     assert!(rig.ok(&["list"]).starts_with("No jobs yet."));
 }
@@ -397,6 +397,25 @@ fn connections() {
     assert!(rig.fails(&["connection", "rm", "nas"]).contains("not found"));
     assert!(rig.fails(&["connection", "add", "a b", "--url", "http://x"]).contains("only letters"));
     assert!(rig.fails(&["connection", "add", "a", "--url", "ftp://x"]).contains("http:// or https://"));
+}
+
+#[test]
+fn moving_to_another_computer() {
+    let (old, new) = (Rig::new(), Rig::new());
+    old.ok(&["connection", "add", "nas", "--url", "https://dav.example/", "--username", "alice", "--password", "dav-secret"]);
+    let said = old.ok(&["backup", "plain.godl"]);
+    assert!(said.contains("The login of the server “nas”"), "{said}");
+    assert!(old.fails(&["backup", "plain.godl"]).contains("--force"));
+    assert!(old.fails(&["backup", "x.godl", "--only", "nothing"]).contains("part of a backup; there are settings"));
+    old.ok(&["backup", "locked.godl", "--with-passwords", "--password", "correct horse"]);
+
+    let file = old.path("locked.godl");
+    let file = file.to_str().unwrap();
+    new.fails(&["restore", file, "--password", "correct horse"]);
+    new.fails(&["restore", file, "--password", "wrong horse", "--yes"]);
+    assert!(new.ok(&["connection", "list"]).starts_with("No connections yet."));
+    new.ok(&["restore", file, "--password", "correct horse", "--with-passwords", "--yes"]);
+    assert!(new.ok(&["connection", "list"]).contains("nas   webdav  alice"));
 }
 
 /// Mistakes that have to be caught without starting a daemon.

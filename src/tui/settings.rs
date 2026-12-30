@@ -78,6 +78,35 @@ fn minute(v: &str) -> Result<i64> {
     time.ok_or_else(|| anyhow::anyhow!("It must be a time, such as 11:00 PM."))
 }
 
+const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const EVERY_DAY: i64 = 127;
+
+/// Days as the settings have them, a bit each.
+fn days(bits: i64) -> String {
+    if bits == EVERY_DAY {
+        return "Every day".into();
+    }
+    let on = DAYS.iter().enumerate().filter(|(i, _)| bits & (1 << i) != 0).map(|(_, d)| *d);
+    on.collect::<Vec<_>>().join(", ")
+}
+
+/// "Mon, Tue", "monday friday" or "every day".
+fn some_days(v: &str) -> Result<i64> {
+    let v = v.trim().to_lowercase();
+    if v == "every day" {
+        return Ok(EVERY_DAY);
+    }
+    let of = |w: &str| DAYS.iter().position(|d| w.starts_with(&d.to_lowercase()));
+    let mut words = v.split(|c: char| c == ',' || c.is_whitespace()).filter(|w| !w.is_empty()).peekable();
+    if words.peek().is_none() {
+        bail!("Name at least one day, such as Mon, Tue.");
+    }
+    words.try_fold(0, |bits, w| match of(w) {
+        Some(i) => Ok(bits | 1 << i),
+        None => bail!("“{w}” isn’t a day. Write them as Mon, Tue."),
+    })
+}
+
 fn rate(v: &str) -> Result<String> {
     let v = v.trim();
     if !v.is_empty() {
@@ -92,6 +121,7 @@ fn browsers() -> Vec<(String, String)> {
     std::iter::once(none).chain(browsers::found().iter().map(|b| (b.id.to_string(), b.name.to_string()))).collect()
 }
 
+const HELP_DAYS: &str = "The days they begin on, such as Mon, Tue, or Every day. 11 PM to 7 AM on Fri goes on into Saturday.";
 const SECRET_HELP: &str = "Never shown. Type a new one, or - to remove it.";
 
 pub const ALL: &[Setting] = &[
@@ -158,12 +188,76 @@ pub const ALL: &[Setting] = &[
         ..setting("To", "Such as 7:00 AM.", Edit::Text(|s| clock(s.hours_to), |s, v| minute(v).map(|m| s.hours_to = m)))
     },
     Setting {
+        shown: |s| s.hours_on,
+        ..setting("On these days", HELP_DAYS, Edit::Text(|s| days(s.hours_days), |s, v| some_days(v).map(|d| s.hours_days = d)))
+    },
+    setting("Slower at certain times", "So that others can use the internet, too.", Edit::Toggle(|s| &mut s.slow_on)),
+    Setting {
+        shown: |s| s.slow_on,
+        ..setting("From", "Such as 9:00 AM.", Edit::Text(|s| clock(s.slow_from), |s, v| minute(v).map(|m| s.slow_from = m)))
+    },
+    Setting {
+        shown: |s| s.slow_on,
+        ..setting("To", "Such as 6:00 PM.", Edit::Text(|s| clock(s.slow_to), |s, v| minute(v).map(|m| s.slow_to = m)))
+    },
+    Setting {
+        shown: |s| s.slow_on,
+        ..setting("On these days", HELP_DAYS, Edit::Text(|s| days(s.slow_days), |s, v| some_days(v).map(|d| s.slow_days = d)))
+    },
+    Setting {
+        shown: |s| s.slow_on,
+        ..setting(
+            "No faster than",
+            "Such as 2M. Videos keep to the limit there is when they start.",
+            Edit::Text(|s| s.slow_rate.clone(), |s, v| rate(v).map(|r| s.slow_rate = r)),
+        )
+    },
+    Setting {
+        heading: "Room on the disk",
+        ..setting(
+            "Always leave free, in GiB",
+            "Downloads wait rather than take more. 0 is no limit.",
+            Edit::Text(|s| s.min_free.to_string(), |s, v| whole(v, 0, 1000, "a whole number from 0 to 1000").map(|n| s.min_free = n)),
+        )
+    },
+    setting(
+        "Delete watched videos",
+        "Those you watched to the end in godl’s page, some days later. You’re told the day before.",
+        Edit::Toggle(|s| &mut s.clean_on),
+    ),
+    Setting {
+        shown: |s| s.clean_on,
+        ..setting(
+            "After",
+            "So many days, 1 to 365.",
+            Edit::Text(|s| s.clean_days.to_string(), |s, v| whole(v, 1, 365, "a whole number from 1 to 365").map(|n| s.clean_days = n)),
+        )
+    },
+    Setting {
         heading: "Once it’s here",
         ..setting("Unpack ZIP, RAR and 7z", "Into a folder of its own, beside it.", Edit::Toggle(|s| &mut s.unpack))
     },
     Setting {
         shown: |s| s.unpack,
         ..setting("Delete the archive afterwards", "If it could be unpacked.", Edit::Toggle(|s| &mut s.unpack_clean))
+    },
+    Setting {
+        empty: "Type one to add it",
+        ..setting(
+            "Archive passwords",
+            "Tried when unpacking, and never shown. Type one to add it, or - to forget them all.",
+            Edit::Text(
+                |_| String::new(),
+                |s, v| {
+                    if v.trim() == "-" {
+                        s.archive_passwords.clear();
+                    } else if !v.is_empty() {
+                        s.archive_passwords = format!("{}\n{v}", s.archive_passwords).trim_start().into();
+                    }
+                    Ok(())
+                },
+            ),
+        )
     },
     setting("Sort into folders", "Videos, music, documents and so on.", Edit::Toggle(|s| &mut s.sort)),
     Setting {
@@ -219,6 +313,45 @@ pub const ALL: &[Setting] = &[
                     let n =
                         if v.trim().is_empty() { Ok(0) } else { whole(v, 0, 1000, "a whole number up to 1000, or nothing for no limit") };
                     n.map(|n| s.site_hourly = n)
+                },
+            ),
+        )
+    },
+    Setting {
+        heading: "Library",
+        ..setting(
+            "Look up names online",
+            "Posters and episode names for the page. The names of your films and series are sent to TVmaze and TMDB.",
+            Edit::Toggle(|s| &mut s.look_up_names),
+        )
+    },
+    Setting {
+        shown: |s| s.look_up_names,
+        ..setting(
+            "Your TMDB key, for films",
+            "Free, from your account at themoviedb.org. Never shown; type - to remove it.",
+            Edit::Secret(|s| &mut s.film_key),
+        )
+    },
+    Setting {
+        heading: "Connection",
+        ..setting(
+            "Proxy",
+            "Such as socks5://name:password@host:1080. Never shown; type - to remove it. Torrents need SOCKS5.",
+            Edit::Secret(|s| &mut s.proxy),
+        )
+    },
+    Setting {
+        empty: "All",
+        shown: |s| !s.proxy.is_empty(),
+        ..setting(
+            "Only for these sites",
+            "Such as example.com youtube.com. Nothing for all.",
+            Edit::Text(
+                |s| s.proxy_sites.clone(),
+                |s, v| {
+                    s.proxy_sites = v.trim().into();
+                    Ok(())
                 },
             ),
         )
@@ -438,5 +571,14 @@ mod tests {
             assert!(minute(wrong).is_err(), "{wrong}");
         }
         assert_eq!((clock(1380), clock(5)), ("11:00 PM".into(), "12:05 AM".into()));
+    }
+
+    #[test]
+    fn days_as_they_are_written() {
+        for (v, bits) in [("Mon, Tue", 3), ("friday sun", 16 + 64), ("Every day", 127), ("mon tue wed thu fri sat sun", 127)] {
+            assert_eq!(some_days(v).unwrap(), bits, "{v}");
+            assert_eq!(some_days(&days(bits)).unwrap(), bits);
+        }
+        assert!(some_days("").is_err() && some_days("someday").is_err());
     }
 }

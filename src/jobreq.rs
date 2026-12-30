@@ -5,7 +5,7 @@ use std::{collections::HashSet, path::Path};
 
 use anyhow::{Result, bail};
 
-use crate::{disk, folders, paths};
+use crate::{disk, folders, paths, remote};
 
 /// Resolves an output setting to an absolute path. `name`, if any, is for the
 /// file inside a folder. Which one downloads go to otherwise is for the daemon
@@ -55,6 +55,11 @@ pub fn is_web(s: &str) -> bool {
     ["https://", "http://"].iter().any(|p| s.get(..p.len()).is_some_and(|q| q.eq_ignore_ascii_case(p)))
 }
 
+/// Whether it's a link to a file itself, on whatever kind of server.
+pub fn is_direct(s: &str) -> bool {
+    is_web(s) || remote::is(s)
+}
+
 /// Picks each link's destination file, given the name derived for each,
 /// which is only used for one link unless [`names_file`]. Several links all
 /// land in `output`.
@@ -66,6 +71,22 @@ pub fn url_outputs(names: &[String], output: &str) -> Result<Vec<String>> {
     folders::prepare(&dir)?;
     let mut taken = HashSet::new();
     Ok(names.iter().map(|n| paths::to_string(&dir.join(unique_name(n, &mut taken)))).collect())
+}
+
+/// The link and the destination of each of a remote folder's files, which
+/// land in a folder of its name.
+pub fn from_folder(link: &str, files: &[String], output: &str) -> Result<Vec<(String, String)>> {
+    let dir = Path::new(&output_path(output, "")?).join(remote::name(link));
+    let mut taken = HashSet::new();
+    let mut one = |f: &String| {
+        // A server may come up with a name that leads elsewhere.
+        let parts: Vec<_> = f.split('/').filter(|p| !matches!(*p, "" | "." | "..")).map(paths::usable).collect();
+        let (name, dirs) = parts.split_last()?;
+        let to = dirs.iter().fold(dir.clone(), |d, p| d.join(p.replace(':', "_")));
+        let place = unique_name(&paths::to_string(&to.join(name.replace(':', "_"))), &mut taken);
+        Some((remote::inside(link, f), place))
+    };
+    Ok(files.iter().filter_map(&mut one).collect())
 }
 
 /// `name`, or "name (2).ext" and so on if this batch already used it.

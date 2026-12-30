@@ -25,7 +25,7 @@ pub(super) use crate::{testutil::serve, webdav::tests::dav};
 
 /// A daemon with its own state and an output folder.
 pub(super) struct Rig {
-    d: Arc<Daemon>,
+    pub(super) d: Arc<Daemon>,
     pub(super) dir: TempDir,
 }
 

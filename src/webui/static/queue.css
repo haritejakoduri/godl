@@ -1,1 +1,35 @@
-/* Order, names, new links and what happens once all is done. */
+/* Order, names, new links and what happens once all is done: see queue.js. */
+
+.dl > .up { flex: none; }
+.dl[draggable=true] { cursor: -webkit-grab; cursor: grab; }
+.dl.dragged { opacity: 0.45; }
+.dl.drop-before, .dl.drop-after { overflow: visible; }
+.dl.drop-before::before, .dl.drop-after::before { content: ""; position: absolute; z-index: 2; left: 18px; right: 18px; top: -7px; height: 4px; border-radius: 2px; background: var(--ring); }
+.dl.drop-after::before { top: auto; bottom: -7px; }
+/* Its name comes first where there's little room. */
+@media (max-width: 359px) { .dl > .up { display: none; } }
+
+.lines { margin-top: 12px; }
+#d-does .line { min-height: 56px; }
+#d-does .line .i { flex: none; margin-left: 12px; color: var(--go); }
+
+#when-done { padding: 14px 18px; }
+#when-done h2 { padding: 0 0 10px; }
+#when-done .chips .chip { flex: 1 1 auto; }
+#when-done .hint { margin-top: 10px; }
+.when-bar { position: fixed; z-index: 65; left: calc(var(--side) + var(--safe-l)); right: calc(var(--side) + var(--safe-r)); top: calc(8px + var(--safe-t)); display: flex; align-items: center; max-width: 560px; min-height: 72px; margin: 0 auto; padding: 10px 14px 10px 18px; border-radius: 36px; background: var(--thick), var(--air); }
+.when-bar[hidden] { display: none; }
+.when-bar > .i { flex: none; width: 28px; height: 28px; margin-right: 12px; }
+.when-bar > div { flex: 1; min-width: 0; }
+.when-bar b, .when-bar div > span { display: block; line-height: 1.3; }
+.when-bar b { font-weight: 700; }
+.when-bar .chip { flex: none; margin-left: 12px; }
+
+#look-more > * { margin-top: 10px; }
+#look-more .hint { margin: 8px 6px 0; }
+#look-more .chip { background: var(--pick); }
+.range { border-radius: 30px; }
+.range small { overflow-wrap: anywhere; }
+.sign { padding: 4px 0 12px; }
+.sign .chip { margin: 6px 14px 0; }
+#look-more .d-files { overflow: hidden; }

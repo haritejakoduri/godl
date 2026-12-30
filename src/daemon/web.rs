@@ -148,6 +148,16 @@ struct WebJob {
     /// It's in a folder, and its archive may be gone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unpacked: bool,
+    /// Its place among those that wait, the lowest first; 0 goes by age.
+    #[serde(skip_serializing_if = "no_turn")]
+    turn: i64,
+    /// What it's to be called once it's here.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    rename: String,
+}
+
+fn no_turn(n: &i64) -> bool {
+    *n == 0
 }
 
 fn zero(n: &f64) -> bool {
@@ -224,8 +234,7 @@ impl Daemon {
                 let d = this.clone();
                 async move { d.resolve_media(req).await }
             },
-            // The job may have been removed meanwhile, which is no matter.
-            move |p, at, length| drop(keep.store.modify_job(&p.job, |j| j.options.leave(&p.file, at, length))),
+            move |p, at, length| keep.left_at(&p.job, &p.file, at, length),
         );
         let this = self.clone();
         player.sign_in(move || this.signed_in(&JobOptions::default()).cookies_from_browser);
@@ -235,6 +244,8 @@ impl Daemon {
             .merge(super::sources::routes(self.clone()))
             .merge(super::casting::routes(self.clone(), player.clone()))
             .merge(super::devices::routes(self.clone()))
+            .merge(super::backup::routes(self.clone()))
+            .merge(super::away::routes(self.clone()))
             .merge(player.routes())
             .route("/guide", get(guide::page));
 
@@ -282,6 +293,12 @@ impl Daemon {
             return;
         }
         crate::log!("torrents: starting again, as the port was closed");
+        self.torrents_anew().await;
+    }
+
+    /// Ends the torrent client. What it was downloading waits for its turn
+    /// again, in a new one.
+    pub(super) async fn torrents_anew(&self) {
         let seeding: Vec<_> = self.seeding.lock().unwrap().keys().cloned().collect();
         for id in seeding {
             self.stop_seeding(&id).await;
@@ -346,10 +363,14 @@ impl Daemon {
             due: v.due,
             note: v.job.options.note,
             unpacked: !v.job.options.unpacked.is_empty(),
+            turn: v.job.options.turn,
+            rename: v.job.options.rename,
         };
         let jobs: Vec<_> = self.snapshot().into_iter().map(job).collect();
         serde_json::json!({
             "jobs": jobs, "share": self.share_state(), "follow": self.follower.mark(), "cast": self.cast.showed(), "devices": self.devices.view(),
+            "library": self.library.mark(),
+            "when_done": self.when_done.view(),
         })
         .to_string()
         .into()

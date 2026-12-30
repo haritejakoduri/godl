@@ -51,6 +51,26 @@ impl Site {
 /// alice:pw
 const LOGIN: (&str, &str) = ("authorization", "Basic YWxpY2U6cHc=");
 
+/// A website can have its own name lead here, but not one of Tailscale's.
+#[tokio::test]
+async fn takes_its_own_tailscale_name_and_no_other() {
+    crate::tailscale::call_me("desk.tail1.ts.net");
+    let s = guarded(network()).await;
+    let get = async |host: &str| s.status(Method::GET, "/", &[("host", host), LOGIN]).await;
+    assert_eq!((get("desk.tail1.ts.net:8787").await, get("Desk.tail1.ts.net").await, get("127.0.0.1:1").await), (200, 200, 200));
+    for not in ["other.tail1.ts.net", "desk.tail2.ts.net", "desk.tail1.ts.net.evil.test", "evil.test", "desk", ""] {
+        assert_eq!(get(not).await, 403, "{not}");
+    }
+    let with = |origin| [("host", "desk.tail1.ts.net:8787"), ("origin", origin), LOGIN];
+    assert_eq!(s.status(Method::POST, "/", &with("http://desk.tail1.ts.net:8787")).await, 200);
+    assert_eq!(s.status(Method::POST, "/", &with("http://evil.test")).await, 403);
+    assert_eq!(s.status(Method::GET, "/", &[("host", "desk.tail1.ts.net")]).await, 401, "it still takes the password");
+    // Opened on this computer only, there's no use for it.
+    let s = guarded(local()).await;
+    let cookie = format!("godl_web={TOKEN}");
+    assert_eq!(s.status(Method::GET, "/", &[("host", "desk.tail1.ts.net"), ("cookie", &cookie)]).await, 403);
+}
+
 #[tokio::test]
 async fn local_mode_takes_the_token_once_and_then_a_cookie() {
     let s = guarded(local()).await;
@@ -304,4 +324,38 @@ async fn closing_a_server() {
     assert_eq!(waiting.await.unwrap().unwrap().text().await.unwrap(), "done");
     let ended = tokio::time::timeout(Duration::from_secs(5), feed.chunk()).await.unwrap();
     assert!(!matches!(ended, Ok(Some(_))));
+}
+
+/// The page's scripts share one scope: of two functions of one name the later
+/// one answers for both, and a const of that name stops its script altogether.
+#[test]
+fn no_two_scripts_have_a_name_in_common() {
+    let page = asset("index.html");
+    let scripts = Regex::new(r#"script src="([^"]+)""#).unwrap();
+    let functions = Regex::new(r"(?m)^(?:async )?(?:function\*? ?|class )([\w$]+)").unwrap();
+    let values = Regex::new(r"(?m)^(?:const|let) (.*)$").unwrap();
+    // The names of "let a = 1, b;" and "const { a, b } = c;".
+    let named = Regex::new(r"(?:^|, )[\[{]? ?([A-Za-z_$][\w$]*)").unwrap();
+    let mut seen: std::collections::HashMap<String, String> = Default::default();
+    for script in scripts.captures_iter(page).map(|c| c[1].to_string()) {
+        let text = asset(&script);
+        // One in a block of its own keeps them to itself.
+        if text.contains("\n{\n") && text.ends_with("\n}\n") {
+            continue;
+        }
+        let mut names: HashSet<String> = functions.captures_iter(text).map(|c| c[1].into()).collect();
+        for line in values.captures_iter(text) {
+            let first = named.captures(&line[1]).map(|c| c[1].to_string());
+            names.extend(first);
+            // Past a call or a list it's no longer names.
+            let plain = line[1].split(['(', '[', '\'', '`']).next().unwrap_or_default().to_string();
+            names.extend(named.captures_iter(&plain).map(|c| c[1].to_string()));
+        }
+        assert!(!names.is_empty(), "{script}");
+        for name in names {
+            if let Some(other) = seen.insert(name.clone(), script.clone()) {
+                panic!("{name} is in both {other} and {script}");
+            }
+        }
+    }
 }

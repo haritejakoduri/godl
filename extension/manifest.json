@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "godl",
-  "version": "1.1",
+  "version": "1.2",
   "description": "Hands videos, files and links to the godl on this computer.",
   "homepage_url": "https://github.com/haritejakoduri/godl",
   "minimum_chrome_version": "102",
@@ -13,6 +13,7 @@
   },
   "background": { "service_worker": "background.js", "scripts": ["common.js", "background.js"] },
   "permissions": ["activeTab", "contextMenus", "scripting", "storage"],
+  "optional_permissions": ["downloads"],
   "host_permissions": ["http://127.0.0.1/*"],
   "content_security_policy": {
     "extension_pages": "default-src 'self'; connect-src http://127.0.0.1:*; img-src 'self' https: data:"

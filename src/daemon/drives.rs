@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The folder a job saves in.
-fn folder(j: &Job) -> PathBuf {
+pub(super) fn folder(j: &Job) -> PathBuf {
     let output = Path::new(&j.output);
     match j.kind {
         JobType::Url => output.parent().unwrap_or(output).into(),

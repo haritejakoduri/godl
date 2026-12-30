@@ -20,7 +20,7 @@ use crate::{
     },
     fileserver,
     folders::{Folders, Listing, Private},
-    jobreq, mpv, paths,
+    jobreq, mpv, paths, remote,
     store::{Job, JobOptions, JobType, Settings},
     urlname::{self, Look},
     webdav::{self, Client, Entry},
@@ -36,6 +36,8 @@ pub enum Effect {
         ids: Vec<String>,
         purge: bool,
     },
+    /// Remove these with their files, for good.
+    ForGood(Vec<String>),
     /// Start a download; `output` is still as typed.
     Add(Request),
     Play(Box<JobView>),
@@ -129,6 +131,8 @@ impl Effect {
                 tokio::time::sleep(Duration::from_secs(1) / anim::FPS).await;
                 Msg::Tick
             }
+            Self::ForGood(ids) => remove(ids, true, true).await,
+            Self::Jobs { cmd: Cmd::Remove, ids, purge } => remove(ids, purge, false).await,
             Self::Jobs { cmd, ids, purge } => {
                 // One at a time: these are quick, and the first failure
                 // reported is then the first one on screen.
@@ -204,7 +208,10 @@ impl Ask {
                 tokio::time::sleep(SETTLED).await;
                 Answer::Settled(n)
             }
-            Self::LookAtFile(link) => Answer::File { found: urlname::look(&link, None).await, link },
+            Self::LookAtFile(link) => Answer::File {
+                found: if remote::is(&link) { remote::look_at_file(&link).await } else { urlname::look(&link, None).await },
+                link,
+            },
             Self::LookAtVideo { link, single } => {
                 let options = JobOptions { single, ..Default::default() };
                 Answer::Video {
@@ -270,6 +277,22 @@ async fn add(mut req: Request) -> Result<()> {
         req.output = jobreq::into_folder(&client::downloads().await?);
     }
     client::call(prepare(req).await?).await.map(drop)
+}
+
+/// What can't go to the bin is asked about once more.
+async fn remove(ids: Vec<String>, purge: bool, sure: bool) -> Msg {
+    let (total, mut failed, mut ask, mut why) = (ids.len(), vec![], vec![], String::new());
+    for id in ids {
+        match client::call(Request { purge, sure, ..Request::job(Cmd::Remove, &id) }).await {
+            Err(e) if e.is::<client::Asks>() => {
+                why = e.to_string();
+                ask.push(id);
+            }
+            Err(e) => failed.push(e),
+            Ok(_) => {}
+        }
+    }
+    if ask.is_empty() { Msg::JobsDone { cmd: Cmd::Remove, total, failed } } else { Msg::NoBin { ids: ask, why } }
 }
 
 /// Fills in what the command line would: what the download is called, and a

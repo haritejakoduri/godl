@@ -139,6 +139,14 @@ fn flags_parse_as_they_always_have() {
         "godl __daemon",
         "godl",
         "godl web --port 9000",
+        "godl rename 1 \"New name\"",
+        "godl next 1",
+        "godl new-link 1 https://a.example/b",
+        "godl trust 1",
+        "godl show 1",
+        "godl when-done sleep",
+        "godl open magnet:?xt=urn:btih:x",
+        "godl url https://a.example/[1-2] --as-is",
     ] {
         assert!(parse(ok).is_ok(), "{ok}");
     }
@@ -153,6 +161,8 @@ fn flags_parse_as_they_always_have() {
         "godl retry",
         "godl retry x --refused",
         "godl serve . -p 70000",
+        "godl rename 1",
+        "godl when-done explode",
     ] {
         assert!(!matches!(parse(bad).err().unwrap().kind(), ErrorKind::DisplayHelp), "{bad}");
     }

@@ -47,7 +47,7 @@ const GIVE_UP: Duration = Duration::from_secs(15 * 60);
 const NEVER_CAME: Duration = Duration::from_secs(40);
 
 pub(super) struct Tv {
-    list: Arc<iptv::Tv>,
+    pub(super) list: Arc<iptv::Tv>,
     lives: Lives,
     #[cfg(test)]
     pub tools: std::sync::OnceLock<PathBuf>,
@@ -61,6 +61,17 @@ impl Tv {
             #[cfg(test)]
             tools: Default::default(),
         }
+    }
+
+    /// The channels that are called like that: their numbers, names and
+    /// groups.
+    pub fn find(&self, q: &str, most: i64) -> Vec<(i64, String, String)> {
+        // Without a list there's none, and no file is made to say so.
+        if disk::wait(|| self.list.lists()).map_or(true, |l| l.is_empty()) {
+            return vec![];
+        }
+        let found = disk::wait(|| self.list.channels(&Which { q: q.into(), ..Default::default() }, 0, most, None));
+        found.map(|(_, all)| all.into_iter().map(|c| (c.id, c.name, c.group)).collect()).unwrap_or_default()
     }
 
     /// What the player reads to play a channel.

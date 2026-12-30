@@ -1,1 +1,55 @@
-/* Room on the disk: warnings, cleaning up and how much was downloaded. */
+/* Room on the disk, and the settings that came with it. */
+.room { margin-bottom: 16px; }
+.room-top { display: flex; padding: 4px 18px 6px; }
+.room-top > .i { width: 30px; height: 30px; margin: 1px 12px 0 0; color: var(--bad); }
+.room-top h2 { font-size: 20px; font-weight: 720; line-height: 1.25; }
+.room-top p { margin-top: 3px; }
+.room-most { padding: 8px 18px 2px; }
+.room-do { padding: 10px 14px 10px; }
+.room-do .cta { max-width: 420px; margin: 0 auto; }
+
+label.row { cursor: pointer; }
+label.row input[type=checkbox] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+#settings-room label.row > .tick { display: flex; margin: 0 4px 0 0; }
+#settings-room label.row > .x { padding: 0; }
+.keys label.row input:focus + .tick { outline: 3px solid var(--ring); outline-offset: 2px; }
+input:indeterminate + .tick { box-shadow: inset 0 0 0 9px var(--ring); }
+.room-group { padding: 6px 0; }
+.room-head .x b { font-size: 17px; font-weight: 700; }
+.room-group li { position: relative; }
+.room-group li::before { content: ""; position: absolute; left: 60px; right: 18px; top: 0; height: 1px; background: var(--hair); }
+.room-group li > .row { min-height: 60px; }
+.room-foot { position: -webkit-sticky; position: sticky; bottom: calc(var(--foot) + 84px); z-index: 11; }
+#settings-room > * + *, #settings-clean > * + *, #settings-usage > * + * { margin-top: 16px; }
+#settings-room, #settings-clean, #settings-usage, #settings-passwords, #settings-proxy { margin-top: 18px; }
+#clean-days { padding: 4px 18px 12px; }
+#clean-days .lab { margin-bottom: 8px; }
+#clean-list .row .chip { flex: none; }
+
+.days { display: flex; justify-content: space-between; margin-top: 12px; }
+.days .chip { flex: 1 1 0; min-width: 0; max-width: 58px; padding: 0; }
+.days .chip + .chip { margin-left: 4px; }
+.hours .slow-rate { margin-top: 12px; }
+
+#settings-usage > .chips { max-width: 640px; }
+#settings-usage > .chips .chip:not([aria-checked=true]) { background: var(--thin); box-shadow: var(--edge); }
+.usage { padding: 8px 18px 14px; }
+.usage-top { display: flex; align-items: center; justify-content: space-between; margin: 0 -8px; }
+.usage-top h2 { font-size: 17px; font-weight: 700; text-align: center; }
+.usage .big { margin: 14px 0 12px; }
+.usage .big strong { font-size: 64px; }
+.usage li { display: flex; align-items: center; min-height: 36px; }
+.usage-of { flex: none; width: 58px; font-weight: 600; }
+.usage-bar { flex: 1; height: 16px; margin: 0 12px; border-radius: 8px; background: var(--well); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3); overflow: hidden; }
+.usage-bar i { display: block; height: 100%; border-radius: 8px; background: linear-gradient(180deg, #3fa9ff, #0e57d6); }
+.usage li > .n { flex: none; width: 84px; text-align: right; }
+
+.unlock { margin-top: 12px; }
+.unlock .fields { padding: 4px 14px 4px; }
+.unlock .msg { padding: 8px 6px 0; }
+#pw-form > .hint, #px-form > .hint { padding-top: 4px; }
+@media (min-width: 1100px) {
+  #view-settings > #settings-room, #view-settings > #settings-clean, #view-settings > #settings-usage, #view-settings > #settings-passwords, #view-settings > #settings-proxy { grid-column: 1 / -1; margin-top: 0; }
+  .room-foot { bottom: 20px; }
+  .room { max-width: 760px; }
+}

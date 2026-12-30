@@ -70,3 +70,20 @@ li + li::before { content: ""; position: absolute; left: 72px; right: 18px; top:
 .port { display: flex; align-items: center; padding: 4px 8px 4px 18px; }
 .port span { flex: 1; font-weight: 620; }
 .port input { width: 110px; height: 44px; padding: 0 14px; border-radius: 22px; background: var(--well); box-shadow: var(--edge); text-align: right; }
+
+.two { display: flex; margin-top: 4px; }
+.two .quiet { flex: 1 1 0; margin: 0; }
+button:disabled { opacity: 0.55; cursor: default; }
+.take { display: flex; align-items: center; min-height: 72px; padding: 10px 12px 10px 18px; cursor: pointer; }
+.take .x { margin: 0; }
+.take b, .take .x span { display: block; overflow: visible; white-space: normal; }
+.take input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.sw { position: relative; flex: none; width: 52px; height: 32px; margin-left: 12px; border-radius: 16px; background: var(--well); box-shadow: var(--edge), inset 0 0 0 1px var(--hair); }
+.sw::after { content: ""; position: absolute; left: 4px; top: 4px; width: 24px; height: 24px; border-radius: 12px; background: #fff; box-shadow: 0 2px 5px rgba(3, 24, 74, 0.45); transition: transform 0.2s; }
+:checked + .sw { background: linear-gradient(180deg, #3fa9ff, #0e57d6); }
+:checked + .sw::after { transform: translateX(20px); }
+:focus-visible + .sw { outline: 3px solid var(--ring); outline-offset: 2px; }
+.sites summary { min-height: 44px; padding: 11px 18px; font-weight: 620; cursor: pointer; }
+.sites li { padding-left: 6px; }
+.sites li + li::before { left: 18px; }
+.sites .quiet { width: auto; margin: 0; padding: 0 12px; }

@@ -264,7 +264,7 @@ footer a { text-decoration: underline; text-underline-offset: 3px; }
 <p>The page has four parts, and <b>Add</b> on each of them:</p>
 <dl class="short">
 <div><dt><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>Downloads</dt><dd>What’s on the way, and what’s ready to open.</dd></div>
-<div><dt><svg class="i" aria-hidden="true"><use href="#i-tv"/></svg>Watch</dt><dd>Films to go on with, the channels you follow, and live TV.</dd></div>
+<div><dt><svg class="i" aria-hidden="true"><use href="#i-tv"/></svg>Watch</dt><dd>Films to go on with, your library, the channels you follow, and live TV.</dd></div>
 <div><dt><svg class="i" aria-hidden="true"><use href="#i-devices"/></svg>Devices</dt><dd>Your phones and computers, your servers, and a folder to share.</dd></div>
 <div><dt><svg class="i" aria-hidden="true"><use href="#i-settings"/></svg>Settings</dt><dd>Each is kept as soon as you change it.</dd></div>
 </dl>
@@ -306,6 +306,15 @@ godl url https://example.com/big.iso -o ~/isos/big.iso <span class="c"># choose 
 godl url https://example.com/big.iso -c 8 <span class="c"># 8 pieces at once, not 4</span>
 godl url https://example.com/big.iso -R 2M <span class="c"># no faster than 2 MiB a second</span>
 godl url -i links.txt -o ~/Downloads/batch <span class="c"># a file with a link on each line, into one folder</span></pre></div>
+<h3>Many files with a number in their name</h3>
+<p>Write the first and the last number in brackets: <code>https://example.com/photo[01-50].jpg</code> stands for 50 files, and godl says which before you add them. <code>[a-f]</code> goes through letters, and <code>[0-100:10]</code> takes every tenth. If the brackets are part of the name, turn <b>Numbered files</b> off.</p>
+<div class="term"><pre>godl url "https://example.com/photo[01-50].jpg"
+godl url "https://example.com/a[1-2].jpg" --as-is <span class="c"># the brackets belong to the name</span></pre></div>
+<h3>From an FTP or SFTP server</h3>
+<p>Paste the link as for any download. If the server wants a username and a password, godl asks once and keeps them with its other passwords, never in the list. A link to a folder shows its files, for you to tick.</p>
+<p>An SFTP server has a key of its own. Should it ever show another one, godl doesn’t connect and tells you. Choose <b>Trust the server’s new key</b> only if whoever runs it says that it was changed.</p>
+<div class="term"><pre>godl url sftp://alice@nas.home/films/holiday.mkv
+godl url ftp://ftp.example.com/pub/photos/ <span class="c"># the whole folder</span></pre></div>
 <h3>Check that it’s whole</h3>
 <p>Some sites give a SHA-256 checksum, a long code that only the right file has. Put it into <b>SHA-256 checksum</b> under <b>More options</b>. If the file turns out to be another, godl says so and deletes it.</p>
 <div class="term"><pre>godl url https://example.com/big.iso --sha256 &lt;64-character-checksum&gt;</pre></div>
@@ -395,6 +404,8 @@ godl torrent &lt;magnet&gt; --p2p <span class="c"># directly, even if TorBox is 
 <ul>
 <li><b>Pause all</b> stops everything at once, when you need the connection for something else. <b>Resume all</b> goes on.</li>
 <li>If only a few may run at the same time, the others wait. <b>Start now</b> lets one go right away.</li>
+<li><b>Next</b> puts one that waits before all others. On a computer you can also drag them, or press <kbd>Alt</kbd> with <kbd>↑</kbd> or <kbd>↓</kbd>.</li>
+<li>Under <b>When everything is done</b>, the computer can <b>Sleep</b> or <b>Shut down</b>, for this time only. You have 60 seconds to stop it.</li>
 <li>One that waits for Wi-Fi or a time says so. <b>Start now anyway</b> doesn’t wait for it.</li>
 <li>One that failed says why. <b>Try again</b> goes on with what’s already here.</li>
 <li>A dot marks what you haven’t opened yet.</li>
@@ -407,8 +418,13 @@ godl torrent &lt;magnet&gt; --p2p <span class="c"># directly, even if TorBox is 
 </div></div>
 <h3>Find things, and tidy up</h3>
 <p>Search with the glass at the top, or the <kbd>/</kbd> key. The menu beside it changes the order, shows only some of the list, or lets you <b>Select</b> several, to pause or remove them together. On a phone, hold your finger on one instead. On a computer, click with <kbd>Shift</kbd> held.</p>
-<p><b>Remove</b> asks first: <b>Remove from the list</b> keeps the files, <b>Remove and delete the files</b> doesn’t.</p>
+<p><b>Remove</b> asks first: <b>Remove from the list</b> keeps the files, <b>Remove and delete the files</b> puts them in the Recycle Bin or Trash of the computer. Where there’s none, as on a phone or a network drive, they’re gone for good, and godl tells you before.</p>
 <p>Open a download to see where it’s from, where it’s saved, and every file in it. Its own menu can <b>Copy the link</b>, <b>Start over</b>, or <b>Download again</b>.</p>
+<ul>
+<li><b>Rename</b> gives it another name, and its file too. One that’s still coming gets it at the end.</li>
+<li><b>New link</b> is for one that stopped because its link has expired: paste a fresh one, and it goes on where it was. If it can’t, godl says why and asks before it starts over.</li>
+<li><b>Show in folder</b> opens the file manager, on the computer godl runs on.</li>
+</ul>
 <h3>In a terminal</h3>
 <div class="term"><pre>godl list <span class="c"># all of them, each with its job ID</span>
 godl pause &lt;job-id&gt;
@@ -418,7 +434,12 @@ godl resume --all
 godl retry &lt;job-id&gt; <span class="c"># from the beginning</span>
 godl cancel &lt;job-id&gt;
 godl remove &lt;job-id&gt; <span class="c"># off the list; the files stay</span>
-godl remove &lt;job-id&gt; --purge <span class="c"># and the files go, too</span></pre></div>
+godl remove &lt;job-id&gt; --purge <span class="c"># and the files go, too</span>
+godl next &lt;job-id&gt; <span class="c"># before the others that wait</span>
+godl rename &lt;job-id&gt; "Holiday film"
+godl new-link &lt;job-id&gt; &lt;link&gt; <span class="c"># go on from a fresh link</span>
+godl show &lt;job-id&gt; <span class="c"># in the file manager</span>
+godl when-done sleep <span class="c"># or shutdown, or nothing</span></pre></div>
 <p>What <code>godl list</code> calls them:</p>
 <dl class="short">
 <div><dt>queued</dt><dd>Waiting for its turn, its time or Wi-Fi.</dd></div>
@@ -458,6 +479,10 @@ godl remove &lt;job-id&gt; --purge <span class="c"># and the files go, too</span
 <h3>In a terminal</h3>
 <div class="term"><pre>godl stream &lt;job-id&gt; <span class="c"># a torrent that’s still arriving, in mpv or VLC</span>
 godl stream &lt;job-id&gt; --file 3 <span class="c"># one of its files, by its number in --list-files</span></pre></div>
+<h3 id="library">Your library</h3>
+<p><b>Watch</b> begins with what you haven’t finished, and then shows what’s here: films, series, music and channels. godl goes by the files’ names, such as “S01E02” or “Season 1”, so there’s nothing to type. If it’s wrong, open it and press <b>Correct the name</b>.</p>
+<p>What you watched to the end is marked, and the next episode is offered. For posters and episode names from the internet, say so when the page asks; otherwise the pictures are frames of the films themselves, and nothing is sent.</p>
+<p>The magnifier there searches everything at once: films, songs, files, channels, and what’s still on its way.</p>
 </section>
 
 <section class="gl sheet" id="tv">
@@ -552,6 +577,9 @@ godl serve ~ --username alice --whole <span class="c"># all of your home folder,
 godl web --network --username alice <span class="c"># for your other devices; asks for a password</span>
 godl web --local <span class="c"># only for this computer again</span>
 godl web --off</pre></div>
+<h3 id="away">Away from home</h3>
+<p>Under <b>Settings</b>, <b>Use it away from home</b> leads you through it in three steps, which tick themselves. You need Tailscale on the computer and on the phone. It’s a separate app from another company, free for personal use, that connects your own devices to each other wherever they are.</p>
+<p>At the end, point your phone’s camera at the code. Your router needs no open port, Tailscale encrypts what goes between your devices, and from outside only those in your own Tailscale network can reach godl. The computer has to be awake.</p>
 </section>
 
 <section class="gl sheet" id="dashboard">
@@ -603,17 +631,32 @@ godl web --off</pre></div>
 <div><dt><b>Tell me when one is ready</b></dt><dd>With a message, on a computer and on the phone. It also tells you when one has failed.</dd></div>
 <div><dt><b>Show godl beside the clock</b></dt><dd>An icon in the tray, or the menu bar of a Mac, with a menu to pause everything or open godl.</dd></div>
 <div><dt><b>Only over Wi-Fi</b></dt><dd>In the Android app: on mobile data, downloads wait. One you start by hand goes on all the same.</dd></div>
-<div><dt><b>Only at set times</b></dt><dd>Downloads run between the two times you choose, such as 11 PM and 7 AM, and wait for the rest of the day. The computer or phone has to be on.</dd></div>
-<div><dt><b>Unpack ZIP, RAR and 7z</b></dt><dd>Into a folder beside the archive. One that needs a password is left as it is, and says so. With <b>Delete the archive afterwards</b> only what was in it stays.</dd></div>
+<div><dt><b>Only at set times</b></dt><dd>Downloads run between the two times you choose, such as 11 PM and 7 AM, and wait for the rest of the day. The computer or phone has to be on. <b>On these days</b> are the days they begin on: 11 PM to 7 AM on Friday goes on into Saturday.</dd></div>
+<div><dt><b>Slower at certain times</b></dt><dd>A lower speed limit between two times, such as in the day. It counts at once for what’s under way, and is gone again afterwards. A video keeps to the limit there was when it started.</dd></div>
+<div><dt><b>Always leave free, in GiB</b></dt><dd>Downloads wait rather than fill the disk, and go on by themselves once there’s room. <b>Make room</b> shows what takes the most. Nothing goes until you tick it and press the button that says how much.</dd></div>
+<div><dt><b>Delete watched videos</b></dt><dd>So many days after you watched them to the end. godl tells you the day before, and lists there what goes and when: <b>Keep</b> leaves one alone. On a computer they go to the Recycle Bin or Trash, which makes room once you empty it; on a phone they’re gone for good. What you half watched, moved or share stays, and channels you follow have a setting of their own.</dd></div>
+<div><dt><b>How much was downloaded</b></dt><dd>By week and by month. It’s counted on your own device and sent to nobody.</dd></div>
+<div><dt><b>Unpack ZIP, RAR and 7z</b></dt><dd>Into a folder beside the archive. One that needs a password is tried with your <b>Archive passwords</b>. If none fits, open the download and type it there. With <b>Delete the archive afterwards</b> only what was in it stays.</dd></div>
 <div><dt><b>Sort into folders</b></dt><dd>Videos, music, pictures, documents, apps and archives each go in their own. <b>Choose the folders</b> says which. A folder you pick for a download goes before that.</dd></div>
+<div><dt><b>Look up names online</b></dt><dd>Posters and episode names for the <a href="#library">library</a>. The names of your films and series are sent to TVmaze, and to TMDB once you give godl your own free key from there. It’s off until you turn it on.</dd></div>
+<div><dt><b>Proxy</b></dt><dd>An HTTP or SOCKS5 proxy, such as <code>socks5://name:password@host:1080</code>, for everything or only for the sites you name. <b>Try it</b> says whether it works. What’s at home never goes through it. Torrents only go through SOCKS5; with another kind they wait.</dd></div>
 <div><dt><b>Go easy on video sites</b></dt><dd>So that YouTube and others don’t block you: a few videos at once from each, a short break between them, and only so many in an hour. The rest waits and goes on by itself. One you start by hand doesn’t wait.</dd></div>
 <div><dt><b>Sign in to video sites with</b></dt><dd>A browser on this computer, for <a href="#social">videos only you can see</a>.</dd></div>
+<div><dt><b>Open magnet links and torrents in godl</b></dt><dd>On Windows and Linux: a click on a magnet link or a <code>.torrent</code> file then opens godl’s page with it filled in. Whichever program had them before gets them back when you turn this off.</dd></div>
 <div><dt><b>Update godl automatically</b></dt><dd>In the Android app: see <a href="#update">Stay up to date</a>.</dd></div>
 <div><dt><b>Open this from my other devices</b></dt><dd>For <a href="#phone">phones and other computers</a>.</dd></div>
+<div><dt><b>Use it away from home</b></dt><dd>From your phone, anywhere: see <a href="#away">Away from home</a>.</dd></div>
+<div><dt><b>Back up</b></dt><dd>Your settings, the channels you follow, the list of downloads and your servers in one file: see <a href="#move">Back up and move</a>. <b>Load a backup</b> brings them back.</dd></div>
 <div><dt><b>Turn this page off</b></dt><dd><code>godl web</code> turns it on again.</dd></div>
 <div><dt><b>Fetch torrents through TorBox</b></dt><dd>Makes TorBox the usual choice. It’s there once you’ve connected your account with the key from torbox.app.</dd></div>
 <div><dt><b>Keep them in my TorBox account</b></dt><dd>Otherwise they’re removed there once they’re here.</dd></div>
 </dl>
+<h3 id="move">Back up and move</h3>
+<p>Under <b>Settings</b>, <b>Back up</b> saves one file with what you tick. <b>Passwords and sign-ins</b> are left out unless you turn them on. The file is then locked with a password you choose, and nobody can open it without. The files you downloaded aren’t in it.</p>
+<p>On the other computer or phone, choose <b>Load a backup</b>. godl shows what’s in the file before anything changes, and adds it to what’s there. Only its settings replace yours, if you tick them. Unfinished downloads come in paused.</p>
+<div class="term"><pre>godl backup <span class="c"># saves the file in this folder</span>
+godl backup --with-passwords <span class="c"># asks for a password to lock it with</span>
+godl restore my.godl <span class="c"># shows what’s in it, and asks first</span></pre></div>
 </section>
 
 <section class="gl sheet" id="update">

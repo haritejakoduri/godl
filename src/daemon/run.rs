@@ -26,7 +26,7 @@ use crate::{
     limiter::Limiter,
     paths, process,
     progress::Emit,
-    refusal, reqhdr, social, song,
+    proxy, refusal, remote, reqhdr, social, song,
     store::{Job, JobOptions, JobStatus, JobType, Song},
     torrent::Selection,
     webdav,
@@ -39,7 +39,7 @@ use crate::{
 const WEBDAV_FILES_AT_ONCE: usize = 4;
 
 /// The lower of a job's own cap and the global one, 0 being no cap.
-fn lower_rate(a: i64, b: i64) -> i64 {
+pub(super) fn lower_rate(a: i64, b: i64) -> i64 {
     match (a > 0, b > 0) {
         (true, true) => a.min(b),
         (true, false) => a,
@@ -87,8 +87,16 @@ impl Daemon {
         let progress = {
             let (d, id, rt) = (self.clone(), j.id.clone(), rt.clone());
             // Several pieces keep their place in a sidecar instead.
-            let single = j.concurrency <= 1;
+            let single = j.concurrency <= 1 || remote::is(&j.source);
             move |done, total| d.report(&id, &rt, done, total, single)
+        };
+        let tagged = {
+            let (d, id, before) = (self.clone(), j.id.clone(), j.options.etag.clone());
+            move |tag: &str| {
+                if tag != before {
+                    let _ = d.store.modify_job(&id, |j| j.options.etag = tag.into());
+                }
+            }
         };
         let out = downloader::run(
             &rt.cancel,
@@ -102,6 +110,8 @@ impl Daemon {
                 global_limiter: Some(limits.global),
                 sha256: j.sha256.clone(),
                 headers: Some(Arc::new(headers)),
+                keys: Some(self.keys.clone()),
+                tagged: Some(Arc::new(tagged)),
             },
         )
         .await;
@@ -155,6 +165,7 @@ impl Daemon {
         let spec = self.store.job(&j.id)?.options.torrent_files;
         let added = self.torrents.add(&j.id, meta, &output, &Selection::parse(&spec)?, j.limit_rate).await;
         added.map_err(|e| if spec.is_empty() { e } else { anyhow!("--files {spec:?} {e:#}") })?;
+        let mut checked = false;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         loop {
             tick.tick().await;
@@ -167,6 +178,12 @@ impl Daemon {
                 continue;
             }
             rt.set_phase("");
+            if !std::mem::replace(&mut checked, true) {
+                rt.counts_from(p.done);
+                if p.done >= p.total && j.bytes_done == 0 {
+                    self.was_there(&j.id);
+                }
+            }
             self.report(&j.id, rt, p.done, p.total, false);
             if p.done >= p.total {
                 return Ok(());
@@ -259,6 +276,7 @@ impl Daemon {
             cmd.arg(&j.source)
         };
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        proxy::lend(cmd.as_std_mut());
         let (mut child, _group) = process::spawn_group(&mut cmd).context("starting yt-dlp")?;
         let named = AtomicBool::new(!j.options.title.is_empty());
         let errors = Mutex::new(Vec::<String>::new());
@@ -273,6 +291,9 @@ impl Daemon {
             let another = j.options.listed > 0 && line.contains("] Extracting URL: ") && asked.fetch_add(1, Ordering::Relaxed) > 0;
             if another || pace::next_of_list(line) {
                 self.another_video(j);
+            }
+            if let Some(had) = had_already(line) {
+                rt.counts_from(had);
             }
             if let Some((done, total, title)) = parse_progress(line) {
                 if !title.is_empty() && !named.swap(true, Ordering::Relaxed) {
@@ -330,6 +351,7 @@ impl Daemon {
         let size = saved_size(&saved)?;
         if !ours.into_inner() {
             self.keep_followed(j);
+            self.was_there(&j.id);
         }
         let mut l = rt.live.lock().unwrap();
         (l.done, l.total) = (size, size);
@@ -589,6 +611,17 @@ fn is_gone(error: &str) -> bool {
     let words =
         ["video unavailable", "private video", "video is private", "has been removed", "no longer available", "video is not available"];
     words.iter().chain(&["been terminated", "video has been deleted", "video does not exist"]).any(|w| e.contains(w))
+}
+
+/// How much of a file there was before, where yt-dlp says that there was
+/// some.
+fn had_already(line: &str) -> Option<i64> {
+    match line.strip_prefix("[download] Resuming download at byte ") {
+        Some(n) => n.trim().parse().ok(),
+        // All of it.
+        None if line.starts_with(PROGRESS_PREFIX) && line.contains("finished|NA|") => parse_progress(line).map(|p| p.0),
+        None => None,
+    }
 }
 
 /// The file one of yt-dlp's steps starts on: "[download] Destination: a.mp4".

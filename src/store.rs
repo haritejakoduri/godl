@@ -18,6 +18,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::paths;
 
 pub mod follow;
+pub mod had;
+pub mod library;
 
 macro_rules! string_enum {
     ($(#[$m:meta])* $name:ident { $($var:ident = $s:literal),* $(,)? }) => {
@@ -167,6 +169,56 @@ pub struct JobOptions {
     /// unpacked.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// Leaves out what was downloaded before (social, a list).
+    #[serde(skip_serializing_if = "is_false")]
+    pub only_new: bool,
+    /// How many videos of a list there are where only godl knows which: they
+    /// came from an export, and are in a file of its own (social).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub listed: i64,
+    /// Only this part of a video, from and to in seconds (social).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<[f64; 2]>,
+    /// The pictures of a post, and not its video (social), and which of
+    /// them: counted from 1, or none for all.
+    #[serde(skip_serializing_if = "is_false")]
+    pub pictures: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
+    pub chosen: Vec<usize>,
+    /// What's written into the file (social, url).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub song: Option<Song>,
+    /// Its place among those that wait, the lowest first. One nobody moved
+    /// has 0, and goes by its age.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub turn: i64,
+    /// What it's to be called once it's here.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rename: String,
+    /// What a renamed torrent was called, which it's checked by.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub was: String,
+    /// The server's own mark of the file's version (url).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub etag: String,
+}
+
+/// What a music app shows of a file. Empty is whatever the site says.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Song {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub artist: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub album: String,
+    /// "2024" or "2024-05-31".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub date: String,
+    /// A link to its cover (url).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cover: String,
 }
 
 /// How far a film has been watched, in seconds.
@@ -288,10 +340,10 @@ impl Job {
         match self.kind {
             JobType::Url if !self.output.is_empty() => paths::base_name(&self.output),
             JobType::Torrent | JobType::Social => match self.resolved_paths.first() {
-                Some(p) => paths::base_name(p),
-                None if !self.options.title.is_empty() => self.options.title.clone(),
+                Some(p) if self.options.listed == 0 => paths::base_name(p),
+                _ if !self.options.title.is_empty() => self.options.title.clone(),
                 // A magnet link has its name in it, and is nothing to read.
-                None => magnet_name(&self.source).unwrap_or_else(of_source),
+                _ => magnet_name(&self.source).unwrap_or_else(of_source),
             },
             _ => of_source(),
         }
@@ -305,6 +357,8 @@ fn magnet_name(source: &str) -> Option<String> {
 }
 
 pub const DEFAULT_WEBUI_PORT: i64 = 8787;
+/// Monday is 1, Tuesday 2, Wednesday 4, and so on.
+pub const EVERY_DAY: i64 = 0b111_1111;
 
 /// The daemon's user-configurable defaults, stored as key/value rows so a
 /// new field needs no migration.
@@ -369,6 +423,36 @@ pub struct Settings {
     /// The browser whose sign-in video sites get, as yt-dlp's
     /// --cookies-from-browser takes it. Empty means none.
     pub sign_in_with: String,
+    /// Go easy on video sites: so many at once from each, so many seconds
+    /// between them, and so many in an hour, 0 being no limit.
+    pub site_gentle: bool,
+    pub site_at_once: i64,
+    pub site_gap: i64,
+    pub site_hourly: i64,
+    /// The days those hours begin on, a bit each from Monday on.
+    pub hours_days: i64,
+    /// Downloads are held to `slow_rate` between these times of these days.
+    pub slow_on: bool,
+    pub slow_from: i64,
+    pub slow_to: i64,
+    pub slow_days: i64,
+    pub slow_rate: String,
+    /// http://, https:// or socks5://, with a login if it needs one. For the
+    /// sites named, separated by spaces, or for all if there are none.
+    pub proxy: String,
+    pub proxy_sites: String,
+    /// Tried on archives that need one, a line each.
+    pub archive_passwords: String,
+    /// Downloads wait rather than leave less than so many GB free. 0 is off.
+    pub min_free: i64,
+    /// Films watched to the end are deleted so many days later.
+    pub clean_on: bool,
+    pub clean_days: i64,
+    /// Ask the services on the internet for posters and titles. They learn what
+    /// films there are, so it's off until the user says so.
+    pub look_up_names: bool,
+    /// The user's own key for films (TMDB).
+    pub film_key: String,
 }
 
 impl Default for Settings {
@@ -403,6 +487,24 @@ impl Default for Settings {
             follow_hours: 1,
             download_dir: String::new(),
             sign_in_with: String::new(),
+            site_gentle: true,
+            site_at_once: 2,
+            site_gap: 10,
+            site_hourly: 200,
+            hours_days: EVERY_DAY,
+            slow_on: false,
+            slow_from: 9 * 60,
+            slow_to: 18 * 60,
+            slow_days: EVERY_DAY,
+            slow_rate: "2M".into(),
+            proxy: String::new(),
+            proxy_sites: String::new(),
+            archive_passwords: String::new(),
+            min_free: 2,
+            clean_on: false,
+            clean_days: 7,
+            look_up_names: false,
+            film_key: String::new(),
         }
     }
 }
@@ -457,7 +559,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 27] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 45] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -487,6 +589,24 @@ impl Settings {
             ("follow_hours", &mut self.follow_hours),
             ("download_dir", &mut self.download_dir),
             ("sign_in_with", &mut self.sign_in_with),
+            ("site_gentle", &mut self.site_gentle),
+            ("site_at_once", &mut self.site_at_once),
+            ("site_gap", &mut self.site_gap),
+            ("site_hourly", &mut self.site_hourly),
+            ("hours_days", &mut self.hours_days),
+            ("slow_on", &mut self.slow_on),
+            ("slow_from", &mut self.slow_from),
+            ("slow_to", &mut self.slow_to),
+            ("slow_days", &mut self.slow_days),
+            ("slow_rate", &mut self.slow_rate),
+            ("proxy", &mut self.proxy),
+            ("proxy_sites", &mut self.proxy_sites),
+            ("archive_passwords", &mut self.archive_passwords),
+            ("min_free", &mut self.min_free),
+            ("clean_on", &mut self.clean_on),
+            ("clean_days", &mut self.clean_days),
+            ("look_up_names", &mut self.look_up_names),
+            ("film_key", &mut self.film_key),
         ]
     }
 }
@@ -545,31 +665,17 @@ impl Store {
     pub fn create_job(&self, j: &mut Job) -> Result<()> {
         j.created_at = Local::now();
         j.updated_at = j.created_at;
-        self.db().execute(
-            &format!("INSERT INTO jobs ({JOB_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
-            params![
-                j.id,
-                j.kind.as_str(),
-                j.source,
-                j.output,
-                j.format,
-                j.concurrency,
-                j.status.as_str(),
-                j.bytes_done,
-                j.bytes_total,
-                j.resume_offset,
-                j.info_hash,
-                serde_json::to_string(&j.resolved_paths)?,
-                j.error_msg,
-                j.limit_rate,
-                j.sha256,
-                j.retry_count,
-                serde_json::to_string(&j.options)?,
-                j.created_at.timestamp(),
-                j.updated_at.timestamp()
-            ],
-        )?;
-        Ok(())
+        insert_job(&self.db(), j)
+    }
+
+    /// Adds jobs from a backup, all of them or none, from when they were.
+    pub fn add_old_jobs(&self, all: &[Job]) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        for j in all {
+            insert_job(&tx, j)?;
+        }
+        Ok(tx.commit()?)
     }
 
     /// Reads job `id`, lets `f` change it, and writes it back, atomically
@@ -655,10 +761,13 @@ impl Store {
         self.query_jobs("ORDER BY created_at ASC", &[])
     }
 
-    /// Jobs waiting for a slot, oldest first. Its own indexed query
-    /// because it runs on every job completion.
+    /// Jobs waiting for a slot, in the order they were put in and otherwise
+    /// oldest first. Its own indexed query because it runs on every job
+    /// completion.
     pub fn queued_jobs(&self) -> Result<Vec<Job>> {
-        self.query_jobs("WHERE status=? ORDER BY created_at ASC", &[&JobStatus::Queued.as_str()])
+        let mut all = self.query_jobs("WHERE status=? ORDER BY created_at ASC", &[&JobStatus::Queued.as_str()])?;
+        all.sort_by_key(|j| j.options.turn);
+        Ok(all)
     }
 
     pub fn settings(&self) -> Result<Settings> {
@@ -721,6 +830,34 @@ impl Store {
 
 fn get(db: &Connection, id: &str) -> Result<Option<Job>> {
     Ok(db.prepare_cached(&format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id=?"))?.query_row([id], job_from_row).optional()?)
+}
+
+fn insert_job(db: &Connection, j: &Job) -> Result<()> {
+    db.execute(
+        &format!("INSERT INTO jobs ({JOB_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+        params![
+            j.id,
+            j.kind.as_str(),
+            j.source,
+            j.output,
+            j.format,
+            j.concurrency,
+            j.status.as_str(),
+            j.bytes_done,
+            j.bytes_total,
+            j.resume_offset,
+            j.info_hash,
+            serde_json::to_string(&j.resolved_paths)?,
+            j.error_msg,
+            j.limit_rate,
+            j.sha256,
+            j.retry_count,
+            serde_json::to_string(&j.options)?,
+            j.created_at.timestamp(),
+            j.updated_at.timestamp()
+        ],
+    )?;
+    Ok(())
 }
 
 fn write_job(db: &Connection, j: &mut Job) -> Result<()> {
@@ -792,7 +929,9 @@ fn migrate(db: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs(created_at);
          CREATE INDEX IF NOT EXISTS jobs_status_created_at ON jobs(status, created_at);",
     )?;
-    follow::migrate(db)
+    library::migrate(db)?;
+    follow::migrate(db)?;
+    had::migrate(db)
 }
 
 /// An iPhone gives an app's folder another path whenever the app is updated or
@@ -989,6 +1128,10 @@ mod tests {
             show_tray: false,
             sort_folders: [("film".into(), "/films".into())].into(),
             follow_hours: 6,
+            site_gentle: false,
+            site_gap: 30,
+            slow_on: true,
+            archive_passwords: "a\nb".into(),
             ..Default::default()
         };
         s.save_settings(&want).unwrap();

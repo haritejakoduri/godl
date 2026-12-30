@@ -29,8 +29,9 @@ use crate::{
         Devices, Host, Link,
         button::{self, Answer},
     },
-    disk, folders, httpserve, paths, social,
+    disk, folders, httpserve, jobreq, paths, reqhdr, social,
     store::{Job, JobStatus, JobType},
+    urlname,
     webui::{Auth, BUTTON_PREFIX, Input, OrStatus, Reply, guard, json},
 };
 
@@ -111,6 +112,26 @@ impl Daemon {
 
     /// Downloads a link the way the "new download" form would.
     async fn download_link(self: &Arc<Self>, l: Link) -> Result<()> {
+        self.download_from(l, "", false).await
+    }
+
+    /// What a browser has begun to download, in its place. The browser stops
+    /// only once this has said yes, so it's only yes if the site gives godl
+    /// the same file: one may want a login that's the browser's.
+    async fn take_over(self: &Arc<Self>, l: Link, referrer: &str, size: i64) -> Result<()> {
+        if !jobreq::is_web(&l.url) {
+            bail!("godl can’t fetch that link itself");
+        }
+        let referer: Vec<_> = Some(referrer).filter(|r| jobreq::is_web(r)).map(|r| format!("Referer: {r}")).into_iter().collect();
+        let set = reqhdr::HeaderSet::build(&referer, "")?;
+        let found = urlname::look(&l.url, Some(&set)).await?;
+        if found.page || (found.size >= 0 && found.size != size) {
+            bail!("this site gives the file only to the browser");
+        }
+        self.download_from(l, referrer, true).await
+    }
+
+    async fn download_from(self: &Arc<Self>, l: Link, referrer: &str, now: bool) -> Result<()> {
         l.check()?;
         let web = Url::parse(&l.url).ok();
         let torrent = l.url.starts_with("magnet:") || web.as_ref().is_some_and(|u| u.path().to_lowercase().ends_with(".torrent"));
@@ -129,6 +150,8 @@ impl Daemon {
             title: if video { l.title } else { String::new() },
             single: video && web.as_ref().is_some_and(social::in_list),
             links: vec![l.url],
+            headers: Some(referrer).filter(|r| jobreq::is_web(r)).map(|r| format!("Referer: {r}")).into_iter().collect(),
+            now,
             #[cfg(test)]
             output: crate::jobreq::into_folder(&Here(Arc::downgrade(self)).folder()?),
             ..Default::default()
@@ -423,11 +446,19 @@ struct Add {
     /// A device, or "" for this computer.
     #[serde(default)]
     to: String,
+    /// The browser is downloading it already, and this is how large it is.
+    #[serde(default)]
+    size: i64,
+    /// The page it was on.
+    #[serde(default)]
+    referrer: String,
 }
 
 async fn button_add(State(d): This, h: HeaderMap, Input(a): Input<Add>) -> Reply {
     let_in(&d, &h)?;
-    if a.to.is_empty() {
+    if a.size > 0 {
+        d.take_over(a.link, &a.referrer, a.size).await.or_status(BAD_REQUEST)?;
+    } else if a.to.is_empty() {
         d.download_link(a.link).await.or_status(BAD_REQUEST)?;
     } else {
         d.devices.send_link(&a.to, a.link).or_status(BAD_REQUEST)?;

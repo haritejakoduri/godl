@@ -13,7 +13,7 @@ use reqwest::{
 };
 use url::Url;
 
-use crate::reqhdr::HeaderSet;
+use crate::{proxy, reqhdr::HeaderSet};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bounds the wait for response headers, not the body: a server that
@@ -69,6 +69,23 @@ fn has_aes() -> bool {
 }
 
 fn builder(insecure: bool) -> reqwest::ClientBuilder {
+    // Without one, it goes by what the system says.
+    match proxy::current() {
+        Some(p) => plain_builder(insecure).proxy(by(p)),
+        None => plain_builder(insecure),
+    }
+}
+
+fn by(p: std::sync::Arc<proxy::Proxy>) -> reqwest::Proxy {
+    reqwest::Proxy::custom(move |url| p.of(url).cloned())
+}
+
+/// For trying a proxy out.
+pub fn through(p: proxy::Proxy) -> Result<Client> {
+    plain_builder(false).redirect(Policy::none()).proxy(by(p.into())).build().context("building an HTTP client")
+}
+
+fn plain_builder(insecure: bool) -> reqwest::ClientBuilder {
     init_tls();
     Client::builder()
         .user_agent(concat!("godl/", env!("CARGO_PKG_VERSION")))
@@ -114,7 +131,7 @@ impl Transfer {
 
     fn builder(insecure: bool, redirects: bool, home: bool) -> reqwest::ClientBuilder {
         let b = builder(insecure).redirect(if redirects { Policy::default() } else { Policy::none() });
-        if home { b } else { b.dns_resolver(std::sync::Arc::new(PublicOnly)) }
+        if home { b } else { b.dns_resolver(std::sync::Arc::new(PublicOnly(proxy::current()))) }
     }
 
     /// Sends the request `make` describes, and once more with a client for
@@ -167,14 +184,23 @@ fn literal(url: &Url) -> Option<IpAddr> {
     url.host_str()?.trim_matches(['[', ']']).parse().ok()
 }
 
-/// Finds addresses, leaving out those at home.
-struct PublicOnly;
+/// Whether something from `from` may have godl ask for `url`: nothing at
+/// home, unless it's there itself.
+pub fn may_lead(from: &str, url: &str) -> bool {
+    let Ok(url) = Url::parse(url) else { return false };
+    let web = matches!(url.scheme(), "http" | "https");
+    web && (!at_home(&url) || Url::parse(from).is_ok_and(|f| f.host_str() == url.host_str()))
+}
+
+/// Finds addresses, leaving out those at home, but for the proxy's own.
+struct PublicOnly(Option<std::sync::Arc<proxy::Proxy>>);
 
 impl reqwest::dns::Resolve for PublicOnly {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let proxy = self.0.as_ref().is_some_and(|p| p.host().eq_ignore_ascii_case(name.as_str()));
         Box::pin(async move {
             let all = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let found: Vec<_> = all.filter(|a| is_public(a.ip())).collect();
+            let found: Vec<_> = all.filter(|a| proxy || is_public(a.ip())).collect();
             if found.is_empty() {
                 return Err("it leads to an address in the home network".into());
             }
@@ -184,7 +210,7 @@ impl reqwest::dns::Resolve for PublicOnly {
 }
 
 /// Whether the user means something in their own network by it.
-fn at_home(url: &Url) -> bool {
+pub fn at_home(url: &Url) -> bool {
     let Some(host) = url.host_str() else { return false };
     let names = [".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain"];
     literal(url).map_or_else(|| !host.contains('.') || names.iter().any(|n| host.ends_with(n)), |ip| !is_public(ip))
@@ -196,6 +222,11 @@ fn at_home(url: &Url) -> bool {
 /// the server the user named may be there, if `typed` says that `url` is
 /// all theirs, or if it's plain that they meant one at home.
 pub async fn get_from(url: &str, from: &str, typed: bool) -> Result<Response> {
+    get_if_changed(url, from, typed, &[]).await
+}
+
+/// The same, with headers that say what's here of it already.
+pub async fn get_if_changed(url: &str, from: &str, typed: bool, known: &[(&str, &str)]) -> Result<Response> {
     let mut url = Url::parse(url).context("invalid URL")?;
     let from = Url::parse(from).ok();
     for _ in 0..=MAX_REDIRECTS {
@@ -206,7 +237,8 @@ pub async fn get_from(url: &str, from: &str, typed: bool) -> Result<Response> {
         if !home && literal(&url).is_some_and(|ip| !is_public(ip)) {
             bail!("it leads to an address in the home network");
         }
-        let resp = Transfer::with(false, false, home)?.send(|c| c.get(url.clone())).await?;
+        let with = |r: RequestBuilder| known.iter().filter(|(_, v)| !v.is_empty()).fold(r, |r, (name, value)| r.header(*name, *value));
+        let resp = Transfer::with(false, false, home)?.send(|c| with(c.get(url.clone()))).await?;
         let location = match resp.status().as_u16() {
             301 | 302 | 303 | 307 | 308 => resp.headers().get(LOCATION),
             _ => None,

@@ -431,7 +431,7 @@ public final class DaemonService extends Service {
     }
 
     /** Something to know a file by: a frame of a film, a record's sleeve, or a photo itself. Null if there's none. */
-    private static Bitmap picture(String path) {
+    static Bitmap picture(String path) {
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         try {
             r.setDataSource(path);

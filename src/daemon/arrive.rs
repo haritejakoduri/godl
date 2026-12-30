@@ -7,7 +7,8 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     Daemon, files,
@@ -15,13 +16,22 @@ use super::{
 };
 use crate::{
     canceled, disk, folders, kinds, paths, social,
-    store::{Job, JobType, Settings},
+    store::{Job, JobStatus, JobType, Settings},
     unpack,
 };
 
 /// More archives than this in one download aren't there to be unpacked: they
 /// are what it's about.
 const MOST_ARCHIVES: usize = 3;
+
+/// What's noted of one that only the user can open. The page asks for the
+/// password by this.
+pub(super) const NEEDS_PASSWORD: &str = "it needs a password to be unpacked";
+
+/// Those in the settings, one a line.
+pub(super) fn passwords(saved: &str) -> Vec<String> {
+    saved.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.is_empty()).map(Into::into).collect()
+}
 
 impl Daemon {
     /// Where downloads go unless told otherwise.
@@ -60,7 +70,11 @@ impl Daemon {
                 }
             }
             JobType::Social if output == home => {
-                j.output = paths::to_string(&folder(if j.format == social::AUDIO { "note" } else { "film" }));
+                j.output = paths::to_string(&folder(match j.format.as_str() {
+                    _ if j.options.pictures => "picture",
+                    social::AUDIO => "note",
+                    _ => "film",
+                }));
             }
             JobType::Torrent | JobType::WebDav if output == home => j.options.sort = true,
             _ => {}
@@ -107,19 +121,33 @@ impl Daemon {
             (j.options.unpacking, j.options.files) = (true, files.max(j.options.files));
         })?;
         rt.set_phase(UNPACKING);
+        let (told, several) = (rt.clone(), archives.len() > 1);
+        let tell = move |part| {
+            if !several && part > 0 {
+                told.set_phase(format!("{UNPACKING} · {part}%"));
+            }
+        };
+        self.open(&j, archives, passwords(&s.archive_passwords), rt.cancel.clone(), tell).await?;
+        Ok(())
+    }
+
+    /// Unpacks these, and notes what became of it. Answers with why some
+    /// couldn't be.
+    async fn open(
+        &self,
+        j: &Job,
+        archives: Vec<PathBuf>,
+        passwords: Vec<String>,
+        cancel: CancellationToken,
+        mut tell: impl FnMut(u64) + Send + 'static,
+    ) -> Result<Option<anyhow::Error>> {
         let stop = unpack::Stop::new();
         let work = {
-            let (stop, rt) = (stop.clone(), rt.clone());
-            let several = archives.len() > 1;
+            let stop = stop.clone();
             tokio::task::spawn_blocking(move || {
                 let mut made = vec![];
                 for a in &archives {
-                    let mut tell = |part| {
-                        if !several && part > 0 {
-                            rt.set_phase(format!("{UNPACKING} · {part}%"));
-                        }
-                    };
-                    match unpack::unpack(a, &stop, &mut tell) {
+                    match unpack::unpack(a, &passwords, &stop, &mut tell) {
                         Ok(to) => made.push((a.clone(), to)),
                         Err(e) => return (made, Some(e)),
                     }
@@ -127,7 +155,7 @@ impl Daemon {
                 (made, None)
             })
         };
-        let (cancel, down) = (rt.cancel.clone(), self.stop.clone());
+        let down = self.stop.clone();
         let watch = tokio::spawn(async move {
             tokio::select! {
                 _ = cancel.cancelled() => {}
@@ -138,23 +166,80 @@ impl Daemon {
         let done = work.await;
         watch.abort();
         let (made, failed) = done.context("unpacking it")?;
-        let seeds = j.options.seeds();
-        self.store.modify_job(id, |j| {
+        self.store.modify_job(&j.id, |j| {
             j.options.unpacked.extend(made.iter().map(|(_, to)| paths::to_string(to)));
             j.options.note = match &failed {
                 None => String::new(),
                 Some(e) if canceled::is_canceled(e) => "not unpacked".into(),
+                Some(e) if unpack::is_locked(e) => NEEDS_PASSWORD.into(),
                 Some(e) => format!("couldn’t unpack it: {e:#}"),
             };
         })?;
-        if s.unpack_clean && failed.is_none() && !seeds {
+        if self.settings().unpack_clean && failed.is_none() && !j.options.seeds() {
             disk::wait(|| {
                 for file in made.iter().flat_map(|(a, _)| unpack::parts(a)) {
                     let _ = std::fs::remove_file(file);
                 }
             });
         }
+        Ok(failed)
+    }
+
+    /// Unpacks one that needed a password, with this one, or with those in
+    /// the settings.
+    pub(super) async fn unlock(self: &Arc<Self>, id: &str, password: &str, remember: bool) -> Result<()> {
+        let j = self.store.job(id)?;
+        if j.status != JobStatus::Completed || j.options.note != NEEDS_PASSWORD {
+            bail!("that doesn’t need a password");
+        }
+        if !self.unlocking.lock().unwrap().insert(id.into()) {
+            bail!("it’s being unpacked already");
+        }
+        let (d, given, password) = (self.clone(), !password.is_empty(), password.to_string());
+        // Whoever asked may have closed the page by the time it's done.
+        let work = tokio::spawn(async move {
+            // What was unpacked already isn't once more.
+            let known = passwords(&d.settings().archive_passwords);
+            let all = if given { vec![password.clone()] } else { known };
+            let archives: Vec<_> = disk::wait(|| d.archives(&j)).into_iter().skip(j.options.unpacked.len()).collect();
+            let r = match archives.is_empty() {
+                true => Err(anyhow!("the archive is no longer where godl saved it")),
+                false => d.open(&j, archives, all, CancellationToken::new(), |_| {}).await,
+            };
+            d.unlocking.lock().unwrap().remove(&j.id);
+            match r? {
+                Some(e) if unpack::is_locked(&e) && given => bail!("that isn’t its password"),
+                Some(e) => return Err(e),
+                None => {}
+            }
+            if remember && given {
+                d.remember_password(&password)?;
+            }
+            anyhow::Ok(())
+        });
+        work.await?
+    }
+
+    fn remember_password(&self, password: &str) -> Result<()> {
+        let mut s = self.settings();
+        if !passwords(&s.archive_passwords).iter().any(|p| p == password) {
+            s.archive_passwords = format!("{}\n{password}", s.archive_passwords.trim_end()).trim_start().into();
+            self.store.save_settings(&s)?;
+            self.adopt_settings(s);
+        }
         Ok(())
+    }
+
+    /// Tries those that need a password again, now that godl knows others.
+    pub(super) fn unlock_all(self: &Arc<Self>) {
+        let locked = |j: &Job| j.status == JobStatus::Completed && j.options.note == NEEDS_PASSWORD;
+        let ids: Vec<_> = self.store.jobs().unwrap_or_default().iter().filter(|j| locked(j)).map(|j| j.id.clone()).collect();
+        let d = self.clone();
+        tokio::spawn(async move {
+            for id in ids {
+                let _ = d.unlock(&id, "", false).await;
+            }
+        });
     }
 
     /// The archives a job is there for.
@@ -184,5 +269,44 @@ impl Daemon {
         };
         found.retain(|a| !waits(a));
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::{
+            protocol::Cmd,
+            tests::{file_server, rig},
+        },
+        *,
+    };
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_password_is_asked_for_and_remembered() {
+        let rig = rig().await;
+        rig.set(|s| s.unpack = true);
+        let get = async |name: &str, data: &[u8], password: &str| {
+            let srv = file_server(unpack::tests::a_locked_zip("in.txt", data, password).into()).await;
+            let id = rig.add(Cmd::AddUrl, &srv.url("/f"), &rig.out(name), |_| {}).await;
+            (rig.completed(&id).await, id)
+        };
+        let (j, a) = get("a.zip", b"one", "pass word").await;
+        assert_eq!((j.options.note.as_str(), rig.out("a").exists()), (NEEDS_PASSWORD, false));
+        assert_eq!(rig.unlock(&a, "wrong", true).await.unwrap_err().to_string(), "that isn’t its password");
+        assert!(rig.settings().archive_passwords.is_empty());
+        rig.unlock(&a, "pass word", true).await.unwrap();
+        assert_eq!(rig.store.job(&a).unwrap().options.note, "");
+        assert_eq!(std::fs::read(rig.out("a").join("in.txt")).unwrap(), b"one");
+        assert_eq!(passwords(&rig.settings().archive_passwords), ["pass word"]);
+        assert!(rig.unlock(&a, "pass word", false).await.is_err(), "once is enough");
+        // The next one of the same people opens by itself.
+        let (j, _) = get("b.zip", b"two", "pass word").await;
+        assert_eq!((j.options.note.as_str(), rig.out("b").join("in.txt").exists()), ("", true));
+        // And one that waits does as soon as its password is known.
+        let (_, c) = get("c.zip", b"three", "other").await;
+        rig.apply_settings(Settings { archive_passwords: "pass word\nother\n".into(), ..rig.settings() }).await.unwrap();
+        rig.until(&c, "unpacked", |v| v.job.options.note.is_empty()).await;
+        assert!(rig.out("c").join("in.txt").exists());
     }
 }

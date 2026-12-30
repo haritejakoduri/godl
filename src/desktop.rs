@@ -9,7 +9,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::process;
+use crate::{openwith, process};
 
 /// Registers this godl. Doing it again rewrites the entry, which is how one
 /// naming a godl that moved gets fixed.
@@ -26,6 +26,8 @@ pub fn install_for(exe: &Path) -> Result<()> {
 
 /// No error if there's nothing to remove.
 pub fn remove() -> Result<()> {
+    // Nor does it open anything any more.
+    openwith::turn_off()?;
     imp::remove()
 }
 

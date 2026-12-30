@@ -2,7 +2,8 @@
 
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, IsTerminal, Write},
+    sync::Arc,
     time::Duration,
 };
 
@@ -10,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use futures_util::StreamExt;
 
-use super::{FormatFlags, RequestFlags, interrupted, or_interrupted, out};
+use super::{FormatFlags, RequestFlags, interrupted, or_interrupted, out, sure};
 use crate::{
     browsers,
     daemon::{
@@ -18,9 +19,9 @@ use crate::{
         protocol::{Cmd, Request, Response},
         ytdlp_auth_args,
     },
-    folders, format, jobreq, jsruntime, limiter,
+    folders, format, jobreq, jsruntime, limiter, proxy, remote,
     reqhdr::HeaderSet,
-    social,
+    series, social,
     store::{JobOptions, JobStatus, VIA_P2P, VIA_TORBOX},
     torrent::Selection,
     urlname::{self, Playlist},
@@ -34,11 +35,33 @@ struct Links {
     /// Read links from this file, one per line ("-" for stdin); blank lines and # comments are skipped
     #[arg(short, long, value_name = "FILE", default_value = "", hide_default_value = true)]
     input_file: String,
+    /// Take brackets such as [01-50] in a link as they are; otherwise they stand for a link each, up to 1000
+    #[arg(long)]
+    as_is: bool,
 }
 
 impl Links {
-    /// One link, or any number along with -i.
+    /// Each link there is once ranges are written out.
     fn all(&self) -> Result<Vec<String>> {
+        let given = self.given()?;
+        if self.as_is {
+            return Ok(given);
+        }
+        let mut all = vec![];
+        for link in given {
+            match series::links(&link)? {
+                Some(some) => {
+                    println!("{} links: {} … {}", some.len(), remote::shown(&some[0]), remote::shown(&some[some.len() - 1]));
+                    all.extend(some);
+                }
+                None => all.push(link),
+            }
+        }
+        Ok(all)
+    }
+
+    /// One link, or any number along with -i.
+    fn given(&self) -> Result<Vec<String>> {
         let mut all = self.links.clone();
         if self.input_file.is_empty() {
             if all.len() != 1 {
@@ -92,14 +115,17 @@ async fn start(reqs: Vec<Request>) -> Result<()> {
     let total = reqs.len();
     let mut failed = 0;
     for req in reqs {
-        let (source, output) = (req.source.clone(), req.output.clone());
+        let (source, output) = (remote::shown(&req.source), req.output.clone());
         match (start_one(req).await, total) {
-            (Ok(id), 1) => {
+            (Ok((id, note)), 1) => {
+                if !note.is_empty() {
+                    println!("{note}");
+                }
                 println!("Started job {id} -> {output}\nTrack it with \"godl status\" or \"godl list\".");
                 return Ok(());
             }
             (Err(e), 1) => return Err(e),
-            (Ok(id), _) => println!("Started job {id} -> {output}"),
+            (Ok((id, note)), _) => println!("Started job {id} -> {output}{}{note}", if note.is_empty() { "" } else { " — " }),
             (Err(e), _) => {
                 failed += 1;
                 eprintln!("failed: {source}: {e:#}");
@@ -114,12 +140,15 @@ async fn start(reqs: Vec<Request>) -> Result<()> {
     Ok(())
 }
 
-async fn start_one(req: Request) -> Result<String> {
-    let job = client::call(req).await?.into_job()?.job;
+/// Its ID, and what the daemon has to say of it.
+async fn start_one(req: Request) -> Result<(String, String)> {
+    let mut r = client::call(req).await?;
+    let note = std::mem::take(&mut r.note);
+    let job = r.into_job()?.job;
     if job.status == JobStatus::Failed {
         bail!("job {} failed immediately: {}", job.id, job.error_msg);
     }
-    Ok(job.id)
+    Ok((job.id, note))
 }
 
 impl Response {
@@ -193,6 +222,24 @@ impl Url {
         }
         let to = save_to(self.output).await?;
         let mut reqs = vec![];
+        let keys = Arc::new(remote::Keys::own()?);
+        let (servers, mut files): (Vec<_>, Vec<_>) = files.into_iter().partition(|l| remote::is(l));
+        for link in servers {
+            match on_server(link, &keys).await? {
+                (link, None) => files.push(link),
+                (link, Some(names)) => {
+                    let one = |(source, output)| Request {
+                        source,
+                        output,
+                        concurrency: 1,
+                        limit_rate,
+                        options: options.clone(),
+                        ..Request::new(Cmd::AddUrl)
+                    };
+                    reqs.extend(jobreq::from_folder(&link, &names, &to)?.into_iter().map(one));
+                }
+            }
+        }
         if !videos.is_empty() {
             let output = folder(&jobreq::video_dir(&to)?)?;
             reqs.extend(videos.into_iter().map(|source| Request {
@@ -213,6 +260,40 @@ impl Url {
             bail!("{lists} link(s) lead to TV channels and weren't downloaded");
         }
         Ok(())
+    }
+}
+
+/// What an FTP or SFTP link leads to: a file, or a folder with these files.
+/// The login it needs is asked for, and put in the link for the daemon.
+async fn on_server(mut link: String, keys: &Arc<remote::Keys>) -> Result<(String, Option<Vec<String>>)> {
+    loop {
+        match remote::look(&link, keys).await {
+            Ok(remote::Look::File(_)) => return Ok((link, None)),
+            Ok(remote::Look::Folder(..)) => {
+                let files = remote::files(&link, keys).await?;
+                println!("{} files in {}", files.len(), remote::shown(&link));
+                return Ok((link, Some(files)));
+            }
+            Err(e) if e.is::<remote::NeedsLogin>() && std::io::stdin().is_terminal() => {
+                eprintln!("{}: {e}", remote::shown(&link));
+                eprint!("Username: ");
+                std::io::stderr().flush()?;
+                let mut user = String::new();
+                std::io::stdin().read_line(&mut user)?;
+                if user.trim().is_empty() {
+                    return Err(e);
+                }
+                link = remote::with_login(&link, user.trim(), &rpassword::prompt_password("Password: ")?)?;
+            }
+            Err(e) if e.is::<remote::NewKey>() => {
+                eprintln!("{e}.");
+                if !sure("Accept the new key?")? {
+                    bail!("{} wasn't downloaded", remote::shown(&link));
+                }
+                keys.forget(&link)?;
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -255,6 +336,15 @@ pub struct Social {
     output: String,
     #[command(flatten)]
     format: FormatFlags,
+    /// Download only a part of the video, from this time on, e.g. 2:10
+    #[arg(long, value_name = "TIME", value_parser = time)]
+    from: Option<f64>,
+    /// Where that part ends, e.g. 5:40
+    #[arg(long, value_name = "TIME", value_parser = time)]
+    to: Option<f64>,
+    /// Download the pictures of a post instead of its video: all, or those with these numbers
+    #[arg(long, value_name = "1,3,…", num_args = 0..=1, default_missing_value = "", conflicts_with_all = ["from", "to"])]
+    photos: Option<String>,
     /// Stay attached and stream yt-dlp's output live instead of returning immediately
     #[arg(short, long)]
     wait: bool,
@@ -274,6 +364,10 @@ pub struct Social {
     request: RequestFlags,
 }
 
+fn time(s: &str) -> Result<f64, String> {
+    crate::format::clock(s).ok_or_else(|| "a time such as 2:10 or 1:02:03".into())
+}
+
 impl Social {
     pub async fn run(self) -> Result<()> {
         if self.list_presets {
@@ -281,7 +375,21 @@ impl Social {
             return Ok(());
         }
         let all = self.links.all()?;
-        let options = JobOptions { cookies_from_browser: self.cookies_from_browser, ..self.request.options()? };
+        let part = match (self.from, self.to) {
+            (None, None) => None,
+            (_, None) => bail!("say where the part ends, too: --to 5:40"),
+            (from, Some(to)) => Some([from.unwrap_or(0.0), to]),
+        };
+        let chosen = self.photos.as_deref().unwrap_or_default().split(',').map(str::trim).filter(|n| !n.is_empty());
+        let chosen = chosen.map(str::parse).collect::<Result<_, _>>().context("--photos takes numbers, such as 1,3")?;
+        let options = JobOptions {
+            cookies_from_browser: self.cookies_from_browser,
+            part,
+            pictures: self.photos.is_some(),
+            chosen,
+            single: part.is_some() || self.photos.is_some(),
+            ..self.request.options()?
+        };
         if self.list_formats {
             let [link] = &all[..] else { bail!("--list-formats takes exactly one link") };
             return or_interrupted(list_formats(link, &options)).await;
@@ -309,6 +417,9 @@ impl Social {
         client::ensure_running().await?;
         let mut job = client::SocialJob::start(reqs.remove(0)).await?;
         let id = job.job.job.id.clone();
+        if !job.note.is_empty() {
+            println!("{}", job.note);
+        }
         println!("Started job {id} -> {output}");
         let follow = async {
             while let Some(line) = job.next_line().await {
@@ -332,6 +443,7 @@ async fn list_formats(link: &str, options: &JobOptions) -> Result<()> {
     cmd.args(ytdlp_auth_args(&browsers::signed_in(options, &browsers::chosen())))
         .args(jsruntime::args(&|m| println!("{m}")).await)
         .args(["-F", link]);
+    proxy::lend(cmd.as_std_mut());
     let status = cmd.kill_on_drop(true).status().await.context("starting yt-dlp")?;
     if !status.success() {
         bail!("yt-dlp: {status}");

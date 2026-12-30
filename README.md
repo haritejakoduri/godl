@@ -181,7 +181,13 @@ godl retry <job-id>         # re-run from scratch
 godl retry --refused        # all that a video site refused, one at a time at first
 godl cancel <job-id>
 godl remove <job-id>        # drop from the list, keep the downloaded file
-godl rm <job-id> --purge    # drop from the list AND delete the downloaded file
+godl rm <job-id> --purge    # and put the downloaded file in the Recycle Bin/Trash
+godl rename <job-id> "New name"      # the file on disk too
+godl next <job-id>          # before the other ones that wait
+godl new-link <job-id> <link>        # go on from a fresh link to the same file
+godl show <job-id>          # in the file manager
+godl when-done shutdown     # or sleep, once everything is here; this time only
+godl open "magnet:?..."     # or a .torrent file: fills it in on the page
 ```
 
 Job state and logs live under `~/.local/share/godl` (override with
@@ -252,7 +258,29 @@ each start, so refreshing it and retrying just works). A redirect to a
 different domain drops `Cookie`/`Authorization`, so they can't leak to
 a third-party host.
 
+#### FTP, FTPS and SFTP
+
+`ftp://`, `ftps://` and `sftp://` links work like any other, resuming
+included, over one connection each. A login can be in the link
+(`sftp://alice@nas.home/films/a.mkv`, with or without `:password`);
+otherwise godl asks for it, on the page or in the terminal. Passwords are
+taken out of the link and kept in `logins.json` in the data folder, which
+only you can read, and never appear in the list or the log. A link that
+ends in `/` is a folder: the page lists its files to choose from, and
+`godl url` downloads all of them, at most 1000.
+
+The first time, godl remembers an SFTP server's host key. If the server
+later shows another one, godl refuses to log in; `godl trust <job-id>`, or
+**Trust the server's new key** on the page, accepts it. `ftps://` checks
+the server's certificate as browsers do. Plain `ftp://` is not encrypted.
+
 #### Many links at once
+
+A range in brackets stands for a link each: `photo[01-50].jpg` (zeros are
+kept), `[a-f]`, or `[0-100:10]` for every tenth; at most 1000. The page
+shows how many there are, and the first and the last, before anything is
+added. `--as-is` takes the brackets as they are. In a server's name, such
+as an IPv6 address, they always are.
 
 `-i`/`--input-file` reads links from a file, one per line (blank lines
 and `#` comments are skipped), or from stdin with `-i -`. Each link
@@ -342,6 +370,24 @@ downloading anything:
 godl social <link> --list-formats
 ```
 
+**Songs.** Sound on its own gets its title, artist, album, year and cover
+saved inside the file. The web interface shows them first, so they can be
+put right.
+
+**Only a part, or a post's pictures:**
+
+```sh
+godl social <link> --from 2:10 --to 5:40   # its file's name says which part
+godl social <link> --photos                # all pictures of a post, full size
+godl social <link> --photos 1,3            # the first and the third
+```
+
+Pictures come from Instagram, X, Reddit, Tumblr, Pinterest and the other
+sites [gallery-dl](https://github.com/mikf/gallery-dl) knows, though not
+from Threads. godl fetches it the first time it's needed, a separate
+program under the GPL-2.0. Where its makers have no build for a machine,
+such as ARM Linux, an installed one is used.
+
 The terminal (`a` in `godl status`) and the web interface offer the same
 qualities, with the size of each, once they've had a look at the link.
 
@@ -385,7 +431,7 @@ becomes occasional lines instead of carriage returns.
 
 `godl url`, `godl torrent`, and job management all work without either.
 
-### `godl follow` — new videos by themselves
+### `godl follow` — what's new, by itself
 
 ```sh
 godl follow add https://www.youtube.com/@name -p 1080p   # a channel, or a video of it
@@ -395,6 +441,9 @@ godl follow check                                        # look now
 godl follow set <name> --download no                     # only list what's new
 godl follow set <name> -o ~/Videos/Diaries               # save its videos there from now on
 godl follow remove <name>                                # its videos stay
+godl follow add <feed> --with desktop --without beta     # a podcast, or a feed of torrents
+godl follow import takeout.zip --list                    # what's in an export from Google Takeout
+godl follow import takeout.zip --only "Slow Trains"      # follow that channel; or --all
 ```
 
 The daemon looks for new videos every hour, or less often if you say so
@@ -403,6 +452,21 @@ before you followed is left alone.
 Streams and premieres come once they can be watched. `--keep` only
 deletes what godl downloaded for that channel: never a video you've
 moved, taken off the list, or are half-way through.
+
+For a YouTube channel it reads the channel's small public feed, and only
+asks the site itself when there's something new, or once a week. The looks
+are spread evenly over the time between, also with hundreds of them. godl
+remembers what it has downloaded and doesn't fetch it a second time by
+itself; asked to by hand it says so, and does.
+
+RSS and Atom feeds are followed the same way, or a page that names one:
+podcasts, and feeds of torrents. `--with` and `--without` go by the words
+in a name.
+
+An export from [Google Takeout](https://takeout.google.com) has the
+channels and playlists you have at YouTube, in whatever language. Nothing
+in it is followed or downloaded unless you say so. Of channels only new
+videos come; of a playlist all of them, one after another.
 
 ### `godl torrent` — BitTorrent downloads
 
@@ -686,6 +750,10 @@ change them:
 - **Show godl beside the clock**: the [tray icon](#the-system-tray-icon).
 - **Sign in to video sites with**: the browser whose sign-in videos are
   downloaded with, see [`godl social`](#godl-social--yt-dlp-supported-sites).
+- **Go easy on video sites**: so that they don't take godl for a bot. From
+  each site, 2 videos at once, about 10 seconds between them, and 200 in an
+  hour, unless you choose otherwise; of long lists one at a time. What
+  waits says so, and one you start by hand doesn't wait.
 - **The page in a browser**, and **Open it from my other devices** with a
   username, a password and a port: see `godl web` below.
 - **TorBox**: its API key, and whether torrents go through it.
@@ -711,10 +779,41 @@ fills up as it comes in.
   it. A download that waits for its turn can be started right away.
 - **When.** *Only at set times* and, on a phone, *Only over Wi-Fi* keep
   downloads waiting until then; each new one can have a time of its own.
-  What waits says why, and can be started anyway.
+  What waits says why, and can be started anyway. The set times can be for
+  some days only: 11 PM to 7 AM on Fridays goes on into Saturday.
+  *Slower at certain times* holds everything to a limit of its own
+  meanwhile; a video keeps to the one there was when it started.
 - **Once it's here.** ZIP, RAR and 7z files can be unpacked, and each kind
   of file put in a folder of its own. Both are off until you turn them on.
-- **Saved where you are.** On a phone or a computer without godl, *Save it
+  Archives with a password are tried with those you saved, or ask for it.
+- **Library.** *Watch* begins with what you haven't finished and what's
+  here: films, series by season and episode, music and channels, named by
+  their files. A wrong name can be corrected. What was watched to the end
+  is marked, and the next episode offered. Pictures are frames of the
+  films themselves; only if you say so, godl looks posters and episode
+  names up at TVmaze, and at TMDB with a key of your own.
+- **Search.** One search finds films, songs, files, channels, TV and what's
+  still on its way: the magnifier in *Watch*, `/` there, or *Search
+  everything* under the search in *Downloads*.
+- **Room on the disk.** Downloads wait rather than leave less than 2 GiB
+  free, or as much as you say, and go on once there's room. *Make room*
+  shows what takes the most, to tick what can go.
+- **Watched videos** can be deleted some days later. You're told the day
+  before, and can keep any. What you half watched, moved or share stays.
+  On a computer they go to the Recycle Bin or Trash, and stay if their
+  drive has none; on a phone they're deleted. *Make room* always deletes
+  for good, as the bin would take up as much.
+- **How much was downloaded** is counted by week and month, on your own
+  device only.
+- **Proxy.** HTTP, HTTPS or SOCKS5 (`socks5h://` has it look names up),
+  with a login if it needs one, for everything or for the sites you name.
+  What's on your own network never goes through it. Torrents only go
+  through SOCKS5, and then without DHT and UDP trackers; with another
+  proxy for everything they wait rather than go around it. With none set,
+  `HTTPS_PROXY` and the like count as before.
+- **Saved where you are.** On a phone or a computer without godl, *Save to
+  device* on a finished download puts it on that device: several files as
+  one zip, or a single one by pressing it in the list. *Save it
   on this device too* in the settings has the browser save what you started
   there as soon as it's ready, while the page is open. It's each browser's
   own choice, and off until you turn it on.
@@ -738,7 +837,13 @@ fills up as it comes in.
 - **The browser button.** An extension for Chrome, Edge and Firefox
   ([`extension/`](extension)) that adds downloads from any page. The page
   hands it out under *Devices*, one file for Chrome and Edge and one for
-  Firefox, with the steps to install it.
+  Firefox, with the steps to install it. It can also offer to take over
+  downloads of more than 20 MB that the browser starts, once you turn that
+  on in it: it asks each time, or always or never for a site, and the
+  browser only stops once godl has checked that it gets the same file.
+- **Magnet links and .torrent files** can open in godl, on Windows and
+  Linux: a switch under *Settings*, *On this computer*. It never takes
+  them from another program without asking, and gives them back.
 - **Sharing.** A shared folder comes with a code: another phone only has to
   point its camera at it (see [`godl serve`](#godl-serve--share-a-local-folder-over-httpswebdav)).
 - **Keys.** `/` searches, and the player takes the usual ones (space,
@@ -811,6 +916,18 @@ old one has to trust the new one. Either way it only answers to an IP address or
 `localhost` in the address bar and refuses requests sent by other
 websites. Network mode is plain http, like `godl serve` — use it on a
 home network you trust, not across the internet.
+
+**Away from home.** *Settings → Use it away from home* leads through
+three steps, each of which ticks itself: Tailscale on this computer,
+Tailscale on the phone, and godl open to your other devices. It ends
+with a code for the phone's camera. Tailscale is a separate app from
+another company, free for personal use, that connects your own devices
+to each other: the router needs no open port, and it encrypts what
+goes between them. godl only asks it how things are (`tailscale status
+--json`) and never changes its settings. Besides IP addresses and
+`localhost`, network mode then answers to the one name Tailscale gives
+this computer (`<name>.<network>.ts.net`), still with the password, and
+to no other name.
 
 **The player** plays finished downloads, torrents that are still
 downloading (the pieces you're watching are fetched first), files on a
@@ -916,13 +1033,40 @@ shortcut. Use the command when godl came from a raw binary or
 `install.sh`, on macOS, or to point an existing entry at a binary you
 have since moved.
 
+### `godl backup` / `godl restore` — one file to move or keep
+
+```sh
+godl backup                          # godl-backup-<date>.godl, in this folder
+godl backup --with-passwords         # locked with a password it asks for
+godl backup --only settings,follows  # or history, servers
+godl restore my.godl                 # says what's in it, and asks first
+```
+
+The web page has the same under *Settings → Back up and move*. The file
+holds the settings, the channels you follow and which of their videos
+aren't new, the list of downloads with where you left each film, and
+your saved servers and TV channels — not the downloaded files, and not
+the devices you connected, which you connect anew.
+
+Passwords, keys and sign-ins are left out, and godl lists what you'll
+have to type in again. With `--with-passwords` they go in, and the file
+is encrypted (XChaCha20-Poly1305, with a key made from your password by
+Argon2id). Nobody can open it without that password.
+
+Loading adds to what's there. Only the settings replace yours, if you
+say so, and only another question lets passwords in the file replace
+those you have. Folders that don't exist on the new computer become its
+usual one, unfinished downloads come in paused, and whatever is in the
+file is checked as if you had typed it: it can't open godl to other
+devices, or point it at its own private folder.
+
 ### `godl update` — update everything godl manages, including itself
 
 After an update, the background daemon from the old version is replaced
 automatically the next time any godl command runs (its downloads carry
 on in the new one). `godl restart` does the same by hand.
 
-Forces an immediate check for a newer yt-dlp/ffmpeg build (godl checks
+Forces an immediate check for a newer yt-dlp/ffmpeg/gallery-dl build (godl checks
 on its own too — see `godl social` above) *and* a newer godl release,
 updating whichever it finds:
 
@@ -988,12 +1132,19 @@ src/
                    stats, readers for streaming
   ytdlp ffmpeg     the yt-dlp and ffmpeg binaries godl manages, or
                    finds installed where it has none to manage
+  gallerydl        the same for gallery-dl, which finds a post's pictures
   android          what the Android app (android/) calls
   messages         what that app's notifications say
   cast/            finding TVs and playing on them: UPnP and Chromecast
   iptv/            TV channels: playlists, logins, the programme guide
   devices/         sending to one's other devices, and the browser button
   follow           channels and playlists that are followed
+  feed takeout     RSS and Atom feeds, and exports from Google Takeout
+  song             what's written into the file of a song
+  backup           a backup's format and its lock; what goes in one is in
+                   daemon/backup/sections.rs
+  tailscale        whether Tailscale runs here, and what it calls this
+                   computer
   unpack kinds     ZIP, RAR and 7z, and which folder a file belongs in
   webdav/          WebDAV client: PROPFIND, recursive walk, download
   folders          which folders there are, for choosing one; drives that
@@ -1007,6 +1158,10 @@ src/
                    matched to each request's URL
   desktop autostart      the application menu and the login entry
   selfupdate ghrelease   `godl update`
+  remote           FTP, FTPS and SFTP links, and their logins
+  series           links with a range in them
+  bin_it           deleting into the Recycle Bin or Trash
+  openwith show    magnet links opening in godl, and "Show in folder"
   format social urlname paths limiter mpv notify …
 installer/         godl-setup.exe
 extension/         the browser button
@@ -1117,4 +1272,5 @@ Android ones in `android/res` have the same shapes, written by hand.
 Font License, with pictograms from Material Symbols, under the Apache
 License ([both in full](src/webui/static/licenses.txt)). The Android app
 comes with other programs, under [their own
-licences](android/licences.txt).
+licences](android/licences.txt). yt-dlp, ffmpeg and gallery-dl (GPL-2.0)
+are separate programs that godl fetches from their makers and starts.

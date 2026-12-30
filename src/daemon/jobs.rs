@@ -43,6 +43,7 @@ impl Daemon {
         if req.concurrency > MAX_PIECES {
             bail!("at most {MAX_PIECES} pieces at once (asked for {})", req.concurrency);
         }
+        check(kind, &req.options)?;
         let limit_rate = match req.limit_rate {
             0 => limiter::parse_rate(&self.settings.read().unwrap().default_rate_limit).unwrap_or(0),
             n => n,
@@ -55,6 +56,8 @@ impl Daemon {
             options: req.options,
             ..Job::new(self.store.new_id()?, kind, req.source, req.output)
         };
+        // Of a list, what's here or was here isn't wanted twice.
+        j.options.only_new |= kind == JobType::Social && super::pace::is_list(&j);
         self.sort(&mut j, &self.settings());
         self.store.create_job(&mut j)?;
         Ok(j)
@@ -65,6 +68,7 @@ impl Daemon {
         if self.stop.is_cancelled() {
             return; // left as running, for the next daemon to resume
         }
+        self.save_usage();
         let settings = self.settings();
         let mut retry = None;
         let stopped = |e: &anyhow::Error| canceled::is_canceled(e) || rt.cancel.is_cancelled();
@@ -129,6 +133,10 @@ impl Daemon {
             self.site_let_go(stored.as_ref().unwrap_or(j));
         }
         let Ok(job) = stored else { return };
+        self.remember(&job);
+        if job.status == JobStatus::Completed {
+            self.library.changed();
+        }
         if job.options.again {
             self.try_later();
         }
@@ -270,12 +278,18 @@ impl Daemon {
         if let Some(forget) = self.forget_torbox(&job) {
             forget.await;
         }
+        // What's here, or was all had before, is downloaded again.
+        if job.status == JobStatus::Completed || (job.options.only_new && job.resolved_paths.is_empty()) {
+            self.forget_archive(id);
+        }
         self.store.modify_job(id, |j| {
+            j.options.only_new &= j.status != JobStatus::Completed && !j.resolved_paths.is_empty();
             start_over(j);
             j.options.torbox_id = 0;
             j.options.now = false;
             j.retry_count = 0;
         })?;
+        self.store.unwatch(id)?;
         self.ask_at_once(&job);
         self.start_queued();
         self.job(id)
@@ -304,19 +318,46 @@ impl Daemon {
     /// Takes a job off the list, and with `purge` its files off the disk.
     /// Answers with the job as it was.
     pub(super) async fn remove(&self, id: &str, purge: bool) -> Result<Job> {
+        self.remove_if(id, purge, true).await
+    }
+
+    /// The same, but unless the user is `sure` nothing's deleted for good
+    /// that they could want back.
+    pub(super) async fn remove_if(&self, id: &str, purge: bool, sure: bool) -> Result<Job> {
         self.job(id)?;
         self.halt(id).await;
         let job = self.job(id)?;
         if purge {
-            disk::wait(|| delete_files(&job));
+            disk::wait(|| self.put_away(&job, sure))?;
         }
         if let Some(forget) = self.forget_torbox(&job) {
             tokio::spawn(forget);
         }
         self.store.delete_job(id)?;
+        self.forget_archive(id);
+        let _ = fs::remove_file(self.listed(id));
         self.follower.changed();
+        self.library.changed();
+        self.look_at_room();
+        self.look_at_held();
         Ok(job)
     }
+}
+
+/// What's asked of a video or a post may make no sense.
+fn check(kind: JobType, o: &crate::store::JobOptions) -> Result<()> {
+    if (o.part.is_some() || o.pictures) && kind != JobType::Social {
+        bail!("only a video has parts, and only a post pictures");
+    }
+    if let Some([from, to]) = o.part
+        && !(from >= 0.0 && to > from && to < 1e6)
+    {
+        bail!("the end has to come after the start");
+    }
+    if o.chosen.len() > 1000 || o.chosen.contains(&0) {
+        bail!("pictures are counted from 1");
+    }
+    Ok(())
 }
 
 /// Sets a job back to the start, partial files included: they could be
@@ -326,7 +367,7 @@ pub(super) fn start_over(job: &mut Job) {
     job.resume_offset = 0;
     (job.options.fresh, job.options.ended) = (false, 0);
     job.options.watched.clear();
-    job.options.again = false;
+    (job.options.again, job.options.turn) = (false, 0);
     job.error_msg.clear();
     job.status = JobStatus::Queued;
     if matches!(job.kind, JobType::Url | JobType::WebDav) {

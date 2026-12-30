@@ -322,6 +322,36 @@ fn writable(dir: &Path) -> bool {
     try_saving(dir).is_ok()
 }
 
+/// The disk a folder is on, or will be, and how much more it takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Space {
+    /// The same for all of its folders.
+    pub disk: u64,
+    pub free: u64,
+}
+
+pub fn space(dir: &Path) -> Option<Space> {
+    #[cfg(test)]
+    if let Some(s) = PRETENDED.lock().unwrap().iter().find(|(d, _)| dir.starts_with(d)) {
+        return Some(s.1);
+    }
+    let there = dir.ancestors().find(|d| d.is_dir())?;
+    #[cfg(unix)]
+    let disk = id(there)?.0;
+    #[cfg(not(unix))]
+    let disk = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        plain(&real(there)).components().next()?.as_os_str().to_ascii_lowercase().hash(&mut h);
+        h.finish()
+    };
+    Some(Space { disk, free: free(there)? })
+}
+
+/// Folders that are said to be on such disks.
+#[cfg(test)]
+pub static PRETENDED: std::sync::Mutex<Vec<(PathBuf, Space)>> = std::sync::Mutex::new(vec![]);
+
 #[cfg(unix)]
 fn free(dir: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;

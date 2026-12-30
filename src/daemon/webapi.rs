@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use axum::{
-    Router,
+    Extension, Router,
     body::Body,
     extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode, Uri, header},
@@ -29,14 +29,16 @@ use super::{
     run::look_at_video,
 };
 use crate::{
-    browsers,
+    bin_it, browsers,
     connections::{Connection, Kind},
-    fileserver, folders, format, httpserve, jobreq,
+    fileserver, folders, format,
+    httpserve::{self, Peer},
+    jobreq,
     kinds::is_media,
-    limiter, paths, qr,
+    limiter, openwith, paths, qr, remote,
     reqhdr::{self, HeaderSet},
-    social,
-    store::{DEFAULT_WEBUI_PORT, JobOptions, JobStatus, JobType, Settings},
+    series, show, social,
+    store::{DEFAULT_WEBUI_PORT, JobOptions, JobStatus, JobType, Settings, Song},
     torrent::{self, Selection},
     urlname::{self, Playlist},
     version::VERSION,
@@ -65,8 +67,14 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .route("/api/state", get(state))
         .route("/api/events", get(async |State(w): This| w.events.subscribe().into_response()))
         .route("/api/preview", post(preview))
+        .route("/api/numbered", post(numbered))
+        .route("/api/server/trust", post(trust))
         .route("/api/jobs", post(add_jobs))
         .route("/api/jobs/action", post(jobs_action))
+        .route("/api/jobs/{id}/show", post(show))
+        .route("/api/when-done", post(when_done))
+        .route("/api/open-with", get(opens).post(open_with))
+        .route("/api/torrent/kept", get(kept_torrent))
         .route("/api/jobs/{id}/files", get(playable_files))
         .route("/api/jobs/{id}/details", get(details))
         .route("/api/jobs/{id}/saves", get(save_list))
@@ -86,6 +94,14 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .route("/api/share/qr", get(share_code))
         .route("/api/share/password", get(share_password))
         .merge(super::follow::routes(d.clone()))
+        .merge(super::library::routes(d.clone()))
+        .merge(super::room::routes(d.clone()))
+        .merge(super::clean::routes(d.clone()))
+        .merge(super::find::routes(d.clone()))
+        .merge(super::usage::routes(d.clone()))
+        .route("/api/proxy/try", post(try_proxy))
+        .route("/api/jobs/{id}/unlock", post(unlock))
+        .route("/api/passwords", post(add_passwords))
         .with_state(Arc::new(Web { d, events, network }))
 }
 
@@ -138,6 +154,36 @@ pub(super) struct WebSettings {
     follow_hours: Option<i64>,
     download_dir: Option<String>,
     sign_in_with: Option<String>,
+    site_gentle: Option<bool>,
+    site_at_once: Option<i64>,
+    site_gap: Option<i64>,
+    site_hourly: Option<i64>,
+    hours_days: Option<i64>,
+    slow_on: Option<bool>,
+    slow_from: Option<i64>,
+    slow_to: Option<i64>,
+    slow_days: Option<i64>,
+    slow_rate: Option<String>,
+    proxy_sites: Option<String>,
+    min_free: Option<i64>,
+    clean_on: Option<bool>,
+    clean_days: Option<i64>,
+    look_up_names: Option<bool>,
+    /// These may hold a login: the page learns whether there is one, and
+    /// sends another to change it, or "" to be rid of it.
+    #[serde(skip_serializing)]
+    archive_passwords: Option<String>,
+    archive_passwords_set: bool,
+    /// How many there are.
+    archive_passwords_count: usize,
+    #[serde(skip_serializing)]
+    film_key: Option<String>,
+    film_key_set: bool,
+    #[serde(skip_serializing)]
+    proxy: Option<String>,
+    proxy_set: bool,
+    /// Which one it is, without its login.
+    proxy_shown: String,
 }
 
 impl From<Settings> for WebSettings {
@@ -169,6 +215,26 @@ impl From<Settings> for WebSettings {
             follow_hours: Some(s.follow_hours),
             download_dir: Some(s.download_dir),
             sign_in_with: Some(s.sign_in_with),
+            site_gentle: Some(s.site_gentle),
+            site_at_once: Some(s.site_at_once),
+            site_gap: Some(s.site_gap),
+            site_hourly: Some(s.site_hourly),
+            hours_days: Some(s.hours_days),
+            slow_on: Some(s.slow_on),
+            slow_from: Some(s.slow_from),
+            slow_to: Some(s.slow_to),
+            slow_days: Some(s.slow_days),
+            slow_rate: Some(s.slow_rate),
+            proxy_sites: Some(s.proxy_sites),
+            min_free: Some(s.min_free),
+            clean_on: Some(s.clean_on),
+            clean_days: Some(s.clean_days),
+            look_up_names: Some(s.look_up_names),
+            archive_passwords_set: !s.archive_passwords.is_empty(),
+            archive_passwords_count: super::arrive::passwords(&s.archive_passwords).len(),
+            film_key_set: !s.film_key.is_empty(),
+            proxy_set: !s.proxy.is_empty(),
+            proxy_shown: crate::proxy::shown(&s.proxy),
             ..Default::default()
         }
     }
@@ -204,6 +270,24 @@ impl WebSettings {
         s.follow_hours = self.follow_hours.unwrap_or(s.follow_hours);
         s.download_dir = self.download_dir.unwrap_or(s.download_dir);
         s.sign_in_with = self.sign_in_with.unwrap_or(s.sign_in_with);
+        s.site_gentle = self.site_gentle.unwrap_or(s.site_gentle);
+        s.site_at_once = self.site_at_once.unwrap_or(s.site_at_once);
+        s.site_gap = self.site_gap.unwrap_or(s.site_gap);
+        s.site_hourly = self.site_hourly.unwrap_or(s.site_hourly);
+        s.hours_days = self.hours_days.unwrap_or(s.hours_days);
+        s.slow_on = self.slow_on.unwrap_or(s.slow_on);
+        s.slow_from = self.slow_from.unwrap_or(s.slow_from);
+        s.slow_to = self.slow_to.unwrap_or(s.slow_to);
+        s.slow_days = self.slow_days.unwrap_or(s.slow_days);
+        s.slow_rate = self.slow_rate.unwrap_or(s.slow_rate);
+        s.proxy = self.proxy.unwrap_or(s.proxy);
+        s.proxy_sites = self.proxy_sites.unwrap_or(s.proxy_sites);
+        s.archive_passwords = self.archive_passwords.unwrap_or(s.archive_passwords);
+        s.min_free = self.min_free.unwrap_or(s.min_free);
+        s.clean_on = self.clean_on.unwrap_or(s.clean_on);
+        s.clean_days = self.clean_days.unwrap_or(s.clean_days);
+        s.look_up_names = self.look_up_names.unwrap_or(s.look_up_names);
+        s.film_key = self.film_key.unwrap_or(s.film_key);
         if self.torbox_key_clear {
             s.torbox_api_key.clear();
         } else if !self.torbox_api_key.trim().is_empty() {
@@ -217,6 +301,54 @@ async fn put_settings(State(w): This, Input(new): Input<WebSettings>) -> Reply {
     let settings = Some(new.apply_to(w.d.settings()));
     let r = w.ask(Request { settings, ..Request::new(Cmd::SetSettings) }).await.or_status(BAD_REQUEST)?;
     Ok(json(WebSettings::from(r.settings.unwrap_or_default())))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct TryProxy {
+    /// Empty for the one in the settings.
+    proxy: String,
+    sites: String,
+}
+
+async fn try_proxy(State(w): This, Input(t): Input<TryProxy>) -> Reply {
+    w.d.try_proxy(&t.proxy, &t.sites).await.or_status(BAD_GATEWAY)?;
+    Ok(json(json!({ "ok": true })))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Unlock {
+    password: String,
+    remember: bool,
+}
+
+async fn unlock(State(w): This, Path(id): Path<String>, Input(u): Input<Unlock>) -> Reply {
+    if u.password.is_empty() {
+        return Err(anyhow!("type its password")).or_status(BAD_REQUEST);
+    }
+    w.d.unlock(&id, &u.password, u.remember).await.or_status(BAD_REQUEST)?;
+    Ok(json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct Passwords {
+    add: String,
+}
+
+/// More passwords for archives. The page doesn't know the ones there are, so
+/// it can't send them all.
+async fn add_passwords(State(w): This, Input(p): Input<Passwords>) -> Reply {
+    let mut s = w.d.settings();
+    let mut all = super::arrive::passwords(&s.archive_passwords);
+    for new in super::arrive::passwords(&p.add) {
+        if !all.contains(&new) {
+            all.push(new);
+        }
+    }
+    s.archive_passwords = all.join("\n");
+    w.d.apply_settings(s).await.or_status(BAD_REQUEST)?;
+    Ok(json(WebSettings::from(w.d.settings())))
 }
 
 #[derive(Serialize)]
@@ -234,7 +366,7 @@ fn connections(d: &Daemon) -> Vec<WebConnection> {
 
 /// All that the page needs once, on loading. What changes after that
 /// comes over /api/events.
-async fn state(State(w): This) -> HttpResponse {
+async fn state(State(w): This, h: HeaderMap, peer: Option<Extension<Peer>>) -> HttpResponse {
     let presets = social::PRESETS.iter().map(|p| json!({ "name": p.name, "description": p.description, "format": p.format }));
     let home = w.d.downloads().unwrap_or_default();
     json(json!({
@@ -250,6 +382,8 @@ async fn state(State(w): This) -> HttpResponse {
         "browsers": browsers::found(),
         "android": cfg!(target_os = "android"),
         "ios": paths::on_iphone(),
+        "bin": if bin_it::has_one() { bin_it::NAME } else { "" },
+        "shows": show::possible() && here(&h, peer),
     }))
 }
 
@@ -287,6 +421,18 @@ pub(super) struct AddForm {
     pub start_at: i64,
     pub wifi: bool,
     pub now: bool,
+    /// Only this part of a video, from and to in seconds.
+    pub part: Option<[f64; 2]>,
+    /// What to write into a song.
+    pub song: Option<Song>,
+    /// The pictures of a post, and which of them, counted from 1.
+    pub pictures: bool,
+    pub chosen: Vec<usize>,
+    /// Those of the links that stand for several: see [`series`].
+    pub numbered: Vec<String>,
+    /// The link is to a folder on an FTP or SFTP server, and these of its
+    /// files are wanted.
+    pub pick: Vec<String>,
 }
 
 impl Daemon {
@@ -295,7 +441,32 @@ impl Daemon {
         if form.output.trim().is_empty() {
             form.output = jobreq::into_folder(&self.downloads()?);
         }
-        form.requests().await
+        if !form.numbered.is_empty() {
+            let one = |l: &String| if form.numbered.contains(l) { series::links(l) } else { Ok(None) };
+            let all = form.links.iter().map(|l| Ok(one(l)?.unwrap_or_else(|| vec![l.clone()])));
+            form.links = all.collect::<Result<Vec<_>>>()?.concat();
+        }
+        let is_folder = |l: &String| remote::is_folder(l.trim()) || (!form.pick.is_empty() && remote::is(l.trim()));
+        let (folders, links): (Vec<_>, Vec<_>) = std::mem::take(&mut form.links).into_iter().partition(is_folder);
+        let mut all = vec![];
+        for link in &folders {
+            all.extend(self.in_folder(link.trim(), &form).await?);
+        }
+        if folders.is_empty() || !links.is_empty() {
+            form.links = links;
+            all.extend(form.requests().await?);
+        }
+        Ok(all)
+    }
+
+    /// One request for each file in a folder on an FTP or SFTP server.
+    async fn in_folder(&self, link: &str, form: &AddForm) -> Result<Vec<Request>> {
+        let files = if form.pick.is_empty() { remote::files(link, &self.keys).await? } else { form.pick.clone() };
+        let one =
+            AddForm { kind: "url".into(), auto: false, links: vec![link.into()], title: "-".into(), sha256: String::new(), ..form.clone() };
+        let like = one.requests().await?.remove(0);
+        let each = |(source, output)| Request { source, output, ..like.clone() };
+        Ok(jobreq::from_folder(link, &files, &form.output)?.into_iter().map(each).collect())
     }
 }
 
@@ -397,6 +568,12 @@ impl AddForm {
                 let (mut options, _) = self.headers()?;
                 options.cookies_from_browser = self.cookies_from_browser.trim().into();
                 options.single = self.single;
+                if self.pictures {
+                    (options.pictures, options.chosen, options.single) = (true, self.chosen, true);
+                } else if links.len() == 1 {
+                    options.part = self.part;
+                    options.song = self.song.filter(|s| *s != Song::default());
+                }
                 if links.len() == 1 {
                     options.title = format::truncate(self.title.trim(), 200);
                 }
@@ -425,7 +602,7 @@ impl AddForm {
         }
     }
 
-    fn headers(&self) -> Result<(JobOptions, HeaderSet)> {
+    pub(super) fn headers(&self) -> Result<(JobOptions, HeaderSet)> {
         let headers = self.headers.iter().map(|h| h.trim()).filter(|h| !h.is_empty()).map(String::from).collect();
         let mut o = JobOptions { headers, ..Default::default() };
         if !self.cookie.trim().is_empty() {
@@ -471,6 +648,9 @@ fn seconds(s: &str) -> Result<i64> {
 /// Answers with what a link leads to, before it's downloaded.
 async fn preview(State(w): This, Input(form): Input<AddForm>) -> Reply {
     let link = form.links.first().map_or("", |l| l.trim());
+    if remote::is(link) {
+        return on_server(&w.d, link).await.or_status(BAD_GATEWAY);
+    }
     if !jobreq::is_web(link) {
         return Err(anyhow!("that doesn't look like a web link")).or_status(BAD_REQUEST);
     }
@@ -483,6 +663,42 @@ async fn preview(State(w): This, Input(form): Input<AddForm>) -> Reply {
     options.cookies_from_browser = form.cookies_from_browser.trim().into();
     options.single = form.single;
     Ok(json(look_at_video(link, &w.d.signed_in(&options), true).await.or_status(BAD_GATEWAY)?))
+}
+
+/// The same of one to an FTP or SFTP server. What can be put right on the
+/// page isn't an error.
+async fn on_server(d: &Daemon, link: &str) -> Result<HttpResponse> {
+    let name = remote::name(link);
+    Ok(json(match remote::look(link, &d.keys).await {
+        Ok(remote::Look::File(size)) => json!({ "name": name, "size": size }),
+        Ok(remote::Look::Folder(files, more)) => {
+            let size: i64 = files.iter().map(|f| f.size.max(0)).sum();
+            json!({ "name": name, "size": size, "folder": files, "more": more })
+        }
+        Err(e) => match (e.downcast_ref::<remote::NeedsLogin>(), e.downcast_ref::<remote::NewKey>()) {
+            (Some(n), _) => json!({ "name": name, "size": -1, "login": e.to_string(), "wrong": n.wrong }),
+            (_, Some(_)) => json!({ "name": name, "size": -1, "new_key": e.to_string() }),
+            _ => return Err(e),
+        },
+    }))
+}
+
+#[derive(Deserialize)]
+struct Linked {
+    link: String,
+}
+
+/// The user says that a server's other key is fine.
+async fn trust(State(w): This, Input(l): Input<Linked>) -> Reply {
+    w.ask(Request { source: l.link, ..Request::new(Cmd::TrustServer) }).await.or_status(BAD_REQUEST)?;
+    Ok(json(json!({ "ok": true })))
+}
+
+/// How many links one with a range in it stands for, and the first and the
+/// last of them.
+async fn numbered(Input(l): Input<Linked>) -> Reply {
+    let all = series::links(&l.link).or_status(BAD_REQUEST)?.unwrap_or_default();
+    Ok(json(json!({ "count": all.len(), "first": all.first(), "second": all.get(1), "last": all.last() })))
 }
 
 #[derive(Default, Serialize)]
@@ -501,7 +717,7 @@ struct Failed {
 async fn start_all(w: &Web, reqs: Vec<Request>) -> Outcome {
     let mut out = Outcome::default();
     for req in reqs {
-        let source = req.source.clone();
+        let source = remote::shown(&req.source);
         match w.ask(req).await.map(|r| r.job.map(|v| v.job)) {
             Ok(Some(j)) if j.status == JobStatus::Failed => out.failed.push(Failed { source, error: j.error_msg }),
             Ok(j) => out.started.extend(j.map(|j| j.id)),
@@ -522,6 +738,10 @@ struct Action {
     ids: Vec<String>,
     action: String,
     purge: bool,
+    /// The user was asked about what an earlier try answered with.
+    sure: bool,
+    /// The new name, the new link, or which one to go before.
+    to: String,
 }
 
 async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
@@ -532,6 +752,10 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
         "cancel" => Cmd::Cancel,
         "remove" => Cmd::Remove,
         "seen" => Cmd::Seen,
+        "rename" => Cmd::Rename,
+        "move" => Cmd::Move,
+        "new-link" => Cmd::NewLink,
+        "trust-server" => Cmd::TrustServer,
         "retry-refused" => {
             let r = w.ask(Request::new(Cmd::RetryRefused)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
             return Ok(json(json!({ "ok": r.jobs.len(), "failed": [] })));
@@ -545,12 +769,83 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
     };
     let (mut ok, mut failed) = (0, vec![]);
     for id in a.ids {
-        match w.ask(Request { purge: a.purge && cmd == Cmd::Remove, ..Request::job(cmd, &id) }).await {
-            Ok(_) => ok += 1,
-            Err(e) => failed.push(Failed { source: id, error: format!("{e:#}") }),
+        let req = Request { purge: a.purge && cmd == Cmd::Remove, sure: a.sure, source: a.to.clone(), ..Request::job(cmd, &id) };
+        match w.d.handle(req).await {
+            r if r.ok => ok += 1,
+            r => failed.push(json!({ "source": id, "error": r.error, "ask": r.ask })),
         }
     }
     Ok(json(json!({ "ok": ok, "failed": failed })))
+}
+
+/// Whether the page is open on the computer godl runs on. What comes
+/// through something else on it, such as a tunnel, has another name.
+fn here(h: &HeaderMap, peer: Option<Extension<Peer>>) -> bool {
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let name = host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(n, _)| n);
+    let passed_on = ["x-forwarded-for", "forwarded", "x-real-ip"].iter().any(|n| h.contains_key(*n));
+    !passed_on && ["127.0.0.1", "localhost", "[::1]"].contains(&name) && peer.is_some_and(|Extension(p)| p.0.to_canonical().is_loopback())
+}
+
+/// Shows a job's file in the file manager.
+async fn show(State(w): This, Path(id): Path<String>, h: HeaderMap, peer: Option<Extension<Peer>>) -> Reply {
+    if !here(&h, peer) {
+        return Err(anyhow!("that only works on the computer godl runs on")).or_status(StatusCode::FORBIDDEN);
+    }
+    let job = w.d.job(&id).or_status(NOT_FOUND)?;
+    tokio::task::spawn_blocking(move || show::job(&job)).await.map_err(Into::into).flatten().or_status(BAD_REQUEST)?;
+    Ok(json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct Choose {
+    what: String,
+}
+
+async fn when_done(State(w): This, Input(c): Input<Choose>) -> Reply {
+    let r = w.ask(Request { source: c.what, ..Request::new(Cmd::WhenDone) }).await.or_status(BAD_REQUEST)?;
+    Ok(json(r.when_done))
+}
+
+/// Whether magnet links and .torrent files open in godl on this computer.
+async fn opens(h: HeaderMap, peer: Option<Extension<Peer>>) -> Reply {
+    if !here(&h, peer) {
+        return Ok(json(openwith::Who::default()));
+    }
+    Ok(json(tokio::task::spawn_blocking(openwith::who).await.unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct OpenWith {
+    on: bool,
+    /// Another program had them, and the user knows.
+    #[serde(default)]
+    sure: bool,
+}
+
+async fn open_with(h: HeaderMap, peer: Option<Extension<Peer>>, Input(o): Input<OpenWith>) -> Reply {
+    if !here(&h, peer) {
+        return Err(anyhow!("that only works on the computer godl runs on")).or_status(StatusCode::FORBIDDEN);
+    }
+    let change = move || -> Result<_> {
+        let other = openwith::who().other;
+        if o.on && !o.sure && !other.is_empty() {
+            return Ok(json!({ "ask": other }));
+        }
+        if o.on {
+            openwith::turn_on()?
+        } else {
+            openwith::turn_off()?
+        }
+        Ok(serde_json::to_value(openwith::who())?)
+    };
+    Ok(json(tokio::task::spawn_blocking(change).await.map_err(Into::into).flatten().or_status(BAD_REQUEST)?))
+}
+
+/// Where the .torrent is that "godl open" was given.
+async fn kept_torrent(State(w): This, Query(q): Params) -> Reply {
+    let path = w.d.kept_torrent(q.get("name").map_or("", |n| n)).or_status(NOT_FOUND)?;
+    Ok(json(json!({ "path": path })))
 }
 
 /// A file of a job that the player can be pointed at.
@@ -674,10 +969,20 @@ async fn save_list(State(w): This, Path(id): Path<String>) -> Reply {
     Ok(json(json!({ "ready": ready, "count": files.len(), "files": all })))
 }
 
-/// One of those, for the browser to keep as a file of its own.
+/// One of those, for the browser to keep as a file of its own, or with
+/// `all` every one of them, as a zip if they're several.
 async fn save_file(State(w): This, Path(id): Path<String>, Query(q): Params, method: Method, headers: HeaderMap) -> Reply {
-    let name = q.get("file").map_or("", |n| n);
-    let found = saves(&w.d, &id).await.or_status(NOT_FOUND)?.into_iter().find(|f| f.name == name);
+    let mut files = saves(&w.d, &id).await.or_status(NOT_FOUND)?;
+    if q.contains_key("all") && files.len() > 1 {
+        let name = w.d.job(&id).or_status(NOT_FOUND)?.name();
+        if method == Method::HEAD {
+            return Ok([(header::CONTENT_TYPE, "application/zip")].into_response());
+        }
+        let on_disk = files.into_iter().filter_map(|f| if let Origin::Disk(p) = f.from { Some((f.name, p)) } else { None });
+        return Ok(fileserver::zip_of(name.strip_suffix(".zip").unwrap_or(&name), on_disk.collect()));
+    }
+    let name = if q.contains_key("all") { files.first().map(|f| f.name.clone()) } else { q.get("file").cloned() }.unwrap_or_default();
+    let found = files.iter().position(|f| f.name == name).map(|i| files.swap_remove(i));
     let Some(Playable { from: Origin::Disk(path), .. }) = found else {
         return Err(anyhow!("that file isn't there any more")).or_status(NOT_FOUND);
     };

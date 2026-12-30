@@ -51,6 +51,8 @@ pub(super) struct Live {
     pub files: usize,
     measured: (Instant, i64),
     persisted: Option<(Instant, i64)>,
+    /// How far what was downloaded is counted.
+    pub(super) counted: i64,
 }
 
 impl Live {
@@ -72,6 +74,7 @@ impl Runtime {
             files: 0,
             measured: (Instant::now(), j.bytes_done),
             persisted: None,
+            counted: j.bytes_done,
         };
         Arc::new(Self {
             cancel: CancellationToken::new(),
@@ -108,7 +111,7 @@ impl Daemon {
         self.running.lock().unwrap().get(id).cloned()
     }
 
-    /// Starts queued jobs, oldest first, for as long as there's room.
+    /// Starts queued jobs, in their order, for as long as there's room.
     /// Called whenever a job is queued, one ends, or the limit changes.
     pub(super) fn start_queued(self: &Arc<Self>) {
         self.fill();
@@ -139,6 +142,9 @@ impl Daemon {
             && self.runtime(id).is_none()
             // Asked for by itself, it needn't wait for anything.
             && let Ok(j) = self.store.modify_job(id, |j| (j.options.now, j.options.start_at) = (true, 0)).or(Ok::<_, ()>(j))
+            // But without room, or a way to its peers, it'd get nowhere.
+            && !self.wants_socks(&j)
+            && self.short_of_room(&j).is_none()
         {
             self.launch(j);
         }
@@ -159,14 +165,19 @@ impl Daemon {
             rt.ended.cancel();
             return;
         }
+        self.look_at_room();
+        self.keep_pace(&self.settings());
         self.site_asked(&j);
+        self.video_begins(&j);
         let d = self.clone();
         tokio::spawn(async move {
             // One job hitting a bug mustn't take the others down.
             let work = async {
                 d.has_drive(&j)?;
                 if !j.options.unpacking {
-                    d.run(&j, &rt).await?;
+                    d.name_back(&j.id);
+                    d.run(&d.store.job(&j.id)?, &rt).await?;
+                    d.name_at_last(&j.id);
                 }
                 d.unpack(&j.id, &rt).await
             };
@@ -175,7 +186,9 @@ impl Daemon {
                 Err(anyhow!("internal error: {}", what.unwrap_or("unknown")))
             });
             d.finish(&j, &rt, r);
+            d.video_ends(&j);
             d.running.lock().unwrap().remove(&j.id);
+            d.look_at_room();
             rt.ended.cancel();
             d.start_queued();
         });
@@ -185,6 +198,7 @@ impl Daemon {
     /// and then. `resumable` also stores `done` as the offset to resume a
     /// single stream from.
     pub(super) fn report(&self, id: &str, rt: &Runtime, done: i64, total: i64, resumable: bool) {
+        let size_known;
         let persist = {
             let mut l = rt.live.lock().unwrap();
             let now = Instant::now();
@@ -193,6 +207,9 @@ impl Daemon {
                 l.speed_bps = ((done - l.measured.1) as f64 / took.as_secs_f64()).max(0.0);
                 l.measured = (now, done);
             }
+            self.count_usage((done - l.counted).max(0));
+            l.counted = done;
+            size_known = l.total <= 0 && total > 0;
             (l.done, l.total) = (done, total);
             let due = l.persisted.is_none_or(|(at, n)| now - at >= PERSIST_INTERVAL || done - n >= PERSIST_BYTES);
             if due {
@@ -202,6 +219,10 @@ impl Daemon {
         };
         if persist {
             let _ = self.store.update_progress(id, done, total, resumable.then_some(done));
+            self.save_usage();
+        }
+        if size_known {
+            self.size_is_known();
         }
     }
 }

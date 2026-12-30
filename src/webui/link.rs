@@ -47,6 +47,17 @@ pub(super) struct Page {
     pub uploader: String,
     #[serde(deserialize_with = "nullable")]
     pub uploader_url: String,
+    /// Of a song, where the site knows.
+    #[serde(deserialize_with = "nullable")]
+    pub track: String,
+    #[serde(deserialize_with = "nullable")]
+    pub artist: String,
+    #[serde(deserialize_with = "nullable")]
+    pub album: String,
+    #[serde(deserialize_with = "nullable")]
+    pub release_year: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub upload_date: String,
 }
 
 #[derive(Clone, Default, Deserialize)]

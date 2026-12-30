@@ -82,6 +82,13 @@ pub fn shorten_home(p: &str) -> String {
     }
 }
 
+/// The seconds in "2:10", "1:02:03.5" or "130".
+pub fn clock(s: &str) -> Option<f64> {
+    let parts: Vec<f64> =
+        s.trim().split(':').map(|p| p.parse().ok().filter(|n: &f64| n.is_finite() && *n >= 0.0)).collect::<Option<_>>()?;
+    (1..=3).contains(&parts.len()).then(|| parts.iter().fold(0.0, |all, n| all * 60.0 + n))
+}
+
 /// "45s", "10m", "1h30m": no zero parts.
 pub fn duration(d: std::time::Duration) -> String {
     let s = d.as_secs();
@@ -93,6 +100,21 @@ pub fn duration(d: std::time::Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_times() {
+        for (s, want) in [
+            ("2:10", Some(130.0)),
+            (" 1:02:03.5 ", Some(3723.5)),
+            ("90", Some(90.0)),
+            ("", None),
+            ("1:-2", None),
+            ("1:2:3:4", None),
+            ("a", None),
+        ] {
+            assert_eq!(clock(s), want, "{s}");
+        }
+    }
 
     #[test]
     fn byte_counts() {

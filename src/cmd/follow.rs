@@ -13,6 +13,7 @@ use crate::{
     follow::{self, Ask, Change, View},
     paths,
     store::JobOptions,
+    takeout,
 };
 
 #[derive(Subcommand)]
@@ -20,6 +21,9 @@ pub enum Action {
     /// Follow a channel or a playlist, by its link or by that of a video of the channel's
     #[command(long_about = help::FOLLOW_ADD)]
     Add(Add),
+    /// Follow channels out of an export from Google Takeout
+    #[command(long_about = help::FOLLOW_IMPORT)]
+    Import(Import),
     /// List who you follow, and how many new videos there are
     List,
     /// Change what's done with the new videos of one
@@ -51,6 +55,83 @@ pub struct Add {
     /// Use the cookies of this browser, for what only you can see
     #[arg(long, value_name = "BROWSER", default_value = "", hide_default_value = true)]
     cookies_from_browser: String,
+    /// Of a feed: only what has one of these words in its name, e.g. "desktop,server"
+    #[arg(long, value_name = "WORDS", default_value = "", hide_default_value = true)]
+    with: String,
+    /// Of a feed: nothing that has one of these words in its name
+    #[arg(long, value_name = "WORDS", default_value = "", hide_default_value = true)]
+    without: String,
+}
+
+#[derive(Args)]
+pub struct Import {
+    /// The export's .zip, or .csv files out of it
+    #[arg(required = true)]
+    files: Vec<std::path::PathBuf>,
+    /// Only show what's in it
+    #[arg(long)]
+    list: bool,
+    /// Follow every channel in it
+    #[arg(long)]
+    all: bool,
+    /// Follow this channel or download this playlist, by its name; can be repeated
+    #[arg(long, value_name = "NAME")]
+    only: Vec<String>,
+    #[command(flatten)]
+    quality: FormatFlags,
+    /// Keep only the newest so many of each channel
+    #[arg(short, long, default_value_t = 0, hide_default_value = true, value_name = "N")]
+    keep: i64,
+    /// The folder that each gets one of its own in (default: your download folder)
+    #[arg(short, long, default_value = "", hide_default_value = true)]
+    output: String,
+}
+
+impl Import {
+    async fn run(self) -> Result<()> {
+        let found = takeout::from_files(&self.files)?;
+        if self.list || (!self.all && self.only.is_empty()) {
+            let mut rows: Vec<_> = found.channels.iter().map(|c| vec!["channel".into(), c.name.clone(), String::new()]).collect();
+            rows.extend(found.playlists.iter().map(|p| vec!["playlist".into(), p.name.clone(), p.videos.len().to_string()]));
+            out::table(&["KIND", "NAME", "VIDEOS"], rows);
+            if !self.list {
+                println!("Say which with --only <name>, or --all for every channel.");
+            }
+            return Ok(());
+        }
+        let named = |name: &str| self.only.iter().any(|o| o.trim().to_lowercase() == name.to_lowercase());
+        for o in &self.only {
+            let is = |name: &String| name.to_lowercase() == o.trim().to_lowercase();
+            if !found.channels.iter().map(|c| &c.name).chain(found.playlists.iter().map(|p| &p.name)).any(is) {
+                bail!("there's no {o:?} in it — see --list");
+            }
+        }
+        let base = follow::Import {
+            format: self.quality.selector()?,
+            keep: self.keep,
+            folders: true,
+            output: if self.output.is_empty() { String::new() } else { paths::resolve_output(&self.output)? },
+            ..Default::default()
+        };
+        let all: Vec<_> = found.channels.into_iter().filter(|c| self.all || named(&c.name)).collect();
+        let (asked, mut new) = (all.len(), 0);
+        if asked > 0 {
+            new = call(Ask::Import(Box::new(follow::Import { all, ..base.clone() }))).await?.len();
+        }
+        let mut lists = 0;
+        for p in found.playlists.into_iter().filter(|p| named(&p.name)) {
+            call(Ask::Import(Box::new(follow::Import { playlists: vec![p], ..base.clone() }))).await?;
+            lists += 1;
+        }
+        if asked > 0 {
+            let also = if new < asked { format!(" ({} you follow already)", asked - new) } else { String::new() };
+            println!("Following {new} more{also}. godl looks at them one by one, spread over its first round.");
+        }
+        if lists > 0 {
+            println!("Downloading {lists} playlist(s), one video at a time. Track them with \"godl list\".");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Args)]
@@ -70,6 +151,12 @@ pub struct Set {
     /// Save its videos in this folder from now on, or with "" where downloads go
     #[arg(short, long)]
     output: Option<String>,
+    /// Of a feed: only what has one of these words in its name, or anything with ""
+    #[arg(long, value_name = "WORDS")]
+    with: Option<String>,
+    /// Of a feed: nothing that has one of these words in its name
+    #[arg(long, value_name = "WORDS")]
+    without: Option<String>,
 }
 
 fn yes(s: &str) -> Result<bool, String> {
@@ -117,14 +204,15 @@ fn found(f: &View) -> String {
 
 fn row(f: &View) -> Vec<String> {
     let quality = if f.quality.is_empty() { &f.format } else { &f.quality };
-    let at = DateTime::from_timestamp(f.checked, 0).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string());
+    let at =
+        DateTime::from_timestamp(f.checked, 0).filter(|_| f.checked > 0).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string());
     vec![
         f.id.clone(),
         f.name.clone(),
         if f.error.is_empty() { f.new.to_string() } else { format!("couldn't look: {}", f.error) },
         if f.auto { quality.clone() } else { "only listed".into() },
         if f.keep > 0 { format!("last {}", f.keep) } else { "all".into() },
-        at.unwrap_or_default(),
+        at.unwrap_or_else(|| "not yet".into()),
     ]
 }
 
@@ -135,11 +223,12 @@ impl Action {
                 let output = if a.output.is_empty() { a.output } else { paths::resolve_output(&a.output)? };
                 let options = JobOptions { cookies_from_browser: a.cookies_from_browser, ..Default::default() };
                 let (format, auto, tell) = (a.quality.selector()?, !a.list_only, !a.quiet);
-                let add = follow::Add { link: a.link, auto, format, keep: a.keep, tell, output, options };
+                let add = follow::Add { link: a.link, auto, format, keep: a.keep, tell, output, options, with: a.with, without: a.without };
                 for f in call(Ask::Add(Box::new(add))).await? {
                     println!("Following {}. godl looks for new videos by itself; those from before are left alone.", f.name);
                 }
             }
+            Self::Import(i) => i.run().await?,
             Self::List => {
                 let all = call(Ask::List).await?;
                 if all.is_empty() {
@@ -152,7 +241,7 @@ impl Action {
                 let some = !(s.quality.preset.is_empty() && s.quality.format.is_empty());
                 let format = if some { Some(s.quality.selector()?) } else { None };
                 let output = s.output.map(|o| paths::resolve_output(&o)).transpose()?;
-                let to = Change { auto: s.download, format, keep: s.keep, tell: s.tell, output };
+                let to = Change { auto: s.download, format, keep: s.keep, tell: s.tell, output, with: s.with, without: s.without };
                 if to == Change::default() {
                     bail!("say what to change, such as -p 720p or --keep 10");
                 }

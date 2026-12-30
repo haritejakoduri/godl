@@ -2,12 +2,13 @@
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
 use super::{password_or_env, prompt_password};
 use crate::{
     appwindow,
     daemon::{
-        client,
+        self, client,
         protocol::{Cmd, Request},
     },
     fileserver, guide, paths,
@@ -133,6 +134,56 @@ impl Web {
         }
         Ok(())
     }
+}
+
+#[derive(Args)]
+pub struct Open {
+    /// A magnet link, or a .torrent file on this computer
+    #[arg(value_name = "MAGNET OR FILE")]
+    what: String,
+    /// Print the address without opening anything
+    #[arg(long)]
+    no_open: bool,
+}
+
+impl Open {
+    /// Nothing is downloaded before a yes on the page.
+    pub async fn run(self) -> Result<()> {
+        let what = if self.what.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("magnet:")) {
+            self.what
+        } else {
+            let path = match url::Url::parse(&self.what) {
+                Ok(u) if u.scheme() == "file" => u.to_file_path().ok().context("that isn't a file on this computer")?,
+                _ => self.what.into(),
+            };
+            let size = std::fs::metadata(&path).with_context(|| format!("opening {}", path.display()))?.len();
+            if size > 16 << 20 {
+                bail!("{} is too large for a .torrent file", path.display());
+            }
+            let data = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let kept = daemon::keep_torrent(&paths::data_dir()?, &paths::to_string(&path), &data)?;
+            paths::base_name(&paths::to_string(&kept))
+        };
+        let url = page().await? + "#open=" + &utf8_percent_encode(&what, NON_ALPHANUMERIC).to_string();
+        if self.no_open {
+            println!("{url}");
+            return Ok(());
+        }
+        appwindow::open(&url)
+    }
+}
+
+/// The page's address on this computer, with the page switched on.
+async fn page() -> Result<String> {
+    client::ensure_running().await?;
+    let s = client::call(Request::new(Cmd::GetSettings)).await?.settings.context("the daemon sent no settings")?;
+    if !s.webui {
+        client::call(Request { settings: Some(Settings { webui: true, ..s.clone() }), ..Request::new(Cmd::SetSettings) }).await?;
+    }
+    if s.webui_network {
+        return Ok(network_banner(&s, port(&s), &[]).0);
+    }
+    local_address(port(&s))
 }
 
 pub fn port(s: &Settings) -> i64 {

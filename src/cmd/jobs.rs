@@ -5,13 +5,15 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 
-use super::{FormatFlags, or_interrupted, out};
+use super::{FormatFlags, call_or_ask, or_interrupted, out};
 use crate::{
+    bin_it,
     daemon::{
         client,
         protocol::{Cmd, Request},
+        whendone::What,
     },
-    format, mpv, paths, refusal,
+    format, mpv, paths, refusal, show,
     store::{Job, JobStatus, JobType},
     summary::Summary,
 };
@@ -121,19 +123,119 @@ impl IdOrAll {
 #[derive(Args)]
 pub struct Remove {
     job_id: String,
-    /// Also delete the downloaded file(s)
+    /// Also delete the downloaded file(s): into the Recycle Bin or Trash, where there is one
     #[arg(short, long)]
     purge: bool,
+    /// Don't ask before deleting for good what can't go to the bin
+    #[arg(short, long)]
+    yes: bool,
 }
 
 impl Remove {
     pub async fn run(self) -> Result<()> {
         client::ensure_running().await?;
-        let id = client::call(Request { purge: self.purge, ..Request::job(Cmd::Remove, &self.job_id) }).await?.into_job()?.job.id;
-        if self.purge {
+        let req = Request { purge: self.purge, ..Request::job(Cmd::Remove, &self.job_id) };
+        let Some(r) = call_or_ask(req, self.yes, "Delete for good?").await? else {
+            bail!("nothing was removed (use --yes to delete for good without being asked)");
+        };
+        let id = r.into_job()?.job.id;
+        if self.purge && bin_it::has_one() && !self.yes {
+            println!("Removed {id}; what it downloaded is in the {}", bin_it::NAME);
+        } else if self.purge {
             println!("Removed {id} and deleted its downloaded file(s)");
         } else {
             println!("Removed {id} from the list (files kept)");
+        }
+        Ok(())
+    }
+}
+
+impl Id {
+    pub async fn next(self) -> Result<()> {
+        client::ensure_running().await?;
+        let req = Request { source: "first".into(), ..Request::job(Cmd::Move, &self.job_id) };
+        println!("{} starts next", client::call(req).await?.into_job()?.job.id);
+        Ok(())
+    }
+}
+
+#[derive(Args)]
+pub struct Rename {
+    job_id: String,
+    /// The new name; without an extension, it keeps the one it has
+    name: String,
+}
+
+impl Rename {
+    pub async fn run(self) -> Result<()> {
+        client::ensure_running().await?;
+        let j = client::call(Request { source: self.name, ..Request::job(Cmd::Rename, &self.job_id) }).await?.into_job()?.job;
+        match j.options.rename.as_str() {
+            "" => println!("Renamed {}", j.id),
+            name => println!("{} will be called {name} once it's here", j.id),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Args)]
+pub struct NewLink {
+    job_id: String,
+    link: String,
+    /// Start over without being asked if it can't go on from there
+    #[arg(short, long)]
+    yes: bool,
+}
+
+impl NewLink {
+    pub async fn run(self) -> Result<()> {
+        client::ensure_running().await?;
+        let req = Request { source: self.link, ..Request::job(Cmd::NewLink, &self.job_id) };
+        match call_or_ask(req, self.yes, "Start over from the new link?").await? {
+            Some(r) => println!("{} goes on from the new link", r.into_job()?.job.id),
+            None => bail!("nothing was changed (use --yes to start over without being asked)"),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Args)]
+pub struct Show {
+    job_id: String,
+}
+
+impl Show {
+    pub async fn run(self) -> Result<()> {
+        client::ensure_running().await?;
+        let jobs = client::call(Request::new(Cmd::List)).await?.jobs;
+        let job = jobs.into_iter().map(|v| v.job).find(|j| j.id == self.job_id);
+        show::job(&job.with_context(|| format!("job {} not found", self.job_id))?)
+    }
+}
+
+#[derive(Args)]
+pub struct WhenDone {
+    /// sleep, shutdown or nothing; without it, says what's chosen
+    #[arg(value_parser = ["sleep", "shutdown", "nothing"])]
+    what: Option<String>,
+}
+
+impl WhenDone {
+    pub async fn run(self) -> Result<()> {
+        client::ensure_running().await?;
+        let r = client::call(Request { source: self.what.unwrap_or_default(), ..Request::new(Cmd::WhenDone) }).await?;
+        let v = r.when_done.unwrap_or_default();
+        let then = match v.what {
+            What::Nothing => {
+                println!("Nothing happens when everything is done.");
+                return Ok(());
+            }
+            What::Sleep => "goes to sleep",
+            What::Shutdown => "shuts down",
+        };
+        match v.left {
+            Some(s) => println!("Everything is done. This computer {then} in {s} s; stop that with \"godl when-done nothing\"."),
+            None => println!("This computer {then} once everything is done. Stop that with \"godl when-done nothing\"."),
         }
         Ok(())
     }

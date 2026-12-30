@@ -261,7 +261,7 @@ const addButton = () => round('Add TV channels', 'plus', () => go('#watch/add'),
 addPage('watch', '', {
   tools() {
     if (!tv.all || !tv.all.lists.length) return [addButton()];
-    if (!tv.wide.matches) return [round('Search the TV channels', 'search', () => { go('#watch/channels'); setTimeout(() => tvSearch.focus(), 100); }, 'gl'), addButton()];
+    if (!tv.wide.matches) return [addButton()];
     return [tvChips, tvFind, moreButton(), addButton()];
   },
   open: loadTv,

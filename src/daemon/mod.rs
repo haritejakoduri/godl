@@ -2,30 +2,46 @@
 //! the dashboard, the tray and the web page are all clients of it.
 
 mod arrive;
+mod away;
+mod backup;
 mod casting;
+mod change;
+mod clean;
 pub mod client;
 mod devices;
 mod drives;
 mod files;
+mod find;
 mod follow;
+#[cfg(test)]
+mod formtests;
 mod hold;
 mod ipc;
 mod jobs;
+mod library;
+mod pace;
 mod parts;
 pub mod protocol;
+mod proxy;
 mod queue;
+mod room;
 mod run;
 mod settings;
+mod sources;
+#[cfg(all(test, unix))]
+mod sourcetests;
 mod stream;
 #[cfg(test)]
 mod tests;
 mod torbox;
 mod tv;
+mod usage;
 mod wary;
 mod web;
 mod webapi;
 #[cfg(test)]
 mod webtests;
+pub mod whendone;
 
 use std::{
     collections::HashMap,
@@ -41,6 +57,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+pub(crate) use self::files::{keep_torrent, roots};
 pub use self::run::{look_at_video, ytdlp_auth_args};
 use self::{
     ipc::Conn,
@@ -54,7 +71,7 @@ use crate::{
     folders::{self, Away, Folders, Private},
     jobreq,
     limiter::Limiter,
-    paths, phone, process,
+    paths, phone, process, remote,
     store::{Job, JobStatus, JobType, Settings, Store},
     torrent::{Engine, Selection},
     version::VERSION,
@@ -64,6 +81,9 @@ use crate::{
 const TORRENT_INFO_TIMEOUT: Duration = Duration::from_secs(90);
 /// How often a client watching the job list hears about changes.
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(500);
+
+/// A backup as base64, and some.
+const MAX_REQUEST: u64 = (crate::backup::MOST as u64) * 3 / 2;
 
 /// Delays that tests shorten.
 #[derive(Clone, Copy)]
@@ -86,6 +106,8 @@ pub struct Daemon {
     torrents: Engine,
     data_dir: PathBuf,
     connections: Book,
+    /// The logins for FTP and SFTP servers.
+    keys: Arc<remote::Keys>,
     timing: Timing,
 
     /// Jobs running now; an entry is what holds a concurrency slot.
@@ -98,6 +120,8 @@ pub struct Daemon {
     retrying: Mutex<HashMap<String, Instant>>,
     /// The sites that are left alone for now.
     wary: wary::Wary,
+    /// And how much the others were asked.
+    pace: pace::Pace,
 
     /// The settings table as last saved.
     settings: RwLock<Settings>,
@@ -111,6 +135,11 @@ pub struct Daemon {
     pub(crate) folders: Folders,
     /// Jobs whose drive isn't there: the folder, and what to call the drive.
     away: Mutex<HashMap<String, (PathBuf, Away)>>,
+    /// Archives that are being opened with a password.
+    unlocking: Mutex<std::collections::HashSet<String>>,
+    library: library::Library,
+    room: room::Room,
+    usage: usage::Usage,
     /// Has [`Daemon::keep_hours`] look at what waits.
     look_again: Notify,
 
@@ -118,10 +147,14 @@ pub struct Daemon {
     stream_server: OnceCell<StreamServer>,
     web: web::Web,
     tv: tv::Tv,
+    shown: sources::Shown,
     pub(crate) follower: follow::Follower,
+    backups: backup::Backups,
     /// What's playing on the TV.
     pub cast: crate::cast::Caster,
     pub(crate) devices: Arc<crate::devices::Devices>,
+    /// What's to be done once nothing's left to download.
+    when_done: whendone::WhenDone,
     /// Ends [`Daemon::serve`]. Jobs cut off by it stay "active" in the
     /// store, which is how the next daemon knows to resume them.
     stop: CancellationToken,
@@ -162,9 +195,13 @@ impl Daemon {
             folders: Folders::new(Private::new(&[own]))?,
             away: Default::default(),
             wary: Self::load_wary(&store),
+            pace: Self::load_pace(&store),
             store,
             torrents,
             tv: tv::Tv::new(&data_dir),
+            library: library::Library::new(&data_dir),
+            keys: Arc::new(remote::Keys::at(data_dir.join("logins.json"))),
+            when_done: Default::default(),
             data_dir,
             connections,
             timing,
@@ -175,11 +212,16 @@ impl Daemon {
             global_limiter: Limiter::shared(0),
             settings: RwLock::new(Settings::default()),
             metered: AtomicBool::new(false),
+            unlocking: Default::default(),
+            room: Default::default(),
+            usage: Default::default(),
             look_again: Notify::new(),
             logs: broadcast::channel(1024).0,
             stream_server: OnceCell::new(),
             web: Default::default(),
+            shown: Default::default(),
             follower: Default::default(),
+            backups: Default::default(),
             cast: Default::default(),
             devices,
             stop: CancellationToken::new(),
@@ -207,6 +249,7 @@ impl Daemon {
         self.resume_interrupted();
         tokio::spawn(self.clone().follow_all());
         tokio::spawn(self.clone().keep_hours());
+        tokio::spawn(self.clone().keep_clean());
         if let Err(e) = self.sync_web(&self.settings()).await {
             crate::log!("{e:#}");
         }
@@ -259,8 +302,8 @@ impl Daemon {
     async fn answer(self: Arc<Self>, conn: Box<dyn Conn>) {
         let mut conn = BufReader::new(conn);
         let mut line = vec![];
-        // The largest real request is a job with a handful of headers.
-        match (&mut conn).take(4 << 20).read_until(b'\n', &mut line).await {
+        // The largest real request is a backup to load.
+        match (&mut conn).take(MAX_REQUEST).read_until(b'\n', &mut line).await {
             Ok(n) if n > 0 => {}
             _ => return,
         }
@@ -293,7 +336,8 @@ impl Daemon {
     /// Carries out one request. The socket and the web page share this,
     /// so a command can't mean something different in each.
     pub async fn handle(self: &Arc<Self>, req: Request) -> Response {
-        self.try_handle(req).await.unwrap_or_else(Response::error)
+        let failed = |e: anyhow::Error| Response { ask: e.is::<change::Ask>(), ..Response::error(e) };
+        self.try_handle(req).await.unwrap_or_else(failed)
     }
 
     fn in_effect(&self, s: Settings) -> Response {
@@ -317,14 +361,18 @@ impl Daemon {
                 Response::ok()
             }
             Cmd::AddUrl => {
-                if !jobreq::is_web(&req.source) {
+                if !jobreq::is_direct(&req.source) {
                     bail!("{:?} isn't a link; those start with https:// or http://", req.source);
+                }
+                if remote::is(&req.source) {
+                    req.source = self.keys.take(&req.source)?;
                 }
                 self.add(JobType::Url, req)?
             }
             Cmd::AddSocial => {
                 process::possible()?;
-                self.add(JobType::Social, req)?
+                let note = self.had_note(&req);
+                Response { note, ..self.add(JobType::Social, req)? }
             }
             Cmd::AddWebDav => self.add(JobType::WebDav, req)?,
             Cmd::AddTorrent => {
@@ -349,7 +397,19 @@ impl Daemon {
             Cmd::Seen => done(self.seen(&id)?),
             Cmd::Retry => done(self.retry(&id).await?),
             Cmd::Cancel => done(self.cancel(&id).await?),
-            Cmd::Remove => done(self.remove(&id, req.purge).await?),
+            Cmd::Remove => done(self.remove_if(&id, req.purge, req.sure).await?),
+            Cmd::Rename => done(self.rename(&id, &req.source)?),
+            Cmd::Move => done(self.put_before(&id, Some(req.source.as_str()).filter(|s| *s != "first"))?),
+            Cmd::NewLink => done(self.new_link(&id, &req.source, req.sure).await?),
+            Cmd::TrustServer if !req.source.is_empty() => {
+                self.keys.forget(&req.source)?;
+                Response::ok()
+            }
+            Cmd::TrustServer => {
+                self.keys.forget(&self.job(&id)?.source)?;
+                done(self.resume(&id)?)
+            }
+            Cmd::WhenDone => Response { when_done: Some(self.when_done(&req.source)?), ..Response::ok() },
             Cmd::SelectFiles => done(self.select_files(&id, &req.options.torrent_files).await?),
             Cmd::TorrentFiles => {
                 let source = self.local_torrent(req.source).await?;
@@ -376,6 +436,7 @@ impl Daemon {
                 self.in_effect(s)
             }
             Cmd::Follow => Response { follows: self.follow(req.follow.context("what about them?")?).await?, ..Response::ok() },
+            Cmd::Backup => Response { backup: Some(self.backup(req.backup.context("what about it?")?).await?), ..Response::ok() },
             Cmd::Subscribe => bail!("subscribe needs a connection of its own"),
         })
     }

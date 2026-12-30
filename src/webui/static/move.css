@@ -1,0 +1,39 @@
+/* Backups, and godl away from home: see move.js. */
+
+.moving > * + *, .moving form > * + * { margin-top: 12px; }
+.moving .cta { max-width: 640px; margin-top: 16px; }
+.moving .msg { padding: 0 8px; }
+.moving > .msg, .moving form > .msg { max-width: 640px; padding: 10px 18px; border-radius: 20px; background: var(--thick); }
+.moving .by-the-way { max-width: 624px; }
+.moving .fields .cta { margin-top: 14px; }
+.moving .line b { overflow-wrap: anywhere; }
+.moving .line .tick { margin-left: 12px; }
+.keys .moving input:focus + .tick { outline: 3px solid var(--ring); outline-offset: 2px; }
+.mv-list { margin: 0; padding: 0 18px 14px; list-style: none; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.mv-list li + li { margin-top: 6px; }
+.mv-done { padding: 22px 18px 20px; text-align: center; }
+.set .mv-done h2 { padding: 0; font-size: 22px; }
+.mv-done p { margin: 8px 0 0; color: var(--soft); overflow-wrap: anywhere; }
+.mv-done .msg:not(:empty) { margin-top: 14px; }
+.mv-ok { display: flex; align-items: center; justify-content: center; width: 60px; height: 60px; margin: 0 auto 12px; border-radius: 50%; color: #fff; background: linear-gradient(180deg, #2479ee, #0e57d6); }
+.mv-ok .i { width: 38px; height: 38px; }
+.mv-pick { cursor: pointer; }
+.mv-file { position: absolute; left: 0; top: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.keys .mv-pick:focus-within { outline: 3px solid var(--ring); outline-offset: 3px; }
+.mv-steps { margin: 0; padding: 6px 18px 8px; list-style: none; }
+.mv-step { display: flex; padding: 14px 0; }
+.mv-step + .mv-step { border-top: 1px solid var(--hair); }
+.mv-step > div { flex: 1; min-width: 0; margin-left: 14px; }
+.mv-step h3 { margin: 0; font-size: 17px; line-height: 1.3; font-weight: 680; }
+.mv-step p { margin: 3px 0 0; font-size: 15px; line-height: 1.4; color: var(--soft); overflow-wrap: anywhere; }
+.mv-n { color: var(--soft); font-weight: 700; }
+.mv-acts { display: flex; flex-wrap: wrap; margin: 6px -4px 0; }
+.mv-acts > * { margin: 4px; min-height: 44px; }
+.mv-step .mv-said { min-height: 48px; margin-top: 4px; padding: 0; }
+.moving .code > div { padding: 12px; border-radius: 44px; background: var(--well); }
+/* Each a well of its own, so without a line between them. */
+.ask .fields > .field + .field::before { display: none; }
+.moving .mv-link { margin-top: 6px; }
+@media (min-width: 1100px) {
+  #view-settings > .moving { margin-top: 0; }
+}

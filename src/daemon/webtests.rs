@@ -10,13 +10,13 @@ fn free_port() -> i64 {
 }
 
 /// The page's side of a running interface.
-struct Browser {
-    base: String,
+pub(super) struct Browser {
+    pub base: String,
     cookie: String,
 }
 
 impl Browser {
-    async fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+    pub async fn call(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
         let r = reqwest::Client::new().request(method.parse().unwrap(), format!("{}{path}", self.base)).header("cookie", &self.cookie);
         let r = if body.is_null() { r } else { r.json(&body) };
         let r = r.send().await.unwrap();
@@ -24,7 +24,7 @@ impl Browser {
     }
 }
 
-async fn web(rig: &Rig) -> Browser {
+pub(super) async fn web(rig: &Rig) -> Browser {
     let port = free_port();
     rig.apply_settings(Settings { webui: true, webui_port: port, ..rig.settings() }).await.unwrap();
     let token = crate::webui::token(rig.dir.path()).unwrap();
@@ -97,6 +97,12 @@ async fn the_settings_page() {
     assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.1["follow_hours"], 6);
     s.as_object_mut().unwrap().remove("follow_hours");
     assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.1["follow_hours"], 6);
+
+    (s["site_gentle"], s["site_gap"]) = (true.into(), 45.into());
+    assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.1["site_gap"], 45);
+    s.as_object_mut().unwrap().retain(|k, _| !k.starts_with("site_"));
+    let (_, saved) = b.call("PUT", "/api/settings", s.clone()).await;
+    assert!(saved["site_gentle"] == true && saved["site_gap"] == 45 && saved["site_at_once"] == 2, "{saved}");
 
     s["torbox_key_clear"] = true.into();
     s["global_rate_limit"] = "fast".into();
@@ -524,6 +530,14 @@ async fn the_browser_button_can_add_downloads_and_no_more() {
     let id = rig.snapshot()[0].job.id.clone();
     assert_eq!(rig.completed(&id).await.output, paths::to_string(&rig.out("clip.bin")));
     assert_eq!(ask("/button/add", EXT, &token, add("/etc/passwd")).await.0, 400);
+    // What the browser is downloading itself is only taken over if it's the same.
+    let instead = |size: i64| json!({ "link": { "url": srv.url("/big.bin") }, "size": size, "referrer": "https://a.example/page" });
+    let (status, said) = ask("/button/add", EXT, &token, instead(499)).await;
+    assert!(status == 400 && said["error"].as_str().unwrap().contains("only to the browser"), "{said}");
+    assert_eq!(ask("/button/add", EXT, &token, instead(500)).await.0, 200);
+    let j = rig.snapshot().into_iter().find(|v| v.job.source.ends_with("/big.bin")).unwrap().job;
+    assert_eq!(j.options.headers, ["Referer: https://a.example/page"]);
+    assert!(j.options.now, "whatever hours are set");
 
     let id = rig.devices.view();
     let id = serde_json::to_value(id).unwrap()["buttons"][0]["id"].as_str().unwrap().to_string();
@@ -613,6 +627,11 @@ async fn a_finished_download_is_saved_by_the_browser() {
     let r = get("a b.zip").await;
     assert_eq!(r.headers()["content-disposition"], "attachment; filename*=UTF-8''a%20b%2Ezip");
     assert_eq!(r.text().await.unwrap(), "a b.zip");
+    // Of one there's no zip to make.
+    let url = format!("{}/api/jobs/z/save?all=1", b.base);
+    let r = reqwest::Client::new().get(url).header("cookie", &b.cookie).send().await.unwrap();
+    assert_eq!(r.headers()["content-disposition"], "attachment; filename*=UTF-8''a%20b%2Ezip");
+    assert_eq!(r.text().await.unwrap(), "a b.zip");
     for bad in ["../../data.db", "/etc/passwd", "", "a b/1.txt"] {
         assert_eq!(get(bad).await.status(), 404, "{bad}");
     }
@@ -620,6 +639,21 @@ async fn a_finished_download_is_saved_by_the_browser() {
     std::fs::remove_file(rig.out("a b.zip")).unwrap();
     assert_eq!(list().await.1["count"], 2);
     assert_eq!(get("a b/2.txt").await.text().await.unwrap(), "a b/2.txt");
+    // Several at once are one file, and the browser may ask about it first.
+    let all = async |method: reqwest::Method| {
+        let r = reqwest::Client::new().request(method, format!("{}/api/jobs/z/save?all=1", b.base)).header("cookie", &b.cookie);
+        let r = r.send().await.unwrap();
+        (r.status().as_u16(), r.headers().clone(), r.bytes().await.unwrap())
+    };
+    let (status, _, body) = all(reqwest::Method::HEAD).await;
+    assert!(status == 200 && body.is_empty());
+    let (_, headers, body) = all(reqwest::Method::GET).await;
+    assert!(headers["content-disposition"].to_str().unwrap().contains("\"a b.zip\""), "{headers:?}");
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(body)).unwrap();
+    let mut names: Vec<_> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["a b/1.txt", "a b/2.txt"]);
+    assert_eq!(std::io::read_to_string(zip.by_name("a b/2.txt").unwrap()).unwrap(), "a b/2.txt");
     for i in 0..30 {
         put(&format!("a b/more {i}.txt"));
     }
@@ -795,4 +829,60 @@ async fn changing_the_folder_that_is_shared() {
     assert!(status == 200 && now["root"] == paths::to_string(&rig.dir.path().join("usual")) && now["allow_write"] == false, "{now}");
     let (status, now) = b.call("PUT", "/api/share", json!({ "dir": home, "whole": true })).await;
     assert!(status == 200 && now["root"] == home, "{now}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_by_way_of_the_page() {
+    let (a, b) = (rig().await, rig().await);
+    a.set(|s| s.film_key = "film-secret".into());
+    a.connections.add(serde_json::from_value(json!({"name": "nas", "type": "webdav", "url": "https://nas.test/"})).unwrap()).unwrap();
+    let (from, to) = (web(&a).await, web(&b).await);
+    let (code, made) = from.call("POST", "/api/backup", json!({ "parts": ["settings", "servers"], "password": "correct horse" })).await;
+    assert_eq!(code, 200, "{made}");
+    let id = made["id"].as_str().unwrap();
+    let get = async |cookie: &str| {
+        reqwest::Client::new().get(format!("{}/api/backup/{id}", from.base)).header("cookie", cookie).send().await.unwrap()
+    };
+    assert_eq!(get("").await.status(), 401);
+    let r = get(&from.cookie).await;
+    let how = r.headers()["content-disposition"].to_str().unwrap().to_string();
+    assert!(how.starts_with("attachment; filename=\"godl-backup-") && how.contains(".godl\""), "{how}");
+    let file = r.bytes().await.unwrap();
+
+    let send = async |data: Vec<u8>| {
+        let r = reqwest::Client::new()
+            .post(format!("{}/api/backup/open", to.base))
+            .header("cookie", &to.cookie)
+            .body(data)
+            .send()
+            .await
+            .unwrap();
+        (r.status().as_u16(), r.json::<Value>().await.unwrap())
+    };
+    let (_, sent) = send(file.to_vec()).await;
+    assert_eq!((&sent["about"]["locked"], &sent["about"]["parts"]), (&json!(true), &json!([])));
+    let id = sent["id"].as_str().unwrap();
+    let load = json!({ "id": id, "parts": ["servers", "settings"], "secrets": true });
+    assert_eq!(to.call("POST", "/api/backup/load", load.clone()).await.0, 404, "it's still locked");
+    let unlock = async |password: &str| to.call("POST", &format!("/api/backup/{id}/unlock"), json!({ "password": password })).await;
+    let (code, no) = unlock("wrong horse").await;
+    assert!(code == 400 && no["error"].as_str().unwrap().contains("not the password"), "{no}");
+    let (_, open) = unlock("correct horse").await;
+    assert_eq!(open["about"]["secrets"], json!(["The key for film posters"]));
+    assert_eq!(to.call("GET", &format!("/api/backup/{id}"), Value::Null).await.0, 404, "one that was sent isn't handed out");
+    let (code, done) = to.call("POST", "/api/backup/load", load.clone()).await;
+    assert_eq!((code, &done["parts"][1]["added"]), (200, &json!(1)), "{done}");
+    assert_eq!((b.settings().film_key.as_str(), b.settings().webui), ("film-secret", true));
+    assert_eq!(to.call("POST", "/api/backup/load", load).await.0, 404, "once is enough");
+
+    // It may be larger than what the page sends otherwise.
+    let (code, no) = send(vec![0; 2 << 20]).await;
+    assert_eq!((code, no["error"].as_str().unwrap()), (400, "this isn’t a backup of godl"));
+    // In a phone's app, godl saves it itself.
+    let (_, made) = from.call("POST", "/api/backup", json!({ "parts": ["servers"] })).await;
+    let save = format!("/api/backup/{}", made["id"].as_str().unwrap());
+    let paths: Vec<_> = [from.call("POST", &save, json!({})).await.1, from.call("POST", &save, json!({})).await.1]
+        .map(|r| std::path::PathBuf::from(r["path"].as_str().unwrap()))
+        .into();
+    assert!(paths[0] != paths[1] && paths.iter().all(|p| p.is_file() && p.parent() == Some(&a.downloads().unwrap())));
 }

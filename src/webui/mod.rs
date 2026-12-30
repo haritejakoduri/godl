@@ -27,10 +27,11 @@ use serde::{Serialize, de::DeserializeOwned};
 pub use self::player::try_out;
 pub use self::{
     events::Broadcaster,
+    media::command as tool,
     media::run as run_tool,
     media::{Info, Pack, Place, Source},
     player::{OpenRequest, Player, Showing},
-    preview::{Preview, fetch as fetch_picture, preview},
+    preview::{Preview, fetch as fetch_picture, fetch_data, fetch_jpeg, preview},
 };
 use crate::{
     httpserve::{self, random_token, same, text},
@@ -91,7 +92,8 @@ pub fn guard(auth: Auth, open: Vec<&'static str>, app: Router) -> Router {
 }
 
 async fn check(State(gate): State<Arc<Gate>>, req: Request, next: Next) -> Response {
-    let mut resp = match gate.refuse(&req) {
+    let named = gate.is_named(httpserve::host(req.uri(), req.headers()).to_string()).await;
+    let mut resp = match gate.refuse(&req, named) {
         Some(r) => r,
         None => next.run(req).await,
     };
@@ -105,10 +107,16 @@ async fn check(State(gate): State<Arc<Gate>>, req: Request, next: Next) -> Respo
 }
 
 impl Gate {
-    fn refuse(&self, req: &Request) -> Option<Response> {
+    /// Whether this is the name that this computer has in the user's
+    /// Tailscale network. That's for other devices, which need a password.
+    async fn is_named(&self, host: String) -> bool {
+        matches!(self.auth, Auth::Password { .. }) && crate::tailscale::is_me(&host).await
+    }
+
+    fn refuse(&self, req: &Request, named: bool) -> Option<Response> {
         let headers = req.headers();
         let host = httpserve::host(req.uri(), headers);
-        if !httpserve::is_address(host) {
+        if !named && !httpserve::is_address(host) {
             return Some(text(StatusCode::FORBIDDEN, "godl: open this page by IP address or localhost"));
         }
         // Browsers put an Origin on everything another site makes them
@@ -193,6 +201,16 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "save.js": "text/javascript; charset=utf-8",
     "signin.js": "text/javascript; charset=utf-8",
     "signin.css": "text/css; charset=utf-8",
+    "queue.js": "text/javascript; charset=utf-8",
+    "queue.css": "text/css; charset=utf-8",
+    "sources.js": "text/javascript; charset=utf-8",
+    "sources.css": "text/css; charset=utf-8",
+    "library.js": "text/javascript; charset=utf-8",
+    "library.css": "text/css; charset=utf-8",
+    "room.js": "text/javascript; charset=utf-8",
+    "room.css": "text/css; charset=utf-8",
+    "move.js": "text/javascript; charset=utf-8",
+    "move.css": "text/css; charset=utf-8",
     // With "nosniff", a browser ignores one served as anything else.
     "manifest.webmanifest": "application/manifest+json",
     "font.woff2": "font/woff2",

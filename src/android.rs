@@ -108,6 +108,25 @@ pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_follow<'l>(mut 
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// `static native String nextFrame()`: waits for a file that a picture of is
+/// wanted, and answers with where that is to go and the file, on two lines.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_nextFrame<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>) -> JString<'l> {
+    env.with_env(|env| -> Result<_, Failure> { Ok(env.new_string(phone::frames::next())?) }).resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `static native void frameMade(String out)`: that's done, whether there's
+/// a picture now or not.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_haritejakoduri_godl_Native_frameMade<'l>(mut env: EnvUnowned<'l>, _: JClass<'l>, out: JString<'l>) {
+    env.with_env(|env| -> Result<_, Failure> {
+        let out = out.try_to_string(env)?;
+        phone::frames::made(&out);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// `static native String ended()`: a list of [`messages::Ended`], those since
 /// the last call.
 #[unsafe(no_mangle)]

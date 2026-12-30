@@ -20,8 +20,9 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use librqbit::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, ByteBufOwned, CloneToOwned, DhtSessionConfig, ListenerMode, ListenerOptions, Magnet,
-    ManagedTorrent, Session, SessionOptions, TorrentStatsState, ValidatedTorrentMetaV1Info, limits::LimitsConfig, torrent_from_bytes,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ByteBufOwned, CloneToOwned, ConnectionOptions, DhtSessionConfig, ListenerMode,
+    ListenerOptions, Magnet, ManagedTorrent, Session, SessionOptions, TorrentStatsState, ValidatedTorrentMetaV1Info, limits::LimitsConfig,
+    torrent_from_bytes,
 };
 use tokio::{
     io::{AsyncRead, AsyncSeek},
@@ -30,7 +31,11 @@ use tokio::{
 
 use self::files::{Files, Slot};
 pub use self::selection::Selection;
-use crate::{format, paths, version::VERSION};
+use crate::{
+    format, paths,
+    proxy::{NO_PEERS, Peers},
+    version::VERSION,
+};
 
 /// Tried first for incoming peers; any free port does if it's taken.
 const PORT: u16 = 42069;
@@ -46,6 +51,8 @@ pub struct Engine {
     session: Mutex<Arc<OnceCell<Arc<Session>>>>,
     data_dir: PathBuf,
     global_limit: Mutex<i64>,
+    /// How the next session reaches its peers.
+    peers: Mutex<Peers>,
     active: Mutex<HashMap<String, Arc<Active>>>,
     /// For tests: loopback only, with these peers and no others.
     isolated: Option<Vec<SocketAddr>>,
@@ -165,7 +172,14 @@ fn limit(bps: i64) -> Option<NonZeroU32> {
 
 impl Engine {
     pub fn new(data_dir: PathBuf) -> Self {
-        Self { session: Default::default(), data_dir, global_limit: Mutex::new(0), active: Default::default(), isolated: None }
+        Self {
+            session: Default::default(),
+            data_dir,
+            global_limit: Mutex::new(0),
+            peers: Default::default(),
+            active: Default::default(),
+            isolated: None,
+        }
     }
 
     #[cfg(test)]
@@ -174,6 +188,9 @@ impl Engine {
     }
 
     async fn session(&self) -> Result<Arc<Session>> {
+        if self.peers() == Peers::No {
+            bail!(NO_PEERS);
+        }
         let cell = self.session.lock().unwrap().clone();
         cell.get_or_try_init(|| self.start()).await.cloned().context("starting the torrent client")
     }
@@ -181,6 +198,19 @@ impl Engine {
     /// The client, if it was needed yet.
     fn started(&self) -> Option<Arc<Session>> {
         self.session.lock().unwrap().get().cloned()
+    }
+
+    pub fn peers(&self) -> Peers {
+        self.peers.lock().unwrap().clone()
+    }
+
+    /// Sets how peers are reached, and says whether that's a change. It's for
+    /// [`Self::start_over`] to end what still goes the other way.
+    pub fn reach_by(&self, peers: Peers) -> bool {
+        let mut now = self.peers.lock().unwrap();
+        let changed = *now != peers;
+        *now = peers;
+        changed
     }
 
     /// Whether the system has closed its port, and its other sockets with it.
@@ -202,14 +232,22 @@ impl Engine {
 
     async fn start(&self) -> Result<Arc<Session>> {
         crate::httpx::init_tls();
+        let through = match self.peers() {
+            Peers::Through(url) => Some(url),
+            _ => None,
+        };
         let options = |port: u16, ipv4_only: bool| {
+            // A SOCKS5 proxy only takes connections that are made, over TCP.
+            // Anything else would show this computer's own address.
+            let direct = through.is_none();
             let public = self.isolated.is_none();
             let ip: std::net::IpAddr = if public { [0u16; 8].into() } else { [127, 0, 0, 1].into() };
             SessionOptions {
-                dht: public.then_some(DhtSessionConfig { bootstrap_addrs: None, port: None, persistence: None }),
+                dht: (public && direct).then_some(DhtSessionConfig { bootstrap_addrs: None, port: None, persistence: None }),
                 disable_trackers: !public,
                 disable_local_service_discovery: true,
-                listen: Some(ListenerOptions {
+                connect: through.clone().map(|url| ConnectionOptions { proxy_url: Some(url), ..Default::default() }),
+                listen: direct.then(|| ListenerOptions {
                     mode: if public { ListenerMode::TcpAndUtp } else { ListenerMode::TcpOnly },
                     listen_addr: (ip, port).into(),
                     enable_upnp_port_forwarding: public,

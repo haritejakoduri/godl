@@ -35,6 +35,7 @@ mod stream;
 mod tests;
 mod torbox;
 mod tv;
+mod update;
 mod usage;
 mod wary;
 mod web;
@@ -150,6 +151,7 @@ pub struct Daemon {
     shown: sources::Shown,
     pub(crate) follower: follow::Follower,
     backups: backup::Backups,
+    updates: update::Updates,
     /// What's playing on the TV.
     pub cast: crate::cast::Caster,
     pub(crate) devices: Arc<crate::devices::Devices>,
@@ -222,6 +224,7 @@ impl Daemon {
             shown: Default::default(),
             follower: Default::default(),
             backups: Default::default(),
+            updates: Default::default(),
             cast: Default::default(),
             devices,
             stop: CancellationToken::new(),

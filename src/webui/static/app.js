@@ -1340,17 +1340,22 @@ window.godlDark = () => !$('player').hidden;
 // Whether a phone had better lie on its side for the film.
 window.godlWide = () => video.videoWidth > video.videoHeight;
 
-// ---------- new versions of the Android app ----------
+// ---------- new versions of godl ----------
 //
-// The app looks for them, gets them and has Android install them: see
-// Updates.java. Here it says how that is, and hears what the user wants.
+// The Android app looks for them, gets them and has Android install them: see
+// Updates.java. Here it says how that is, and hears what the user wants. On a
+// computer the daemon does all that: see src/daemon/update.rs.
 
 let update = null;
 const tellApp = (what) => (location.href = 'godl-update:' + what);
 const mayInstall = async () => update.allowed || ask('Let godl install its updates?', 'Android asks for this only once: turn on “Allow from this source” on the next screen, then come back here.', [['Go on', true, 'cta']]);
 
+const RELEASES = 'https://github.com/haritejakoduri/godl/releases/latest';
+
 function updateText() {
-  const { step, version, size, part, looked, trouble } = update, next = 'godl ' + version;
+  const { step, version, size, part, looked, trouble, here, can } = update, next = 'godl ' + version;
+  if (here && step === 'installing') return ['Installing ' + next + '…', 'godl starts again after that. Downloads go on afterwards.'];
+  if (here && step === 'out') return [next + ' is out', trouble || (can ? 'It takes a moment, and downloads go on afterwards.' : 'Get it from godl’s page, and install it over this one.'), !can ? 'Get it' : trouble ? 'Try again' : 'Update'];
   if (step === 'looking') return ['Checking for updates…', ''];
   if (step === 'getting') return ['Getting ' + next + '…', part + '% of ' + bytes(size)];
   if (step === 'installing') return ['Installing ' + next + '…', 'godl closes for that. Downloads go on afterwards.'];
@@ -1372,8 +1377,9 @@ function renderUpdate() {
     line.querySelector('small').textContent = more;
     go.textContent = does || '';
     go.hidden = !does;
-    go.onclick = step === 'none' ? () => tellApp('look') : window.godlUpdate;
+    go.onclick = update.here ? () => actOnUpdate(step) : step === 'none' ? () => tellApp('look') : window.godlUpdate;
   }
+  $('s-update-line').hidden = !!update.here;
   $('s-update').checked = auto;
   $('s-update-says').textContent = silent ? 'Over Wi-Fi, once you’ve left it and nothing is on the way.' : 'It gets them over Wi-Fi, then Android asks you.';
   $('s-allow').hidden = allowed || !auto;
@@ -1382,6 +1388,33 @@ window.godlVersion = (now) => { update = now; renderUpdate(); };
 window.godlUpdate = fromApp(async () => { if (await mayInstall()) tellApp('install'); });
 $('s-update').addEventListener('change', (e) => tellApp(e.target.checked ? 'on' : 'off'));
 $('s-allow').addEventListener('click', async () => { if (await mayInstall()) tellApp('allow'); });
+
+let updateTimer = null, updateGone = false;
+async function askUpdate(action) {
+  clearTimeout(updateTimer);
+  const before = update && update.step;
+  try {
+    const now = await (action ? api('POST', 'api/update', { action }) : api('GET', 'api/update'));
+    if (before === 'installing' && now.step !== 'installing' && !now.trouble) updateGone = true;
+    update = Object.assign(now, { here: true, ask: true, allowed: true });
+  } catch (err) {
+    // While the new one takes over, nobody answers.
+    if (before === 'installing') updateGone = true;
+    else if (action) toast(err.message, true);
+  }
+  if (updateGone) {
+    // This page is the old one's.
+    const now = await api('GET', 'api/state').catch(() => null);
+    if (now) { location.reload(); return; }
+  }
+  renderUpdate();
+  if (update && (update.step === 'looking' || update.step === 'installing')) updateTimer = setTimeout(askUpdate, 1500);
+}
+function actOnUpdate(step) {
+  if (step === 'out' && !update.can) window.open(RELEASES, '_blank', 'noopener');
+  else askUpdate(step === 'out' ? 'install' : 'look');
+}
+onStart.push((info) => { if (info.updates) askUpdate(); });
 
 // ---------- a download, opened ----------
 //
@@ -1954,7 +1987,7 @@ function renderLook() {
     about = (of.login || of.new_key) && sentence({ message: of.login || of.new_key }) || (of.folder && joined([KIND_WORD.folder, bytes(of.size), count(of.folder.length, 'file'), hostOf(link)])) || (of.page ? 'This is a web page, not a file. ' + (onIphone() ? 'The iPhone app can’t get a video out of one yet.' : 'If there’s a video in it, choose Video.') : joined([KIND_WORD[what], of.size >= 0 ? bytes(of.size) : 'size not known', hostOf(link)]));
   } else {
     name = of.name || hostOf(link);
-    about = joined([of.live && 'Live now', of.count > 1 ? count(of.count, 'video') : of.duration > 0 && lengthIs(of.duration), hostOf(link)]);
+    about = joined([of.live && 'Live now', of.count > 1 ? count(of.count, chosen.preset === 'audio' ? 'song' : 'video') : of.duration > 0 && lengthIs(of.duration), hostOf(link)]);
   }
   $('look-name').textContent = name;
   $('look-about').textContent = about;
@@ -2030,7 +2063,7 @@ function renderNew() {
   if (one && of) size = kind === 'url' ? of.size : kind === 'social' ? of.sizes[chosen.preset] : on ? sizeOf(on) : sizeOf(picked.files);
   const own = ownCount(links);
   if (own) size = own.size;
-  const what = own ? ' ' + own.what : links.length > 1 ? ' ' + count(links.length - unfit || links.length, 'link') : one && of && of.count > 1 ? ' ' + count(of.count, 'video') : on && on.length < picked.files.length ? ' ' + count(on.length, 'file') : '';
+  const what = own ? ' ' + own.what : links.length > 1 ? ' ' + count(links.length - unfit || links.length, 'link') : one && of && of.count > 1 ? ' ' + count(of.count, chosen.preset === 'audio' ? 'song' : 'video') : on && on.length < picked.files.length ? ' ' + count(on.length, 'file') : '';
   // Hours that begin in the day aren't tonight's.
   const start = chosen.start || usualStart(), evening = !state.info.settings.hours_on || state.info.settings.hours_from >= 17 * 60;
   choices($('starts'), [['now', 'Now'], ...(inApp() ? [['wifi', 'On Wi-Fi']] : []), ['tonight', evening ? 'Tonight' : 'At ' + clockTime(startTime('tonight'))], ['time', 'Pick a time']], start, (v) => { chosen.start = v; renderNew(); if (v === 'time') $('start-at').focus(); });

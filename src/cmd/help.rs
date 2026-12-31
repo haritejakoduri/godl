@@ -235,11 +235,12 @@ godl always installs and maintains its own copy of yt-dlp/ffmpeg
 checks the copy godl itself is actually using.
 
 This also checks for a newer godl release and updates the running
-binary in place, on Linux and macOS. A godl installed from the .rpm package
-is upgraded through dnf instead (it asks for your sudo password) —
-everywhere else (Windows, a godl installed via apt, or another
-platform entirely) it tells you where to get the update instead of
-trying to replace anything itself."#;
+binary in place, on Linux and macOS. On Windows it runs the new
+installer for you. A godl installed from the .rpm package is upgraded
+through dnf instead (it asks for your sudo password). Everywhere else
+(a godl installed via apt, or another platform entirely) it tells you
+where to get the update instead of trying to replace anything itself.
+The page's settings have the same under "Updates"."#;
 
 pub const RESTART: &str = r#"Restart godl's background daemon.
 

@@ -3,8 +3,8 @@
 //!
 //! A file a package manager owns is never swapped behind its back: an
 //! .rpm install gets the release's .rpm through dnf, and a .deb one is
-//! left to apt. Windows updates through its installer, since a running
-//! .exe can't be replaced.
+//! left to apt. Windows updates through its installer, which knows how to
+//! replace a running .exe.
 
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,8 @@ const RAW: &[(&str, &str, &str)] = &[
 ];
 /// The architectures there's an .rpm for, which it calls the same.
 const RPM: &[&str] = &["x86_64", "aarch64"];
+/// The one there's a Windows installer for.
+const SETUP: &str = "x86_64";
 /// Where both the .deb and the .rpm put godl.
 const PACKAGED: &str = "/usr/bin/godl";
 
@@ -41,13 +43,25 @@ pub enum Outcome {
     Managed,
 }
 
+type RunSetup<'a> = &'a (dyn Fn(PathBuf) -> BoxFuture<'static, Result<()>> + Sync);
 type InstallRpm<'a> = &'a (dyn Fn(PathBuf) -> BoxFuture<'static, Result<()>> + Sync);
 
 enum Install<'a> {
     /// The binary itself, to be replaced.
     Binary(PathBuf),
     Rpm(InstallRpm<'a>),
+    /// godl-setup.exe, which is run to install the new one.
+    Setup(RunSetup<'a>),
     Deb,
+}
+
+/// What a look for a newer version found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Empty if this one is the latest.
+    pub newer: String,
+    /// Whether [`force_update`] can install it with nobody at a terminal.
+    pub can: bool,
 }
 
 /// The outcome, and the latest version. That's empty for `Managed`, where
@@ -55,7 +69,11 @@ enum Install<'a> {
 pub async fn force_update(emit: Emit<'_>) -> Result<(Outcome, String)> {
     let exe = process::current_exe().context("locating the running godl binary")?;
     let exe = exe.canonicalize().unwrap_or(exe);
-    let install = if !(cfg!(target_os = "linux") && exe == Path::new(PACKAGED)) {
+    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    let setup = move |p| -> BoxFuture<'static, Result<()>> { Box::pin(run_setup(p, dir.clone())) };
+    let install = if from_setup(&exe) {
+        Install::Setup(&setup)
+    } else if !(cfg!(target_os = "linux") && exe == Path::new(PACKAGED)) {
         Install::Binary(exe)
     } else if rpm_owned(&exe).await {
         Install::Rpm(&|p| Box::pin(install_rpm(p)))
@@ -63,6 +81,54 @@ pub async fn force_update(emit: Emit<'_>) -> Result<(Outcome, String)> {
         Install::Deb
     };
     update(API, DOWNLOADS, std::env::consts::OS, std::env::consts::ARCH, install, emit).await
+}
+
+/// Looks for a newer version, and installs nothing.
+pub async fn look() -> Result<Found> {
+    let exe = process::current_exe().context("locating the running godl binary")?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    // A package takes a password, which there's nowhere to type.
+    let packaged = cfg!(target_os = "linux") && exe == Path::new(PACKAGED);
+    let raw = RAW.iter().any(|r| (r.0, r.1) == (std::env::consts::OS, std::env::consts::ARCH));
+    look_at(API, VERSION, from_setup(&exe) || (raw && !packaged)).await
+}
+
+pub(crate) async fn look_at(api: &str, own: &str, can: bool) -> Result<Found> {
+    let tag = ghrelease::tag_name(api).await.context("checking the latest godl release")?;
+    let ver = tag.trim_start_matches('v');
+    let newer = if older_version(own, ver) { ver.into() } else { String::new() };
+    Ok(Found { can, newer })
+}
+
+/// Whether version `a` is older than `b`.
+pub fn older_version(a: &str, b: &str) -> bool {
+    let parts = |v: &str| {
+        let mut n: Vec<u64> = v.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+        while n.last() == Some(&0) {
+            n.pop();
+        }
+        n
+    };
+    parts(a) < parts(b)
+}
+
+/// Whether the Windows installer put it there: that leaves itself beside it.
+fn from_setup(exe: &Path) -> bool {
+    cfg!(windows) && std::env::consts::ARCH == SETUP && exe.with_file_name("godl-setup.exe").exists()
+}
+
+/// Installs over the godl in `dir`. It asks for Enter at the end, and takes
+/// having no input for that.
+async fn run_setup(setup: PathBuf, dir: PathBuf) -> Result<()> {
+    let mut cmd = std::process::Command::new(setup);
+    cmd.env("GODL_INSTALL_DIR", dir).stdin(std::process::Stdio::null());
+    process::detach(&mut cmd);
+    let out = Command::from(cmd).output().await.context("starting the installer")?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stdout);
+        bail!("{}", said.lines().find_map(|l| l.strip_prefix("Error: ")).map_or_else(|| out.status.to_string(), String::from));
+    }
+    Ok(())
 }
 
 async fn update(api: &str, downloads: &str, os: &str, arch: &str, install: Install<'_>, emit: Emit<'_>) -> Result<(Outcome, String)> {
@@ -76,6 +142,7 @@ async fn update(api: &str, downloads: &str, os: &str, arch: &str, install: Insta
     }
     let asset = match install {
         Install::Rpm(_) => RPM.contains(&arch).then(|| format!("godl-{ver}-1.{arch}.rpm")),
+        Install::Setup(_) => Some(format!("godl-setup-{ver}.exe")),
         _ => RAW.iter().find(|r| (r.0, r.1) == (os, arch)).map(|r| format!("godl-{ver}-{}", r.2)),
     };
     let Some(asset) = asset else { return Ok((Outcome::Unsupported, ver)) };
@@ -97,6 +164,14 @@ async fn update(api: &str, downloads: &str, os: &str, arch: &str, install: Insta
                 ghrelease::download_verified(&url, &rpm, ".part", &want, &label, emit).await?;
                 emit(&format!("installing {asset} (needs root)..."));
                 install(rpm).await
+            }
+            Install::Setup(run) => {
+                let dir = PrivateDir::new()?;
+                let setup = dir.0.join(&asset);
+                emit(&format!("downloading {asset}..."));
+                ghrelease::download_verified(&url, &setup, ".part", &want, &label, emit).await?;
+                emit(&format!("installing godl {ver}..."));
+                run(setup).await
             }
             Install::Deb => Ok(()),
         }
@@ -252,6 +327,30 @@ mod tests {
         assert_eq!(format!("{e:#}"), "updating godl: sudo: 3 incorrect password attempts");
     }
 
+    #[tokio::test]
+    async fn windows_runs_the_new_installer() {
+        let srv = release("v9.9.9", "godl-setup-9.9.9.exe", "new", "new").await;
+        let ran = std::sync::Arc::new(Mutex::new(String::new()));
+        let seen = ran.clone();
+        let setup = move |p: PathBuf| -> BoxFuture<'static, Result<()>> {
+            *seen.lock().unwrap() = fs::read_to_string(p).unwrap();
+            Box::pin(async { Ok(()) })
+        };
+        assert_eq!(run(&srv, SETUP, Install::Setup(&setup)).await.unwrap(), (Outcome::Updated, "9.9.9".into()));
+        assert_eq!(*ran.lock().unwrap(), "new");
+        let srv = release("v9.9.9", "godl-setup-9.9.9.exe", "new", "bad").await;
+        ran.lock().unwrap().clear();
+        assert!(run(&srv, SETUP, Install::Setup(&setup)).await.is_err());
+        assert_eq!(*ran.lock().unwrap(), "", "one that isn't the published one isn't run");
+    }
+
+    #[tokio::test]
+    async fn a_look_only_finds_newer_ones() {
+        let srv = release("v0.15.1", "x", "", "").await;
+        let look = async |own: &str| look_at(&srv.url("/api"), own, true).await.unwrap().newer;
+        assert_eq!([look("0.15.0").await, look("0.15.1").await, look("0.16.0").await], ["0.15.1", "", ""]);
+    }
+
     /// Nothing else fails when these disagree: godl there just never
     /// finds an update.
     #[test]
@@ -268,6 +367,9 @@ mod tests {
         assert_eq!(built, RAW.iter().map(|r| r.2.to_string()).collect());
         let rpms = find(r#"build-rpm\.sh"?\s+"?(\w+)"#, &all);
         assert_eq!(rpms, RPM.iter().map(|a| a.to_string()).collect());
+
+        assert!(script("build-windows-installer.sh").contains(r#"OUT="dist/godl-setup-${VERSION}.exe""#));
+        assert!(script("build-windows-installer.sh").contains(&format!("TARGET={SETUP}-pc-windows")));
 
         // The Android app looks for its own.
         assert!(script("sign-android.sh").contains(r#"OUT="dist/godl-$VERSION-android.apk""#));

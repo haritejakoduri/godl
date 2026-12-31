@@ -489,7 +489,9 @@ impl Daemon {
             Ok(dir) => {
                 args.extend(["--ffmpeg-location".into(), paths::to_string(&dir)]);
                 if !song.is_empty() {
-                    args.push("-x".into());
+                    // As it is where that can be. What has to be converted
+                    // loses as little as it can.
+                    args.extend(["-x", "--audio-quality", "0"].map(String::from));
                     args.extend(song);
                 }
             }

@@ -99,6 +99,7 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .merge(super::clean::routes(d.clone()))
         .merge(super::find::routes(d.clone()))
         .merge(super::usage::routes(d.clone()))
+        .merge(super::update::routes(d.clone()))
         .route("/api/proxy/try", post(try_proxy))
         .route("/api/jobs/{id}/unlock", post(unlock))
         .route("/api/passwords", post(add_passwords))
@@ -382,6 +383,7 @@ async fn state(State(w): This, h: HeaderMap, peer: Option<Extension<Peer>>) -> H
         "browsers": browsers::found(),
         "android": cfg!(target_os = "android"),
         "ios": paths::on_iphone(),
+        "updates": super::update::possible(),
         "bin": if bin_it::has_one() { bin_it::NAME } else { "" },
         "shows": show::possible() && here(&h, peer),
     }))

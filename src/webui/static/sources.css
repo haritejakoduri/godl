@@ -12,6 +12,7 @@
 #src-song > .field { border-top: 1px solid var(--hair); }
 #src-song > .field::before { display: none; }
 #src-song .hint, #src-part .hint { padding: 6px 18px 14px; }
+#src-song > .hint:only-child { padding-top: 14px; }
 
 #src-part { padding-top: 18px; }
 .src-bar { position: relative; height: 10px; margin: 0 18px 2px; border-radius: 5px; background: var(--hair); overflow: hidden; }

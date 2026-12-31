@@ -12,7 +12,7 @@ use super::{
     ipc::{self, Conn},
     protocol::{Cmd, JobView, Kind, Request, Response},
 };
-use crate::{paths, process, version::VERSION};
+use crate::{paths, process, selfupdate::older_version, version::VERSION};
 
 /// The hidden subcommand godl re-runs itself with to be the daemon.
 pub const DAEMON_ARG: &str = "__daemon";
@@ -26,6 +26,8 @@ const NO_TRAY_ENV: &str = "GODL_NO_TRAY";
 pub async fn ensure_running() -> Result<()> {
     let sock = paths::socket_path();
     if let Some(ver) = ping(&sock).await {
+        // Only older ones are replaced, so two installs of different versions
+        // don't take turns restarting each other's.
         if !older_version(&ver, VERSION) {
             return Ok(());
         }
@@ -81,20 +83,6 @@ pub(crate) async fn ping(sock: &Path) -> Option<String> {
         c.read().await.ok()?.filter(|r| r.ok).map(|r| r.version)
     };
     tokio::time::timeout(Duration::from_millis(800), ask).await.ok()?
-}
-
-/// Whether daemon version `a` is older than `b`. Only older daemons are
-/// replaced, so two installs of different versions don't take turns
-/// restarting each other's.
-fn older_version(a: &str, b: &str) -> bool {
-    let parts = |v: &str| {
-        let mut n: Vec<u64> = v.split('.').map(|p| p.parse().unwrap_or(0)).collect();
-        while n.last() == Some(&0) {
-            n.pop();
-        }
-        n
-    };
-    parts(a) < parts(b)
 }
 
 async fn stop_daemon(sock: &Path, ver: &str) -> Result<()> {

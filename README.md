@@ -372,7 +372,10 @@ godl social <link> --list-formats
 
 **Songs.** Sound on its own gets its title, artist, album, year and cover
 saved inside the file. The web interface shows them first, so they can be
-put right.
+put right. A playlist or an album comes as songs too: choose **Songs** on
+the page, which links to YouTube Music start out with, or `-p audio`. It's
+the best sound the site has, kept as it is and not converted. With YouTube
+Music Premium, signing in with a browser gets its higher quality.
 
 **Only a part, or a post's pictures:**
 
@@ -1082,10 +1085,9 @@ since replacing the file at a path doesn't disturb whatever already
 has it open; only the *next* invocation sees the new binary. This only
 works where there's a raw binary to swap in, though:
 
-- **Windows** ships only the installer (`godl-setup-<version>.exe`),
-  not a standalone binary — grab the newer installer from the
-  [Releases page](https://github.com/haritejakoduri/godl/releases/latest)
-  instead, same as a first install.
+- **Windows** gets the new installer (`godl-setup-<version>.exe`), checked
+  the same way, and runs it over the one that's there. A godl that the
+  installer didn't put there is left alone.
 - **Installed from the `.rpm`** (Fedora/RHEL) updates through the
   package manager rather than by swapping the file: rpm owns
   `/usr/bin/godl`, and self-replacing it would desync the package
@@ -1106,6 +1108,11 @@ works where there's a raw binary to swap in, though:
 
 `godl update` prints which of these applies rather than silently doing
 nothing.
+
+The page has it too: **Settings → Updates** says whether there's a newer
+godl, looking once a day while it's open, and **Update** installs it and
+restarts into it. Where a package takes a password, it links to the
+release instead.
 
 ## How the code is laid out
 

@@ -12,6 +12,9 @@
 // What's chosen belongs to the link it was chosen for.
 const S = { link: '', how: 'whole', before: 'best', song: null, songOf: null, part: null, of: null, photos: null, had: '', hadSeq: 0, feedSeq: 0 };
 const HOW = { song: ['note', 'Song'], whole: ['film', 'Whole video'], part: ['clock', 'Only a part'], photos: ['picture', 'Pictures'] };
+// The same of a playlist or an album.
+const HOW_LIST = { song: ['note', 'Songs'], whole: ['film', 'Videos'] };
+const isMusic = (link) => hostOf(link).toLowerCase() === 'music.youtube.com';
 
 const howBox = el('div', { class: 'well seg', id: 'src-how', role: 'radiogroup', 'aria-label': 'How much of it', hidden: true });
 const songBox = el('div', { class: 'well', id: 'src-song', hidden: true });
@@ -28,8 +31,11 @@ const hasPhotos = (link) => { const h = hostOf(link).toLowerCase(); return PHOTO
 
 const oneVideo = () => { const of = look.of; return kind === 'social' && newLinks().length === 1 && of && of.sizes !== undefined && !(of.count > 1) && !of.live ? of : null; };
 
+const aList = () => { const of = look.of; return kind === 'social' && newLinks().length === 1 && of && of.count > 1 && !of.live ? of : null; };
+
 function ways() {
   const v = oneVideo(), has = [];
+  if (aList()) has.push('song', 'whole');
   if (v) has.push('song', 'whole', 'part');
   if (S.photos && S.photos.pictures) has.push('photos');
   return has;
@@ -53,10 +59,10 @@ howBox.addEventListener('keydown', (e) => {
 
 function renderHow(has) {
   howBox.hidden = has.length < 2;
-  const key = has.join();
+  const names = aList() ? HOW_LIST : HOW, key = has.map((h) => (names[h] || HOW[h])[1]).join();
   if (howBox.key !== key) {
     howBox.key = key;
-    howBox.replaceChildren(el('i', { class: 'drop' }), ...has.map((h) => el('button', { type: 'button', role: 'radio', 'data-how': h, onclick: () => setHow(h) }, icon(HOW[h][0]), HOW[h][1])));
+    howBox.replaceChildren(el('i', { class: 'drop' }), ...has.map((h) => el('button', { type: 'button', role: 'radio', 'data-how': h, onclick: () => setHow(h) }, icon((names[h] || HOW[h])[0]), (names[h] || HOW[h])[1])));
     howBox.firstChild.style.width = 'calc((100% - 8px) / ' + has.length + ')';
   }
   howBox.firstChild.style.transform = 'translateX(' + Math.max(0, has.indexOf(S.how)) * 100 + '%)';
@@ -82,6 +88,14 @@ function renderSong(of) {
     el('div', {}, row('title', 'Title', of.name || 'Its name'), row('artist', 'Artist', 'Not known'))),
   row('album', 'Album', 'None'), row('date', 'Year', 'Not known'),
   el('p', { class: 'hint', text: 'Cover, title, artist and album are saved inside the song, so any music app shows them.' }));
+}
+
+// Of a list, each has its own.
+function renderSongs(of) {
+  if (S.songOf === of) return;
+  S.songOf = of;
+  S.song = null;
+  songBox.replaceChildren(el('p', { class: 'hint', text: 'Each comes in the best sound there is, with its cover, title, artist and album saved inside.' }));
 }
 
 // "2:10", "1:02:03" or "75", in seconds.
@@ -166,8 +180,15 @@ function renderSources() {
   const links = newLinks(), link = links.length === 1 ? links[0] : '';
   if (S.link !== link) {
     if (S.how === 'song' && chosen.preset === 'audio') chosen.preset = S.before;
-    Object.assign(S, { link, how: 'whole', photos: null, part: null, songOf: null });
+    Object.assign(S, { link, how: 'whole', photos: null, part: null, songOf: null, song: null });
     partBox.of = null;
+    // What's there is music, so its sound is what's wanted.
+    if (link && kind === 'social' && !onIphone() && isMusic(link) && chosen.preset !== 'audio') {
+      S.before = chosen.preset;
+      chosen.preset = 'audio';
+      renderNew();
+      return;
+    }
   }
   const one = !!link && kind === 'social' && !onIphone();
   if (one && hasPhotos(link) && !S.photos && !look.waiting && look.key) lookForPhotos(link);
@@ -176,11 +197,11 @@ function renderSources() {
   // Sound only among the qualities is the same as a song.
   if (S.how === 'whole' && chosen.preset === 'audio') S.how = 'song';
   if (S.how === 'song' && chosen.preset !== 'audio') S.how = 'whole';
-  const has = ways(), v = oneVideo();
+  const has = ways(), v = oneVideo(), list = aList();
   if (S.how !== 'whole' && S.how !== 'song' && !has.includes(S.how)) S.how = 'whole';
   renderHow(has);
-  songBox.hidden = !(v && v.song && (S.how === 'song' || (S.how === 'part' && chosen.preset === 'audio')));
-  if (!songBox.hidden) renderSong(v);
+  songBox.hidden = !(list ? S.how === 'song' : v && v.song && (S.how === 'song' || (S.how === 'part' && chosen.preset === 'audio')));
+  if (!songBox.hidden) (list ? renderSongs : renderSong)(list || v);
   partBox.hidden = S.how !== 'part';
   if (!partBox.hidden) renderPart(v);
   const p = S.photos, photos = S.how === 'photos';

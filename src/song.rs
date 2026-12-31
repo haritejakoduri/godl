@@ -31,9 +31,17 @@ pub fn ytdlp_args(song: &Song, cover: bool) -> Vec<String> {
     if cover {
         // Sites have WebP, which few music apps know.
         all.extend(["--embed-thumbnail", "--convert-thumbnails", "jpg"].map(String::from));
+        if !cfg!(target_os = "android") {
+            // A video's picture is wide, with an album's cover in its middle.
+            all.extend(["--ppa".into(), format!("ThumbnailsConvertor+ffmpeg_o:-q:v 2 -vf {SQUARE}")]);
+        }
     }
     all
 }
+
+/// The middle of a picture, as ffmpeg takes it out. yt-dlp splits what it's
+/// given as a shell would, and ffmpeg has a use for quotes and commas too.
+const SQUARE: &str = r"crop=min(iw\\,ih):min(iw\\,ih)";
 
 fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")

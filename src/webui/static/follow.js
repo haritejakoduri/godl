@@ -128,7 +128,7 @@ function renderFollowed(f) {
     $('follow-paused').querySelector('small').textContent = f.rss ? 'godl doesn’t look for what’s new.' : 'godl doesn’t look for new videos.';
   }
   // Those that wait for the user's word.
-  const wait = f.auto ? 0 : f.videos.filter((v) => v.new && !state.jobs.has(v.job)).length;
+  const wait = unchosen(f);
   $('follow-get').hidden = !wait;
   $('follow-get').textContent = wait === 1 ? 'Download the new one' : 'Download all ' + wait + ' new';
   $('follow-auto').checked = f.auto;
@@ -166,11 +166,15 @@ function renderFollowed(f) {
   if (had >= 0 && list.children[had]) (list.children[had].querySelector('.rb') || list.children[had].querySelector('.x')).focus({ preventScroll: true });
 }
 
-// Those seen once on its page aren't new the next time.
+// How many are only listed, and new.
+const unchosen = (f) => (f.auto ? 0 : f.videos.filter((v) => v.new && !state.jobs.has(v.job)).length);
+
+// Those seen once on its page aren't new the next time, unless they wait to be
+// chosen.
 function leaveFollowed() {
   const f = followOf(F.shown);
   F.shown = '';
-  if (f && f.new) followDo({ do: 'seen', id: f.id });
+  if (f && f.new && !unchosen(f)) followDo({ do: 'seen', id: f.id });
 }
 
 addPage('watch', 'follow', {
@@ -191,6 +195,7 @@ function followMenu(by, id) {
   openMenu(by, [
     f.paused ? { text: 'Resume', icon: 'play', do: () => resumeFollow([f]) } : { text: 'Look for new videos now', icon: 'retry', do: () => lookNow([f]) },
     !f.paused && { text: 'Pause', icon: 'pause', do: () => pauseFollow(f) },
+    unchosen(f) > 0 && { text: 'None of the new ones', icon: 'check', do: () => followDo({ do: 'seen', id }) },
     { text: 'Open its page', icon: 'open', now: true, do: () => window.open(f.link, '_blank', 'noopener') },
     null,
     { text: 'Stop following', icon: 'close', bad: true, do: () => unfollow(f) },

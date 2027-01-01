@@ -9,18 +9,24 @@ use std::{
 
 use anyhow::{Context, Result};
 use futures_util::TryFutureExt;
+use serde_json::Value;
 
-use super::{anim, model::Msg};
+use super::{
+    anim,
+    browse::Server,
+    model::{Model, Msg},
+    sound,
+};
 use crate::{
     browsers,
     connections::{Book, Connection},
     daemon::{
-        self, client,
+        self, client, inside,
         protocol::{Cmd, FileEntry, JobView, Request, Response},
     },
     fileserver,
     folders::{Folders, Listing, Private},
-    jobreq, mpv, paths, remote, sponsor,
+    follow, jobreq, mpv, paths, show, sponsor,
     store::{Job, JobOptions, JobType, Settings},
     urlname::{self, Look},
     webdav::{self, Client, Entry},
@@ -30,17 +36,54 @@ use crate::{
 pub enum Effect {
     /// Wait for the next animation frame.
     Tick,
+    /// All of these at once.
+    All(Vec<Self>),
     /// One command against several jobs.
     Jobs {
         cmd: Cmd,
         ids: Vec<String>,
-        purge: bool,
     },
-    /// Remove these with their files, for good.
-    ForGood(Vec<String>),
-    /// Start a download; `output` is still as typed.
-    Add(Request),
+    /// Take these off the list. With `sure`, files go for good if need be.
+    Remove {
+        ids: Vec<String>,
+        purge: bool,
+        torbox: bool,
+        sure: bool,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    NewLink {
+        id: String,
+        link: String,
+        sure: bool,
+    },
+    /// Put one in the queue before this one, or at the end.
+    Order {
+        id: String,
+        before: String,
+    },
+    /// Start downloads; `output` is still as typed.
+    Add(Vec<Request>),
+    Copy(String),
+    ShowFolder(Box<Job>),
+    /// A command, and what's to follow.
+    Call(Box<Request>, Told),
+    /// What's to follow from nothing else.
+    Then(After),
+    /// Something that may take a disk a moment, and what's to follow.
+    Work(Box<dyn FnOnce() -> After + Send>),
+    /// Something the page can ask too.
+    Web(Web),
+    Sound(sound::Do),
     Play(Box<JobView>),
+    /// One of a download's files, its main one without a name.
+    Film {
+        view: Option<Box<JobView>>,
+        job: String,
+        file: String,
+    },
     /// Stream a yt-dlp link without downloading it.
     PlayLink {
         link: String,
@@ -59,6 +102,60 @@ pub enum Effect {
     Ask(u64, Ask),
 }
 
+pub type After = Box<dyn FnOnce(&mut Model) -> Option<Effect> + Send>;
+
+/// What's done once it has answered a command.
+pub type Told = Box<dyn FnOnce(&mut Model, Result<Response>) -> Option<Effect> + Send>;
+
+/// What's done once the daemon has answered.
+pub type Then = Box<dyn FnOnce(&mut Model, Result<Value>) -> Option<Effect> + Send>;
+
+pub struct Web {
+    pub ask: inside::Ask,
+    /// It's asked a moment later.
+    pub after: Duration,
+    pub then: Then,
+}
+
+impl Web {
+    pub fn new(
+        method: &str,
+        path: impl Into<String>,
+        body: Value,
+        then: impl FnOnce(&mut Model, Result<Value>) -> Option<Effect> + Send + 'static,
+    ) -> Self {
+        let ask = inside::Ask { method: method.into(), path: path.into(), body, ..Default::default() };
+        Self { ask, after: Duration::ZERO, then: Box::new(then) }
+    }
+
+    pub fn get(path: impl Into<String>, then: impl FnOnce(&mut Model, Result<Value>) -> Option<Effect> + Send + 'static) -> Effect {
+        Effect::Web(Self::new("GET", path, Value::Null, then))
+    }
+
+    pub fn post(
+        path: impl Into<String>,
+        body: Value,
+        then: impl FnOnce(&mut Model, Result<Value>) -> Option<Effect> + Send + 'static,
+    ) -> Effect {
+        Effect::Web(Self::new("POST", path, body, then))
+    }
+
+    pub fn file(mut self, path: &str) -> Self {
+        self.ask.file = path.into();
+        self
+    }
+
+    pub fn after(self, after: Duration) -> Self {
+        Self { after, ..self }
+    }
+}
+
+impl From<Web> for Effect {
+    fn from(w: Web) -> Self {
+        Self::Web(w)
+    }
+}
+
 /// A question from a screen. Its [`Answer`] reaches that screen only if
 /// it's still open.
 pub enum Ask {
@@ -69,6 +166,8 @@ pub enum Ask {
     Settle(u64),
     /// What a link leads to.
     LookAtFile(String),
+    /// The same on an FTP or SFTP server, where it can be a folder.
+    LookAtServer(String),
     LookAtVideo {
         link: String,
         single: bool,
@@ -86,7 +185,8 @@ pub enum Ask {
         spec: String,
     },
     List {
-        client: Client,
+        at: Server,
+        /// What it's called.
         server: String,
         dir: String,
     },
@@ -108,6 +208,7 @@ pub enum Answer {
     Saved(Result<Settings>),
     Settled(u64),
     File { link: String, found: Result<Look> },
+    Server { link: String, found: Result<Value> },
     Video { link: String, single: bool, found: Result<Preview> },
     TorrentFiles { source: String, files: Result<(String, Vec<FileEntry>)> },
     JobFiles(Result<Response>),
@@ -125,26 +226,110 @@ const SETTLED: Duration = Duration::from_millis(450);
 const CONCURRENCY: i64 = 4;
 
 impl Effect {
+    /// None of them, the only one, or all of them.
+    pub fn all(mut all: Vec<Self>) -> Option<Self> {
+        if all.len() > 1 { Some(Self::All(all)) } else { all.pop() }
+    }
+
+    pub fn follow(ask: follow::Ask, then: impl FnOnce(&mut Model, Result<Response>) -> Option<Effect> + Send + 'static) -> Self {
+        Self::Call(Box::new(Request { follow: Some(ask), ..Request::new(Cmd::Follow) }), Box::new(then))
+    }
+
+    pub fn then(f: impl FnOnce(&mut Model) -> Option<Self> + Send + 'static) -> Self {
+        Self::Then(Box::new(f))
+    }
+
+    pub fn work<T: Send + 'static>(
+        f: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut Model, T) -> Option<Self> + Send + 'static,
+    ) -> Self {
+        Self::Work(Box::new(move || {
+            let found = f();
+            Box::new(move |m| then(m, found))
+        }))
+    }
+
+    /// Those that can run side by side.
+    pub fn each(self) -> Vec<Self> {
+        match self {
+            Self::All(all) => all.into_iter().flat_map(Self::each).collect(),
+            one => vec![one],
+        }
+    }
+
     pub async fn run(self) -> Msg {
         match self {
             Self::Tick => {
                 tokio::time::sleep(Duration::from_secs(1) / anim::FPS).await;
                 Msg::Tick
             }
-            Self::ForGood(ids) => remove(ids, true, true).await,
-            Self::Jobs { cmd: Cmd::Remove, ids, purge } => remove(ids, purge, false).await,
-            Self::Jobs { cmd, ids, purge } => {
+            // Their messages come from each of them: see `each`.
+            Self::All(_) => Msg::Say(String::new(), false),
+            Self::Remove { ids, purge, torbox, sure } => remove(ids, purge, torbox, sure).await,
+            Self::Rename { id, name } => told(client::call(Request { source: name, ..Request::job(Cmd::Rename, &id) }).await, "Renamed"),
+            Self::Order { id, before } => told(client::call(Request { source: before, ..Request::job(Cmd::Move, &id) }).await, ""),
+            Self::NewLink { id, link, sure } => {
+                match client::call(Request { source: link.clone(), sure, ..Request::job(Cmd::NewLink, &id) }).await {
+                    Err(e) if e.is::<client::Asks>() => {
+                        let why = e.to_string();
+                        Msg::Web(Box::new(move |m, _| m.ask_new_link(id, link, why)), Ok(Value::Null))
+                    }
+                    r => told(r, "It goes on from the new link"),
+                }
+            }
+            Self::Copy(text) => {
+                copy(&text);
+                Msg::Say(String::new(), false)
+            }
+            Self::ShowFolder(job) => {
+                let shown = tokio::task::spawn_blocking(move || if show::possible() { show::job(&job) } else { Err(no_folder(&job)) });
+                match shown.await.unwrap_or_else(|e| Err(e.into())) {
+                    Ok(()) => Msg::Say(String::new(), false),
+                    Err(e) => Msg::Say(format!("{e:#}"), true),
+                }
+            }
+            Self::Call(req, then) => {
+                let answer = client::ensure_running().and_then(|()| client::call(*req)).await;
+                Msg::Called(then, Box::new(answer))
+            }
+            Self::Then(f) => Msg::Then(f),
+            Self::Work(f) => match tokio::task::spawn_blocking(f).await {
+                Ok(then) => Msg::Then(then),
+                Err(e) => Msg::Say(e.to_string(), true),
+            },
+            Self::Web(w) => {
+                tokio::time::sleep(w.after).await;
+                let answer = client::ensure_running().and_then(|()| client::web(w.ask)).await;
+                Msg::Web(w.then, answer)
+            }
+            Self::Sound(what) => sound::run(what).await,
+            Self::Jobs { cmd, ids } => {
                 // One at a time: these are quick, and the first failure
                 // reported is then the first one on screen.
                 let (total, mut failed) = (ids.len(), vec![]);
                 for id in ids {
-                    if let Err(e) = client::call(Request { purge, ..Request::job(cmd, &id) }).await {
+                    if let Err(e) = client::call(Request::job(cmd, &id)).await {
                         failed.push(e);
                     }
                 }
                 Msg::JobsDone { cmd, total, failed }
             }
-            Self::Add(req) => Msg::Added(add(req).await),
+            Self::Add(all) => {
+                let n = all.len();
+                let mut first = Ok(());
+                for req in all {
+                    first = first.and(add(req).await);
+                }
+                Msg::Added(n, first)
+            }
+            // From where it was left.
+            Self::Film { view, job, file } => {
+                let parts = view.as_ref().and_then(|v| local_file(&v.job).map(|f| sponsor::kept(&v.job, &f))).unwrap_or_default();
+                let parts: Vec<_> = parts.into_iter().map(Into::into).collect();
+                let done = sound::film(&job, &file, &parts).await;
+                seen(&job).await;
+                Msg::Played { target: done.as_ref().map_or_else(|_| String::new(), |p| sound::title(p)), done: done.map(drop) }
+            }
             Self::Play(j) => {
                 let (target, done) = match target(&j).await {
                     Ok((target, auth)) => (target.clone(), start(&target, auth, &j).await),
@@ -208,10 +393,13 @@ impl Ask {
                 tokio::time::sleep(SETTLED).await;
                 Answer::Settled(n)
             }
-            Self::LookAtFile(link) => Answer::File {
-                found: if remote::is(&link) { remote::look_at_file(&link).await } else { urlname::look(&link, None).await },
-                link,
-            },
+            Self::LookAtFile(link) => Answer::File { found: urlname::look(&link, None).await, link },
+            Self::LookAtServer(link) => {
+                let body = serde_json::json!({ "type": "url", "links": [link] });
+                let ask = inside::Ask { method: "POST".into(), path: "/api/preview".into(), body, ..Default::default() };
+                let found = client::ensure_running().and_then(|()| client::web(ask)).await;
+                Answer::Server { link, found }
+            }
             Self::LookAtVideo { link, single } => {
                 let options = JobOptions { single, ..Default::default() };
                 Answer::Video {
@@ -235,8 +423,8 @@ impl Ask {
                 req.options.torrent_files = spec;
                 Answer::FilesSelected(client::call(req).await.map(drop))
             }
-            Self::List { client, server, dir } => {
-                let entries = client.list(&dir).await;
+            Self::List { at, server, dir } => {
+                let entries = at.list(&dir).await;
                 Answer::Listed { server, dir, entries }
             }
             Self::Serve(mut cfg) => {
@@ -271,6 +459,25 @@ async fn seen(id: &str) {
     let _ = client::call(Request::job(Cmd::Seen, id)).await;
 }
 
+fn told(r: Result<Response>, done: &str) -> Msg {
+    r.map_or_else(|e| Msg::Say(format!("{e:#}"), true), |_| Msg::Say(done.into(), false))
+}
+
+/// By way of the terminal, which has the clipboard of whoever looks at it,
+/// over ssh too.
+fn copy(text: &str) {
+    use base64::Engine;
+    use std::io::Write;
+    let text = base64::engine::general_purpose::STANDARD.encode(text);
+    let mut out = std::io::stdout().lock();
+    let _ = write!(out, "\x1b]52;c;{text}\x07").and_then(|()| out.flush());
+}
+
+/// Without a desktop, where it is has to do.
+fn no_folder(job: &Job) -> anyhow::Error {
+    anyhow::anyhow!("It’s in {}", super::words::saved_to(job))
+}
+
 async fn add(mut req: Request) -> Result<()> {
     client::ensure_running().await?;
     if req.output.is_empty() {
@@ -280,10 +487,10 @@ async fn add(mut req: Request) -> Result<()> {
 }
 
 /// What can't go to the bin is asked about once more.
-async fn remove(ids: Vec<String>, purge: bool, sure: bool) -> Msg {
+async fn remove(ids: Vec<String>, purge: bool, from_torbox: bool, sure: bool) -> Msg {
     let (total, mut failed, mut ask, mut why) = (ids.len(), vec![], vec![], String::new());
     for id in ids {
-        match client::call(Request { purge, sure, ..Request::job(Cmd::Remove, &id) }).await {
+        match client::call(Request { purge, from_torbox, sure, ..Request::job(Cmd::Remove, &id) }).await {
             Err(e) if e.is::<client::Asks>() => {
                 why = e.to_string();
                 ask.push(id);
@@ -292,7 +499,7 @@ async fn remove(ids: Vec<String>, purge: bool, sure: bool) -> Msg {
             Ok(_) => {}
         }
     }
-    if ask.is_empty() { Msg::JobsDone { cmd: Cmd::Remove, total, failed } } else { Msg::NoBin { ids: ask, why } }
+    if ask.is_empty() { Msg::JobsDone { cmd: Cmd::Remove, total, failed } } else { Msg::NoBin { ids: ask, torbox: from_torbox, why } }
 }
 
 /// Fills in what the command line would: what the download is called, and a

@@ -8,7 +8,7 @@ use super::{
     effects::Ask,
     input::Input,
     model::plain,
-    page::{Glass, Key, Page, Row, bold, moved, soft},
+    page::{Key, Page, Row, bold, dim, moved, soft},
     paint::{BAD, SOFT},
 };
 use crate::{
@@ -30,7 +30,14 @@ pub enum Use {
     /// Downloads go there from now on, unless it's the usual one again.
     Settings,
     Save,
+    /// A kind of file goes there.
+    Kind,
+    /// What a channel has goes there.
+    Follow,
     Share,
+    /// Send a file out of it.
+    Send,
+    Backup,
 }
 
 pub struct Chooser {
@@ -118,13 +125,13 @@ impl Chooser {
         // The first row is the folder itself, except among the places.
         let own = usize::from(!l.path.is_empty());
         match code {
-            KeyCode::Char('u') if self.what == Use::Settings => return Chosen::Folder(String::new()),
+            KeyCode::Char('u') if matches!(self.what, Use::Settings | Use::Kind) => return Chosen::Folder(String::new()),
             KeyCode::Char('n') if own == 1 => {
                 self.err.clear();
                 self.name = Some(Input::new(255, ""));
             }
             KeyCode::Enter | KeyCode::Char(' ') if own == 1 && self.cursor == 0 => {
-                if self.what != Use::Share && !l.writable {
+                if !matches!(self.what, Use::Share | Use::Send) && !l.writable {
                     self.err = "godl can’t save anything in this folder. Choose another one.".into();
                     return Chosen::Not;
                 }
@@ -150,27 +157,29 @@ impl Chooser {
     }
 
     pub fn draw(&self, page: &mut Page) {
-        page.text(bold(match self.what {
+        let title = match self.what {
             Use::Settings => "Where downloads go",
             Use::Save => "Where to save this one",
+            Use::Kind => "Where these go",
+            Use::Follow => "Where its videos go",
             Use::Share => "Which folder to share",
-        }));
+            Use::Send => "Send a whole folder",
+            Use::Backup => "Where to save the backup",
+        };
+        let free = self.at.as_ref().and_then(|l| l.free).map(|n| format!("{} free", format::bytes(n as i64)));
+        page.popup(title, free.unwrap_or_default());
         if self.typing() {
             page.keys(&[("enter", "make it"), ("esc", "cancel")]);
-        } else if self.what == Use::Settings {
+        } else if matches!(self.what, Use::Settings | Use::Kind) {
             page.keys(&[("enter", "open or use"), ("left", "up"), ("n", "new folder"), ("u", "the usual one"), ("esc", "cancel")]);
         } else {
             page.keys(&[("enter", "open or use"), ("left", "up"), ("n", "new folder"), ("esc", "cancel")]);
         }
-        let Some(l) = &self.at else {
-            page.note(BAD, &self.err);
-            return page.text("Opening…");
-        };
-        if !l.path.is_empty() {
-            let free = l.free.map_or_else(String::new, |n| format!("  {} free", format::bytes(n as i64)));
-            page.text(vec![format::shorten_home(&l.path).into(), soft(free)]);
-        }
         page.note(BAD, &self.err);
+        let Some(l) = &self.at else { return page.text("Opening…") };
+        if !l.path.is_empty() {
+            page.text(dim(format::shorten_home(&l.path)));
+        }
         page.note(SOFT, &l.note);
         if l.more {
             page.note(SOFT, "There are more than fit here. One that’s missing can be typed in.");
@@ -179,7 +188,7 @@ impl Chooser {
         if let Some(input) = &self.name {
             let mut line = vec![soft("New folder  ")];
             line.extend(input.spans(page.inner().saturating_sub(14).max(4)));
-            page.row(Row { left: line, ..Default::default() }.on(Glass::default()).here(true));
+            page.row(Row { left: line, here: true, ..Default::default() });
         }
         let own = usize::from(!l.path.is_empty());
         page.list(
@@ -188,11 +197,17 @@ impl Chooser {
             |_| 1,
             |i| {
                 let (name, right) = match i.checked_sub(own).map(|i| &l.folders[i]) {
-                    None if self.what == Use::Share => (bold("Share this folder"), ""),
-                    None => (bold("Save in this folder"), ""),
+                    None => {
+                        let this = match self.what {
+                            Use::Share => "Share this folder",
+                            Use::Send => "Send this folder",
+                            _ => "Save in this folder",
+                        };
+                        (bold(this), "")
+                    }
                     Some(f) => (format!("{}/", f.name).into(), if f.kind == Some(Kind::Drive) { "drive" } else { "" }),
                 };
-                vec![Row::new(" ".into(), vec![name], right).on(Glass::default()).here(!self.typing() && i == self.cursor)]
+                vec![Row { left: vec![name], right: vec![soft(right)], here: !self.typing() && i == self.cursor, ..Default::default() }]
             },
         );
     }

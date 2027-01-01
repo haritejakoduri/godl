@@ -148,7 +148,7 @@ impl Daemon {
             auto: true,
             // A file's name is for the server to say.
             title: if video { l.title } else { String::new() },
-            single: video && web.as_ref().is_some_and(social::in_list),
+            single: Some(video && web.as_ref().is_some_and(social::in_list)),
             links: vec![l.url],
             headers: Some(referrer).filter(|r| jobreq::is_web(r)).map(|r| format!("Referer: {r}")).into_iter().collect(),
             now,

@@ -5,7 +5,7 @@ use std::{fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::sort::{EntrySort, JobSort, Show};
+use super::sort::{EntrySort, JobSort, Part, Show};
 use crate::{connections::Book, paths};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -13,6 +13,7 @@ use crate::{connections::Book, paths};
 pub struct Kept {
     pub downloads: Downloads,
     pub folders: Folders,
+    pub library: Part,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

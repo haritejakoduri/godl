@@ -84,6 +84,45 @@ pub fn play_past(target: &str, auth: Option<&Auth>, parts: &[sponsor::Segment]) 
     launch(&exe, &args)
 }
 
+/// mpv itself, which can be talked to while it plays. VLC can't.
+pub fn found() -> Option<PathBuf> {
+    find().ok().filter(|(_, player)| *player == Player::Mpv).map(|(exe, _)| exe)
+}
+
+/// Plays a file from `at` on, in seconds, and says whether it can be talked
+/// to, at `ipc`.
+pub fn play_from(target: &str, parts: &[sponsor::Segment], at: f64, ipc: &str) -> Result<bool> {
+    let (exe, player) = find()?;
+    let mut args = skip_args(player, sponsor::chosen(), parts);
+    args.extend(match player {
+        Player::Mpv => vec![format!("--start={at:.1}"), format!("--input-ipc-server={ipc}")],
+        Player::Vlc => vec![format!("--start-time={at:.1}")],
+    });
+    args.push(target.into());
+    launch(&exe, &args).map(|()| player == Player::Mpv)
+}
+
+/// Plays a TV channel, with what its server wants to be told.
+pub fn play_channel(name: &str, url: &str, headers: &[String]) -> Result<()> {
+    let (exe, player) = find()?;
+    let mut args = match player {
+        Player::Mpv => vec![format!("--force-media-title={name}")],
+        Player::Vlc => vec![format!("--meta-title={name}")],
+    };
+    for h in headers {
+        let (what, value) = h.split_once(':').map(|(n, v)| (n.trim().to_lowercase(), v.trim())).unwrap_or_default();
+        args.extend(match (player, &what[..]) {
+            (_, "") => None,
+            (Player::Mpv, _) => Some(format!("--http-header-fields-append={h}")),
+            (Player::Vlc, "user-agent") => Some(format!("--http-user-agent={value}")),
+            (Player::Vlc, "referer") => Some(format!("--http-referrer={value}")),
+            _ => None,
+        });
+    }
+    args.extend(["--".into(), url.into()]);
+    launch(&exe, &args)
+}
+
 /// Has mpv skip sponsor parts, unless that's off. VLC has no way to.
 fn skip_args(player: Player, mode: sponsor::Mode, parts: &[sponsor::Segment]) -> Vec<String> {
     if player != Player::Mpv || mode == sponsor::Mode::Off { vec![] } else { sponsor::mpv_args(parts) }

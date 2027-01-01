@@ -13,6 +13,8 @@ use crate::{paths, store::nullable};
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     WebDav,
+    /// FTP, FTPS or SFTP, as its address says.
+    Ftp,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -352,8 +352,17 @@ pub fn space(dir: &Path) -> Option<Space> {
 #[cfg(test)]
 pub static PRETENDED: std::sync::Mutex<Vec<(PathBuf, Space)>> = std::sync::Mutex::new(vec![]);
 
-#[cfg(unix)]
 fn free(dir: &Path) -> Option<u64> {
+    Some(sizes(dir)?.0)
+}
+
+/// How much can still be saved there, and how much that disk holds.
+pub fn room(dir: &Path) -> Option<(u64, u64)> {
+    sizes(dir.ancestors().find(|d| d.exists())?)
+}
+
+#[cfg(unix)]
+fn sizes(dir: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let p = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     // SAFETY: the string is NUL-terminated, and the struct is plain numbers
@@ -362,12 +371,12 @@ fn free(dir: &Path) -> Option<u64> {
         let mut s: libc::statvfs = std::mem::zeroed();
         // The types differ from system to system.
         #[allow(clippy::unnecessary_cast)]
-        (libc::statvfs(p.as_ptr(), &mut s) == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+        (libc::statvfs(p.as_ptr(), &mut s) == 0).then(|| (s.f_bavail as u64 * s.f_frsize as u64, s.f_blocks as u64 * s.f_frsize as u64))
     }
 }
 #[cfg(windows)]
-fn free(dir: &Path) -> Option<u64> {
-    crate::windows::free_space(dir)
+fn sizes(dir: &Path) -> Option<(u64, u64)> {
+    crate::windows::disk_space(dir)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

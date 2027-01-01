@@ -144,14 +144,21 @@ pub async fn look(link: &str, keys: &Arc<Keys>) -> Result<Look> {
     tokio::time::timeout(LOOK_TIMEOUT, work).await.context("the server didn't answer")?
 }
 
-/// What a link to a file leads to, for the terminal.
-pub async fn look_at_file(link: &str) -> Result<crate::urlname::Look> {
-    match look(link, &Arc::new(Keys::own()?)).await {
-        Ok(Look::File(size)) => Ok(crate::urlname::Look { name: name(link), size, page: false, playlist: None }),
-        Ok(Look::Folder(..)) => bail!("it’s a folder; “godl url” and the page can download those"),
-        Err(e) if e.is::<NeedsLogin>() => bail!("{e}; put them in the link, as in ftp://name:password@server/file"),
-        Err(e) => Err(e),
-    }
+/// What's in one folder, counted from where `link` leads, as a WebDAV server
+/// would list it.
+pub async fn list(link: &str, dir: &str, keys: &Arc<Keys>) -> Result<Vec<crate::webdav::Entry>> {
+    let work = async {
+        let below = dir.trim_matches('/');
+        let all = Session::open(link, keys).await?.list(below).await?;
+        let entry = |e: session::Entry| crate::webdav::Entry {
+            path: format!("{dir}{}{}", e.name, if e.dir { "/" } else { "" }),
+            is_dir: e.dir,
+            size: Some(e.size).filter(|n| !e.dir && *n >= 0),
+            modified: None,
+        };
+        Ok(all.into_iter().map(entry).collect())
+    };
+    tokio::time::timeout(LOOK_TIMEOUT, work).await.context("the server didn't answer")?
 }
 
 /// The files of a folder, all of them.

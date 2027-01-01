@@ -1904,13 +1904,22 @@ const hostOf = (link) => { const m = /^(?:https?|ftps?|sftp):\/\/(?:[^@/]*@)?(?:
 // A link to one video that names the list it's in as well.
 const inList = (link) => /[?&]list=/.test(link) && (/[?&]v=/.test(link) || /^https?:\/\/(www\.)?youtu\.be\/\w/i.test(link));
 
+// An album's link is to any of its songs, and for all of them. godl goes by
+// the same where nobody chose.
+const isAlbum = (link) => /[?&]list=OLAK5uy_/.test(link);
+const wholeOf = (links) => {
+  const all = links.filter(inList), albums = all.filter(isAlbum).length;
+  return chosen.whole !== null ? chosen.whole : !albums ? false : albums === all.length ? true : null;
+};
+const onlyOne = () => (chosen.whole === null ? null : !chosen.whole);
+
 let kind = 'url';
 let kindChosen = false;   // by hand; until then the links decide
 // One that can't be had on an iPhone, unless the page itself is wanted.
 const isUnfit = (link) => onIphone() && !kindChosen && kindOf(link) === 'social';
 // One list of channels, which belongs in Watch, unless it's wanted as a file.
 const isChannels = (links) => links.length === 1 && !kindChosen && listOf(links[0]) === 'channels';
-const chosen = { preset: 'best', pieces: 4, whole: false, folder: '', via: '', start: '' };
+const chosen = { preset: 'best', pieces: 4, whole: null, folder: '', via: '', start: '' };
 
 // .torrent files handed over here. godl has them by now, under names of
 // its own making; what's shown is what they were called.
@@ -1989,7 +1998,7 @@ async function lookUp() {
   const all = newLinks(), link = all.length === 1 ? all[0] : '';
   // Not yet known to be what its address says.
   const unsure = !kindChosen && !playlists.has(link) && !!guessList(link), body = { type: kind, links: [withLogin(link)], auto: unsure, ...(kind === 'torrent' ? {} : headerFields()) };
-  if (kind === 'social') Object.assign(body, { cookies_from_browser: field('new-browser'), single: inList(link) && !chosen.whole });
+  if (kind === 'social') Object.assign(body, { cookies_from_browser: field('new-browser'), single: onlyOne() });
   const can = (isUnfit(link) && !unsure) || rangeIn(link) ? false : kind === 'torrent' ? isTorrent(link) : /^(https?|ftps?|sftp):\/\/[^/]+/i.test(link);
   const key = can ? JSON.stringify(body) : '';
   if (key === look.key) return;
@@ -2107,14 +2116,16 @@ function renderNew() {
       : links.length ? '' : KINDS[kind];
   renderLook();
 
-  $('f-list').hidden = !(kind === 'social' && one && inList(links[0]));
+  const many = links.length > 1;
+  $('f-list').hidden = !(links.some(inList) && (kind === 'social' || (mixed && n('social'))));
+  $('f-list').querySelector('legend').textContent = many ? 'Links to a video in a list' : 'This link is to a video in a list';
   // What the video doesn't have isn't offered.
   const lines = (of && kind === 'social' && of.lines) || 0;
   const have = state.info.presets.map((p) => p.name).filter((p) => !lines || p === 'worst' || !(parseInt(p, 10) >= lines));
   if (!have.includes(chosen.preset)) chosen.preset = 'best';
   $('f-quality').hidden = onIphone() || (!(some && kind === 'social') && !(mixed && n('social')));
   choices($('qualities'), have.map((p) => [p, p === 'best' && lines ? 'Best · ' + (LINES[lines] || lines + 'p') : QUALITY[p] || p]), chosen.preset, (v) => { chosen.preset = v; renderNew(); });
-  choices($('lists'), [[false, 'Only this video'], [true, 'The whole list']], chosen.whole, (v) => { chosen.whole = v; renderNew(); lookUp(); });
+  choices($('lists'), [[false, many ? 'Only the videos' : 'Only this video'], [true, many ? 'The whole lists' : 'The whole list']], wholeOf(links), (v) => { chosen.whole = v; renderNew(); lookUp(); });
   choices($('pieces'), [1, 4, 8, 16].map((v) => [v, String(v)]), chosen.pieces, (v) => { chosen.pieces = v; renderNew(); });
   $('f-pieces').hidden = !(some && kind === 'url' && !mixed) || !!(of && of.page) || unfit > 0 || channels;
   $('f-start').hidden = channels;
@@ -2331,7 +2342,7 @@ function newJobs(type, links) {
   const body = { type, links, auto: !kindChosen, output: bare ? dir + '/' : dir, rate: field('new-rate') };
   const at = startTime(chosen.start);
   Object.assign(body, { now: chosen.start === 'now', wifi: chosen.start === 'wifi', start_at: at ? Math.floor(at / 1000) : 0 });
-  if (type === 'social') Object.assign(body, { preset: chosen.preset, single: links.every(inList) && !chosen.whole });
+  if (type === 'social') Object.assign(body, { preset: chosen.preset, single: onlyOne() });
   if (type === 'torrent') Object.assign(body, { via: viaChoice(), torbox_only: onlyTorbox() });
   if (type !== kind) return body;
   const of = links.length === 1 && look.of;
@@ -2410,7 +2421,8 @@ $('new-form').addEventListener('submit', async (e) => {
   kindChosen = false;
   kind = 'url';
   $('new-sha').value = '';
-  chosen.whole = $('new-only').checked = false;
+  chosen.whole = null;
+  $('new-only').checked = false;
   const waits = (chosen.start || usualStart()) !== 'now';
   chosen.start = '';
   $('start-at').value = '';

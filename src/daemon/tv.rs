@@ -120,14 +120,17 @@ impl Daemon {
     }
 
     /// Records a channel until `until` in Unix time, or until it's stopped.
-    fn record(self: &Arc<Self>, id: i64, until: i64, title: &str, dir: &str) -> Result<Job> {
-        if let Some(j) = self.recordings()?.into_iter().find(|j| j.options.channel == id) {
+    /// With `from` it begins then, and now if that's 0.
+    fn record(self: &Arc<Self>, id: i64, from: i64, until: i64, title: &str, dir: &str) -> Result<Job> {
+        let same = |j: &Job| j.options.channel == id && if from > 0 { j.options.start_at == from } else { begun(j) };
+        if let Some(j) = self.recordings()?.into_iter().find(same) {
             return Ok(j);
         }
         let name = self.tv.list.channel(id)?.name;
         let dir = if dir.trim().is_empty() { self.downloads()? } else { dir.trim().into() };
         let title = if title.is_empty() { name.clone() } else { format!("{name} - {title}") };
-        let title = file_name(&format!("{title} {}", Local::now().format("%Y-%m-%d %H.%M")));
+        let at = DateTime::from_timestamp(from, 0).filter(|_| from > 0).map_or_else(Local::now, |t| t.with_timezone(&Local));
+        let title = file_name(&format!("{title} {}", at.format("%Y-%m-%d %H.%M")));
         // Where it will be, for what's there to be known.
         let named = |n: usize| {
             let name = if n < 2 { format!("{title}.mp4") } else { format!("{title} ({n}).mp4") };
@@ -137,11 +140,13 @@ impl Daemon {
         };
         let free = |j: &Job| !FsPath::new(&j.output).exists() && !unfinished(j).exists();
         let output = disk::wait(|| (1..).map(named).find(free)).expect("some number is free").output;
-        let options = JobOptions { channel: id, until, title: name.clone(), ..Default::default() };
+        let options = JobOptions { channel: id, until, start_at: from, title: name.clone(), ..Default::default() };
         let req = Request { source: format!("tv:{name}"), output, options, ..Request::new(Cmd::AddUrl) };
         let job = self.create_job(JobType::Url, req)?;
         // The programme won't wait for its turn.
-        self.start_now(&job.id);
+        if from == 0 {
+            self.start_now(&job.id);
+        }
         self.job(&job.id)
     }
 
@@ -149,7 +154,7 @@ impl Daemon {
     /// what there is. The channel breaking off is no reason to end.
     pub(super) async fn run_recording(self: &Arc<Self>, j: &Job, rt: &Arc<Runtime>) -> Result<()> {
         let part = unfinished(j);
-        let began = j.created_at.timestamp();
+        let began = j.created_at.timestamp().max(j.options.start_at);
         let until = if j.options.until > 0 { j.options.until } else { began + LONGEST };
         rt.set_phase(if j.options.until > 0 { format!("recording until {}", clock(until)) } else { "recording".into() });
         if let Some(dir) = part.parent() {
@@ -193,7 +198,10 @@ impl Daemon {
         }
         if had == 0 {
             disk::wait(|| std::fs::remove_file(&part)).ok();
-            return Err(why.unwrap_or_else(|| crate::canceled::Canceled.into()));
+            let late = || {
+                if rt.cancel.is_cancelled() { crate::canceled::Canceled.into() } else { anyhow!("it was over before godl could record it") }
+            };
+            return Err(why.unwrap_or_else(late));
         }
         rt.set_phase("saving the recording");
         self.close(j, &part).await?;
@@ -284,10 +292,21 @@ fn done() -> Reply {
     Ok(answer(json!({ "ok": true })))
 }
 
+fn begun(j: &Job) -> bool {
+    j.status == JobStatus::Active || j.options.start_at <= now()
+}
+
+/// Those that are going to be recorded.
+fn planned(d: &Daemon) -> Value {
+    let all = d.recordings().unwrap_or_default();
+    let it = |j: &Job| json!({ "job": j.id, "channel": j.options.channel, "start": j.options.start_at, "end": j.options.until });
+    all.iter().filter(|j| !begun(j)).map(it).collect()
+}
+
 /// Which job records which channel.
 fn recording(d: &Daemon) -> Value {
     let all = d.recordings().unwrap_or_default();
-    all.iter().map(|j| (j.options.channel.to_string(), json!(j.id))).collect::<serde_json::Map<_, _>>().into()
+    all.iter().filter(|j| begun(j)).map(|j| (j.options.channel.to_string(), json!(j.id))).collect::<serde_json::Map<_, _>>().into()
 }
 
 /// All that the page needs to begin with. Asking is also what keeps the
@@ -296,7 +315,7 @@ async fn overview(State(d): This) -> Reply {
     let tv = &d.tv.list;
     let mut lists = disk::wait(|| tv.lists()).or_status(INTERNAL)?;
     if lists.is_empty() {
-        return Ok(answer(json!({ "lists": [], "total": 0, "starred": 0, "groups": [], "picks": [], "recording": {} })));
+        return Ok(answer(json!({ "lists": [], "total": 0, "starred": 0, "groups": [], "picks": [], "recording": {}, "planned": [] })));
     }
     tv.refresh(None).or_status(INTERNAL)?;
     let all = disk::wait(|| {
@@ -304,7 +323,7 @@ async fn overview(State(d): This) -> Reply {
         let total = tv.channels(&Which::default(), 0, 1, None)?.0;
         anyhow::Ok(json!({
             "lists": lists, "total": total, "starred": tv.starred()?, "groups": tv.groups()?, "picks": tv.picks(8)?,
-            "recording": recording(&d),
+            "recording": recording(&d), "planned": planned(&d),
         }))
     });
     Ok(answer(all.or_status(INTERNAL)?))
@@ -431,6 +450,10 @@ struct Record {
     /// Only to the end of what's on. Otherwise it goes on until it's
     /// stopped, as a job is: by pausing it.
     programme: bool,
+    /// Or from then until then, in Unix time, and what that's called.
+    from: i64,
+    until: i64,
+    title: String,
     #[serde(deserialize_with = "nullable")]
     output: String,
 }
@@ -438,9 +461,16 @@ struct Record {
 async fn record(State(d): This, Input(r): Input<Record>) -> Reply {
     crate::process::possible().or_status(BAD_REQUEST)?;
     let start = || {
+        if r.until > 0 {
+            if r.until <= now().max(r.from) {
+                bail!("that’s over already");
+            }
+            let from = if r.from > now() { r.from } else { 0 };
+            return d.record(r.channel, from, r.until, &r.title, &r.output);
+        }
         let on = d.tv.list.channel(r.channel)?.shows.into_iter().next().filter(|s| s.start <= now());
         let until = on.as_ref().filter(|_| r.programme).map_or(0, |s| s.end + EXTRA);
-        d.record(r.channel, until, on.map(|s| s.title).as_deref().unwrap_or_default(), &r.output)
+        d.record(r.channel, 0, until, on.map(|s| s.title).as_deref().unwrap_or_default(), &r.output)
     };
     let job = start().or_status(BAD_REQUEST)?;
     Ok(answer(json!({ "job": job.id, "until": job.options.until })))

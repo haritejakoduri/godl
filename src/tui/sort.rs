@@ -99,6 +99,31 @@ impl Show {
     }
 }
 
+/// Which part of the library is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Part {
+    #[default]
+    All,
+    Unfinished,
+    Films,
+    Series,
+    Music,
+    Channels,
+}
+
+impl Part {
+    const ALL: [Self; 6] = [Self::All, Self::Unfinished, Self::Films, Self::Series, Self::Music, Self::Channels];
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    /// What comes after "only".
+    pub fn name(self) -> &'static str {
+        ["", "what you haven’t finished", "films", "series", "music", "channels"][self as usize]
+    }
+}
+
 /// How a list is narrowed down and sorted, if it's not as usual.
 pub fn said(only: &str, by: Option<&str>, reversed: bool) -> Option<String> {
     let only = (!only.is_empty()).then(|| format!("only {only}"));

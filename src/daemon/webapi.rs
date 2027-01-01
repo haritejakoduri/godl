@@ -416,8 +416,8 @@ pub(super) struct AddForm {
     pub preset: String,
     pub format: String,
     pub cookies_from_browser: String,
-    /// Not the list that a video is in.
-    pub single: bool,
+    /// Not the list that a video is in. Without it each link tells.
+    pub single: Option<bool>,
     /// What the page was told one link leads to, so that it needn't be
     /// found out again.
     pub title: String,
@@ -578,9 +578,9 @@ impl AddForm {
                 }
                 let (mut options, _) = self.headers()?;
                 options.cookies_from_browser = self.cookies_from_browser.trim().into();
-                options.single = self.single;
+                let alone = if self.pictures { Some(true) } else { self.single };
                 if self.pictures {
-                    (options.pictures, options.chosen, options.single) = (true, self.chosen, true);
+                    (options.pictures, options.chosen) = (true, self.chosen);
                 } else if links.len() == 1 {
                     options.part = self.part;
                     options.song = self.song.filter(|s| *s != Song::default());
@@ -591,7 +591,11 @@ impl AddForm {
                 let output = jobreq::output_path(output, "")?;
                 folders::prepare(std::path::Path::new(&output))?;
                 let outputs = vec![output; links.len()];
-                Ok(each(links, outputs, Request { format, ..like(Cmd::AddSocial, options) }))
+                let mut all = each(links, outputs, Request { format, ..like(Cmd::AddSocial, options) });
+                for r in &mut all {
+                    r.options.single = alone.unwrap_or_else(|| social::is_for_one(&r.source));
+                }
+                Ok(all)
             }
             "torrent" => {
                 Selection::parse(&self.torrent_files)?;
@@ -673,7 +677,7 @@ async fn preview(State(w): This, Input(form): Input<AddForm>) -> Reply {
         return Ok(json(urlname::look(link, Some(&set)).await.or_status(BAD_GATEWAY)?));
     }
     options.cookies_from_browser = form.cookies_from_browser.trim().into();
-    options.single = form.single;
+    options.single = form.single.unwrap_or_else(|| social::is_for_one(link));
     Ok(json(look_at_video(link, &w.d.signed_in(&options), true).await.or_status(BAD_GATEWAY)?))
 }
 

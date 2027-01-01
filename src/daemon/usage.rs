@@ -84,6 +84,13 @@ impl Daemon {
         }
     }
 
+    /// What has come today.
+    pub(super) fn today(&self) -> i64 {
+        let day = Local::now().date_naive();
+        let noted = self.store.usage(day).unwrap_or_default();
+        noted.iter().map(|(_, n)| n).sum::<i64>() + self.usage.0.load(Relaxed)
+    }
+
     pub(super) fn usage(&self) -> Result<(Vec<Span>, Vec<Span>)> {
         self.save_usage();
         let today = Local::now().date_naive();

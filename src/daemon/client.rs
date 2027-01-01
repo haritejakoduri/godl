@@ -9,6 +9,7 @@ use tokio::{
 };
 
 use super::{
+    inside::{Also, Ask},
     ipc::{self, Conn},
     protocol::{Cmd, JobView, Kind, Request, Response},
 };
@@ -194,6 +195,11 @@ pub async fn call(req: Request) -> Result<Response> {
     Connection::open(&req).await?.answer().await
 }
 
+/// Asks what the page can ask, and returns what it would be told.
+pub async fn web(ask: Ask) -> Result<serde_json::Value> {
+    Ok(call(Request { web: Some(ask), ..Request::new(Cmd::Web) }).await?.web.unwrap_or_default())
+}
+
 /// A yt-dlp job just started, and its output as it runs.
 pub struct SocialJob {
     pub job: JobView,
@@ -221,7 +227,7 @@ impl SocialJob {
 }
 
 pub enum Update {
-    Jobs(Vec<JobView>),
+    Jobs(Vec<JobView>, Also),
     /// The connection dropped, or couldn't be made; another attempt
     /// follows by itself.
     Lost(String),
@@ -258,7 +264,7 @@ async fn forward(tx: &mpsc::Sender<Update>, backoff: &mut Duration) -> anyhow::E
         match conn.read().await {
             Ok(Some(r)) => {
                 *backoff = Duration::from_millis(500);
-                let _ = tx.send(Update::Jobs(r.jobs)).await;
+                let _ = tx.send(Update::Jobs(r.jobs, r.also.unwrap_or_default())).await;
             }
             Ok(None) => return anyhow!("the daemon hung up"),
             Err(e) => return e,

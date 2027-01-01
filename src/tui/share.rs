@@ -6,13 +6,15 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::text::Line;
 
 use super::{
-    effects::Ask,
+    effects::{Ask, Effect},
     folders::Use,
     form::{Field, Form, Pressed, Value},
+    list::fact,
     model::{Next, plain},
-    page::{Key, Page, bold, soft},
+    page::{Key, Page, bold, dim, soft},
     paint::{BAD, SOFT},
 };
 use crate::{
@@ -24,10 +26,9 @@ use crate::{
 pub const KEYS: &[Key] = &[
     ("enter", "Change it, switch it, or press it"),
     ("left right", "Go through what can be picked"),
-    ("f", "Go through your folders, on “Folder”"),
+    ("c", "Copy its address"),
     ("x", "Stop sharing"),
-    ("1-4", "Downloads, Servers, Share, Settings (or tab)"),
-    ("q", "Quit, which ends the sharing"),
+    ("esc", "Back; it stays open until godl’s terminal is closed"),
 ];
 
 pub const DIR: usize = 0;
@@ -104,29 +105,48 @@ impl Sharing {
         Some(Some(paths::base_name(&root)).filter(|n| !n.is_empty()).unwrap_or(root))
     }
 
-    pub fn key(&mut self, k: KeyEvent) -> Next {
+    /// Whether it's only being filled in.
+    /// Whether it's being filled in.
+    pub fn typed(&self) -> bool {
+        matches!(self.state, State::Closed)
+    }
+
+    pub fn closed(&self) -> bool {
+        !matches!(self.state, State::Open(_))
+    }
+
+    pub fn stop(&mut self) {
+        self.state = State::Closed;
+    }
+
+    /// `None` leads back to the rest.
+    pub fn key(&mut self, k: KeyEvent) -> Option<Next> {
         let pressed = match &mut self.state {
-            State::Starting => return if k.code == KeyCode::Esc { Next::close() } else { Next::Stay },
+            State::Starting => return if k.code == KeyCode::Esc { None } else { Some(Next::Stay) },
             State::Open(open) => {
                 let stop = open.form.fields.len() - 1;
                 match (plain(k), open.form.key(k)) {
                     (KeyCode::Char('x'), _) => self.state = State::Closed,
+                    (KeyCode::Char('c'), _) => {
+                        let url = open.urls[open.form.picked(NOW_AT)].clone();
+                        return Some(Next::Run("Address copied".into(), Effect::Copy(url)));
+                    }
                     (_, Pressed::Go(i)) if i == stop => self.state = State::Closed,
-                    (_, Pressed::Go(NOW_DIR)) => return Next::Choose(Use::Share, paths::to_string(&open.share.root())),
+                    (_, Pressed::Go(NOW_DIR)) => return Some(Next::Choose(Use::Share, paths::to_string(&open.share.root()))),
                     (_, Pressed::Changed(NOW_WRITE)) => open.share.allow_write(open.form.on(NOW_WRITE)),
-                    (_, Pressed::Close) => return Next::close(),
+                    (_, Pressed::Close) => return None,
                     _ => {}
                 }
-                return Next::Stay;
+                return (!self.closed()).then_some(Next::Stay);
             }
             State::Closed if !self.form.typing() && self.form.cursor == DIR && plain(k) == KeyCode::Char('f') => {
-                return Next::Choose(Use::Share, self.form.text(DIR).trim().into());
+                return Some(Next::Choose(Use::Share, self.form.text(DIR).trim().into()));
             }
             State::Closed => self.form.key(k),
         };
         match pressed {
             Pressed::Nothing => {}
-            Pressed::Close => return Next::close(),
+            Pressed::Close => return None,
             Pressed::Changed(_) => {
                 let who = self.form.picked(WHO);
                 self.form.fields[WHO].help = match who {
@@ -138,9 +158,9 @@ impl Sharing {
                     self.form.fields[i].shown = who == LOCKED;
                 }
             }
-            Pressed::Go(_) => return self.start(false).map_or(Next::Stay, Next::Ask),
+            Pressed::Go(_) => return Some(self.start(false).map_or(Next::Stay, Next::Ask)),
         }
-        Next::Stay
+        Some(Next::Stay)
     }
 
     /// `whole` is for a whole drive or home folder, once that's confirmed.
@@ -226,13 +246,11 @@ impl Sharing {
 
     pub fn draw(&self, page: &mut Page) {
         if let State::Open(open) = &self.state {
-            page.keys(&[("enter", "change"), ("x", "stop sharing"), ("?", "help"), ("esc", "back")]);
+            page.keys(&[("c", "copy address"), ("enter", "change"), ("x", "stop"), ("?", "help"), ("esc", "back, it stays open")]);
             return open.draw(page, &self.what().unwrap_or_default());
         }
-        page.keys(&[("enter", "change"), ("?", "help"), ("q", "quit")]);
-        page.text(bold("Share a folder"));
-        page.text(soft("A phone or another computer on your network can open it with its camera, or by typing in an address."));
-        page.gap();
+        page.popup("Share a folder", "to devices on your network");
+        page.keys(&[("enter", "change"), ("f", "go through folders"), ("tab", "next"), ("esc", "back")]);
         if matches!(self.state, State::Starting) {
             return page.text("Starting…");
         }
@@ -264,29 +282,42 @@ impl Open {
     fn draw(&self, page: &mut Page, name: &str) {
         let (s, url) = (&self.share, &self.urls[self.form.picked(NOW_AT)]);
         let near = !local(url);
+        page.title(format!("Sharing {name}"), if near { "open to your network" } else { "on this computer only" });
+        let mut about: Vec<Line> = vec![fact("as a drive", format!("{}/dav/ (WebDAV)", short(url)))];
+        about.push(fact("others can", if s.allows_write() { "add, change and delete" } else { "look and copy" }));
+        about.push(soft("It ends when you quit this terminal.").into());
+        if s.tls {
+            about.push(soft("Browsers warn about the certificate, because godl made it itself.").into());
+        }
+        // The code comes first where there isn't room for both.
         let code = near && page.code(qr::lines(&s.link(url)));
-        let says = match (near, code) {
-            (false, _) => " is open on this computer only.",
-            (_, true) => " is open to your network. Point another phone’s camera here.",
-            _ => " is open to your network.",
+        let about = if code {
+            about
+        } else {
+            page.aside("Good to know", about);
+            vec![]
         };
-        page.text(vec![bold(format!("“{name}”")), says.into()]);
-        page.gap();
-        page.text(vec![soft("Address   "), bold(short(url).to_string())]);
-        if !s.password.is_empty() {
-            page.text(vec![soft("Password  "), bold(s.password.clone())]);
-            page.text(vec![soft("Username  "), if s.username.is_empty() { "any will do".into() } else { bold(s.username.clone()) }]);
+        if code {
+            page.text(soft("Point a phone’s camera at it to open the folder."));
+            page.gap();
+        }
+        page.text(vec![dim("Address   "), bold(short(url).to_string())]);
+        if s.password.is_empty() {
+            page.text(vec![dim("Password  "), soft("none is needed")]);
+        } else {
+            page.text(vec![dim("Password  "), bold(s.password.clone())]);
+            page.text(vec![dim("Username  "), if s.username.is_empty() { soft("any will do") } else { bold(s.username.clone()) }]);
         }
         page.gap();
         self.form.draw(page);
-        page.gap();
-        page.text(soft(if s.allows_write() { "They can change this folder." } else { "They can only look and copy." }));
-        if s.password.is_empty() {
-            page.text(soft("No password is needed."));
-        }
-        page.text(soft(format!("As a drive, it’s {}/dav/ (WebDAV).", short(url))));
-        if s.tls {
-            page.text(soft("Browsers warn about the certificate, because godl made it itself."));
+        if code {
+            page.gap();
+            for line in about {
+                // Not at the cost of what's above.
+                if page.room() > 2 {
+                    page.text(line);
+                }
+            }
         }
         if near && !code {
             page.note(SOFT, "In a larger window there’s a code here for a phone’s camera.");

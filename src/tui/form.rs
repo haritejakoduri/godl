@@ -9,8 +9,8 @@ use unicode_width::UnicodeWidthStr;
 use super::{
     input::Input,
     model::plain,
-    page::{Glass, Page, Row, bold, cut, moved, pill, soft},
-    paint::{BAD, SOFT},
+    page::{Page, Row, cut, moved, pill, soft},
+    paint::{BAD, DIM, GOOD},
 };
 
 pub enum Value {
@@ -67,6 +67,10 @@ impl Field {
 
     pub fn empty(self, empty: impl Into<String>) -> Self {
         Self { empty: empty.into(), ..self }
+    }
+
+    pub fn set_empty(&mut self, empty: &str) {
+        self.empty = empty.into();
     }
 
     pub fn under(self, heading: &'static str) -> Self {
@@ -221,45 +225,62 @@ impl Form {
     }
 
     pub fn draw(&self, page: &mut Page) {
+        self.draw_if(page, true);
+    }
+
+    /// With `on`, keys go to it, and not to what's above it.
+    pub fn draw_if(&self, page: &mut Page, on: bool) {
         let shown = || self.fields.iter().enumerate().filter(|(_, f)| f.shown);
         let plain = |f: &&Field| !matches!(f.value, Value::Button { .. });
-        // Usually they line up with what's in a tall glass.
-        let (mark, inner) = if page.narrow() { (None, page.inner() + 3) } else { (Some(Span::default()), page.inner()) };
-        let wide = shown().map(|(_, f)| f).filter(plain).map(|f| f.label.width()).max().unwrap_or(0).min(inner.saturating_sub(7)) + 2;
-        let room = inner.saturating_sub(wide).max(4);
-        let tall = page.height >= 30;
+        let wide =
+            shown().map(|(_, f)| f).filter(plain).map(|f| f.label.width()).max().unwrap_or(0).min(page.inner().saturating_sub(7)) + 3;
+        let room = page.inner().saturating_sub(wide).max(4);
+        let mut buttons = false;
         for (i, f) in shown() {
             if !f.heading.is_empty() {
                 page.heading(f.heading);
             }
-            let here = i == self.cursor;
+            let here = on && i == self.cursor;
             if let Value::Button { main } = f.value {
-                if tall {
+                if !std::mem::replace(&mut buttons, true) {
                     page.gap();
                 }
-                let glass = Glass { water: 0.0..f64::from(u8::from(main)), tall, ..Default::default() };
-                page.row(Row { left: vec![bold(f.label.clone())], mark: mark.clone(), ..Default::default() }.on(glass).here(here));
+                page.row(Row { left: vec![f.label.clone().into()], button: Some(main), here, ..Default::default() });
+            } else {
+                let label = cut(&f.label, wide - 1);
+                let mut line = vec![format!("{label}{}", " ".repeat(wide - label.width())).into()];
+                line.extend(self.value(f, here, room));
+                page.row(Row { left: line, here, ..Default::default() });
+            }
+            if !here {
                 continue;
             }
-            let label = cut(&f.label, wide - 1);
-            let mut line = vec![format!("{label}{}", " ".repeat(wide - label.width())).into()];
-            match (&f.value, &self.editing) {
-                (_, Some(input)) if here => line.extend(input.spans(room)),
-                (Value::Text(s) | Value::More(s), _) if s.is_empty() => line.push(soft(cut(&f.empty, room))),
-                (Value::Text(s) | Value::More(s), _) => line.push(cut(s, room).into()),
-                (Value::Secret(s), _) => line.push("•".repeat(s.chars().count().min(room)).into()),
-                (Value::Kept { saved, .. }, _) => line.push(if *saved { "Saved".into() } else { soft("None") }),
-                (Value::Toggle(on), _) => line.push(if *on { pill("on", true) } else { pill("off", false) }),
-                (Value::Choice(options, at), _) => line.extend(choice(options, *at, room)),
-                (Value::Button { .. }, _) => {}
+            if !self.err.is_empty() {
+                page.below(BAD, &self.err);
+            } else if !self.said.is_empty() {
+                page.below(GOOD, self.said);
+            } else if !f.help.is_empty() && !page.explain(&f.label, f.help) {
+                page.below(DIM, f.help);
             }
-            page.row(Row { left: line, mark: mark.clone(), ..Default::default() }.on(Glass::default()).here(here));
         }
-        match &self.fields[self.cursor] {
-            _ if !self.err.is_empty() => page.note(BAD, &self.err),
-            _ if !self.said.is_empty() => page.note(SOFT, self.said),
-            f => page.note(SOFT, f.help),
-        }
+    }
+
+    fn value(&self, f: &Field, here: bool, room: usize) -> Vec<Span<'static>> {
+        vec![match (&f.value, &self.editing) {
+            (_, Some(input)) if here => return input.spans(room),
+            (Value::Choice(options, at), _) => return choice(options, *at, room),
+            (Value::Text(s), _) if s.is_empty() => soft(cut(&f.empty, room)),
+            (Value::Text(s), _) => cut(s, room).into(),
+            (Value::More(s), _) if s.is_empty() && f.empty == "▾" => soft("▾"),
+            (Value::More(s), _) if s.is_empty() => soft(format!("{} ▸", cut(&f.empty, room - 2)).trim_start().to_string()),
+            (Value::More(s), _) => format!("{} ▸", cut(s, room - 2)).into(),
+            (Value::Secret(s), _) => "•".repeat(s.chars().count().min(room)).into(),
+            (Value::Kept { saved: true, .. }, _) => "saved".into(),
+            (Value::Kept { .. }, _) => soft("none"),
+            (Value::Toggle(true), _) => "on".into(),
+            (Value::Toggle(false), _) => soft("off"),
+            (Value::Button { .. }, _) => return vec![],
+        }]
     }
 }
 

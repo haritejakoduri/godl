@@ -238,7 +238,7 @@ onJob.push((body, links) => {
 // Says which of them there were before. They can be had again all the same.
 async function askHad(links) {
   const some = links.filter((l) => /^https?:/i.test(l) && (kindChosen ? kind : kindOf(l)) === 'social');
-  const body = { links: some, preset: chosen.preset, pictures: S.how === 'photos', single: some.length > 0 && some.every(inList) && !chosen.whole };
+  const body = { links: some, preset: chosen.preset, pictures: S.how === 'photos', single: onlyOne() };
   const key = some.length && kind === 'social' && !partIs() ? JSON.stringify(body) : '';
   if (S.had === key) return;
   S.had = key;

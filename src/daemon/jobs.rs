@@ -60,6 +60,10 @@ impl Daemon {
         j.options.only_new |= kind == JobType::Social && super::pace::is_list(&j);
         self.sort(&mut j, &self.settings());
         self.store.create_job(&mut j)?;
+        // Whoever minds the time may be asleep for longer than that.
+        if j.options.start_at > 0 {
+            self.look_at_held();
+        }
         Ok(j)
     }
 

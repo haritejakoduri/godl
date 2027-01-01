@@ -142,6 +142,7 @@ impl Daemon {
         self.remember(&job);
         if job.status == JobStatus::Completed {
             self.library.changed();
+            self.send_new(&job);
         }
         if job.options.again {
             self.try_later();
@@ -367,9 +368,15 @@ impl Daemon {
     pub(super) async fn remove_if(&self, id: &str, purge: bool, sure: bool, from_torbox: bool) -> Result<Job> {
         self.job(id)?;
         self.halt(id).await;
+        let waited = self.let_telegram_go(id).await;
         let job = self.job(id)?;
-        if purge {
-            disk::wait(|| self.put_away(&job, sure))?;
+        if purge && let Err(e) = disk::wait(|| self.put_away(&job, sure)) {
+            // It stays, and is to be sent like before.
+            if waited.is_some() {
+                self.store.modify_job(id, |j| j.options.telegram = waited)?;
+                self.telegram.look();
+            }
+            return Err(e);
         }
         // Only now: the user may have been asked about the files, and said no.
         let job = if from_torbox { self.delete_from_torbox(&job).await? } else { job };
@@ -424,6 +431,7 @@ pub(super) fn start_over(job: &mut Job) {
     job.options.unpacking = false;
     job.options.unpacked.clear();
     job.options.note.clear();
+    job.options.telegram = None;
     job.options.missing.clear();
     job.options.only_missing = false;
     if job.kind == JobType::WebDav {

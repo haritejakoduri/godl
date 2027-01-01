@@ -157,6 +157,9 @@ pub struct Set {
     /// Whether to tell me when there's a new one: yes or no
     #[arg(long, value_name = "YES|NO", value_parser = yes)]
     tell: Option<bool>,
+    /// Whether they may go to my Telegram by themselves: yes or no
+    #[arg(long, value_name = "YES|NO", value_parser = yes)]
+    telegram: Option<bool>,
     /// Save its videos in this folder from now on, or with "" where downloads go
     #[arg(short, long)]
     output: Option<String>,
@@ -262,7 +265,16 @@ impl Action {
                 let some = !(s.quality.preset.is_empty() && s.quality.format.is_empty());
                 let format = if some { Some(s.quality.selector()?) } else { None };
                 let output = s.output.map(|o| paths::resolve_output(&o)).transpose()?;
-                let to = Change { auto: s.download, format, keep: s.keep, tell: s.tell, output, with: s.with, without: s.without };
+                let to = Change {
+                    auto: s.download,
+                    format,
+                    keep: s.keep,
+                    tell: s.tell,
+                    output,
+                    telegram: s.telegram,
+                    with: s.with,
+                    without: s.without,
+                };
                 if to == Change::default() {
                     bail!("say what to change, such as -p 720p or --keep 10");
                 }

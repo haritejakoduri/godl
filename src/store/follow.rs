@@ -37,6 +37,8 @@ pub struct Follow {
     pub error: String,
     pub feed: Feed,
     pub pause: Pause,
+    /// Whether its videos may go to the user's Telegram by themselves.
+    pub telegram: bool,
 }
 
 /// Whether it's paused, and what's left to do about a pause that's over.
@@ -175,17 +177,21 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             UNIQUE (follow, id)
         );",
     )?;
-    for (table, column, def) in [("follows", "feed", "'{}'"), ("follow_videos", "about", "'{}'"), ("follows", "pause", "'{}'")] {
+    for (table, column, def) in [
+        ("follows", "feed", "TEXT NOT NULL DEFAULT '{}'"),
+        ("follow_videos", "about", "TEXT NOT NULL DEFAULT '{}'"),
+        ("follows", "pause", "TEXT NOT NULL DEFAULT '{}'"),
+        ("follows", "telegram", "INTEGER NOT NULL DEFAULT 1"),
+    ] {
         let there = db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?")?.exists([table, column])?;
         if !there {
-            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT {def}"))?;
+            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}"))?;
         }
     }
     Ok(())
 }
 
-const COLUMNS: &str =
-    "id, link, name, playlist, picture, auto, format, keep, tell, output, options, created, checked, due, fails, error, feed, pause";
+const COLUMNS: &str = "id, link, name, playlist, picture, auto, format, keep, tell, output, options, created, checked, due, fails, error, feed, pause, telegram";
 const VIDEO_COLUMNS: &str = "n, id, link, title, duration, found, seen, job, kept, about";
 
 fn follow(r: &Row) -> rusqlite::Result<Follow> {
@@ -209,6 +215,7 @@ fn follow(r: &Row) -> rusqlite::Result<Follow> {
         error: r.get(15)?,
         feed: serde_json::from_str(&feed).unwrap_or_default(),
         pause: serde_json::from_str(&pause).unwrap_or_default(),
+        telegram: r.get(18)?,
     })
 }
 
@@ -241,11 +248,11 @@ fn write(db: &Connection, f: &Follow) -> Result<()> {
     // In place, or it'd move to the end.
     db.execute(
         &format!(
-            "INSERT INTO follows ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            "INSERT INTO follows ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                  link=excluded.link, name=excluded.name, playlist=excluded.playlist, picture=excluded.picture, auto=excluded.auto,
                  format=excluded.format, keep=excluded.keep, tell=excluded.tell, output=excluded.output, options=excluded.options,
                  checked=excluded.checked, due=excluded.due, fails=excluded.fails, error=excluded.error, feed=excluded.feed,
-                 pause=excluded.pause"
+                 pause=excluded.pause, telegram=excluded.telegram"
         ),
         params![
             f.id,
@@ -265,7 +272,8 @@ fn write(db: &Connection, f: &Follow) -> Result<()> {
             f.fails,
             f.error,
             serde_json::to_string(&f.feed)?,
-            serde_json::to_string(&f.pause)?
+            serde_json::to_string(&f.pause)?,
+            f.telegram
         ],
     )?;
     Ok(())

@@ -100,6 +100,7 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .merge(super::find::routes(d.clone()))
         .merge(super::usage::routes(d.clone()))
         .merge(super::sponsors::routes(d.clone()))
+        .merge(super::telegram::routes(d.clone()))
         .merge(super::update::routes(d.clone()))
         .route("/api/proxy/try", post(try_proxy))
         .route("/api/jobs/{id}/unlock", post(unlock))
@@ -174,6 +175,8 @@ pub(super) struct WebSettings {
     look_up_names: Option<bool>,
     save_lyrics: Option<bool>,
     sponsors: Option<String>,
+    telegram_send: Option<String>,
+    telegram_delete: Option<String>,
     /// These may hold a login: the page learns whether there is one, and
     /// sends another to change it, or "" to be rid of it.
     #[serde(skip_serializing)]
@@ -238,6 +241,8 @@ impl From<Settings> for WebSettings {
             look_up_names: Some(s.look_up_names),
             save_lyrics: Some(s.save_lyrics),
             sponsors: Some(s.sponsors),
+            telegram_send: Some(s.telegram_send),
+            telegram_delete: Some(s.telegram_delete),
             archive_passwords_set: !s.archive_passwords.is_empty(),
             archive_passwords_count: super::arrive::passwords(&s.archive_passwords).len(),
             film_key_set: !s.film_key.is_empty(),
@@ -298,6 +303,8 @@ impl WebSettings {
         s.look_up_names = self.look_up_names.unwrap_or(s.look_up_names);
         s.save_lyrics = self.save_lyrics.unwrap_or(s.save_lyrics);
         s.sponsors = self.sponsors.unwrap_or(s.sponsors);
+        s.telegram_send = self.telegram_send.unwrap_or(s.telegram_send);
+        s.telegram_delete = self.telegram_delete.unwrap_or(s.telegram_delete);
         s.film_key = self.film_key.unwrap_or(s.film_key);
         if self.torbox_key_clear {
             s.torbox_api_key.clear();

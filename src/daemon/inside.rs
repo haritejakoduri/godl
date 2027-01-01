@@ -111,6 +111,8 @@ pub struct Also {
     pub today: i64,
     /// How many are downloaded at once, 0 for as many as there are.
     pub at_once: i64,
+    /// Whether Telegram is connected, so that things can be sent there.
+    pub telegram: bool,
 }
 
 /// The disk isn't asked any more often.
@@ -132,6 +134,7 @@ impl Daemon {
             disk,
             today: self.today(),
             at_once: self.settings().max_concurrent,
+            telegram: self.telegram_on(),
         }
     }
 

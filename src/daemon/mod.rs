@@ -37,6 +37,7 @@ mod sources;
 mod sourcetests;
 mod sponsors;
 mod stream;
+pub mod telegram;
 #[cfg(test)]
 mod tests;
 mod torbox;
@@ -158,6 +159,7 @@ pub struct Daemon {
     tv: tv::Tv,
     shown: sources::Shown,
     sponsors: sponsors::Sponsors,
+    telegram: telegram::Telegram,
     pub(crate) follower: follow::Follower,
     backups: backup::Backups,
     updates: update::Updates,
@@ -233,6 +235,7 @@ impl Daemon {
             web: Default::default(),
             shown: Default::default(),
             sponsors: Default::default(),
+            telegram: Default::default(),
             follower: Default::default(),
             backups: Default::default(),
             updates: Default::default(),
@@ -264,6 +267,7 @@ impl Daemon {
         tokio::spawn(self.clone().follow_all());
         tokio::spawn(self.clone().keep_hours());
         tokio::spawn(self.clone().keep_clean());
+        tokio::spawn(self.clone().keep_sending());
         if let Err(e) = self.sync_web(&self.settings()).await {
             crate::log!("{e:#}");
         }
@@ -494,6 +498,7 @@ impl Daemon {
         if let Some(s) = self.again_in(&v.job) {
             v.retry_in = s;
         }
+        v.sending = self.telegram.progress(&v.job.id);
         v
     }
 
@@ -541,7 +546,7 @@ fn view(mut job: Job, rt: Option<&Runtime>) -> JobView {
             eta_seconds = ((job.bytes_total - job.bytes_done) as f64 / speed_bps) as i64;
         }
     }
-    JobView { job, speed_bps, eta_seconds, upload_bps: 0.0, ratio: 0.0, phase, retry_in: 0, due: 0 }
+    JobView { job, speed_bps, eta_seconds, upload_bps: 0.0, ratio: 0.0, phase, retry_in: 0, due: 0, sending: None }
 }
 
 fn encode(r: &Response) -> Result<Vec<u8>> {

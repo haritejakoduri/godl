@@ -190,6 +190,7 @@ impl Daemon {
     /// costs, as mobile data does.
     pub fn network(&self, metered: bool) {
         self.metered.store(metered, Ordering::Relaxed);
+        self.telegram_again();
         self.look_again.notify_one();
     }
 

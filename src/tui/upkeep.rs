@@ -1,5 +1,5 @@
 //! What settings lead to: a folder for each kind of file, room on the disk,
-//! what was downloaded, backups, and a newer godl.
+//! what was downloaded, backups, Telegram, and a newer godl.
 
 use std::{collections::HashSet, fs, io::Read, path::Path, time::Duration};
 
@@ -41,6 +41,8 @@ const ROOM_KEYS: &[Key] = &[
 const USED_KEYS: &[Key] = &[("esc", "Back")];
 const FORM_KEYS: &[Key] = &[("enter", "Change it"), ("tab", "The next one"), ("esc", "Back")];
 const LOAD_KEYS: &[Key] = &[("space", "Tick it, or not"), ("enter", "Load those that are ticked"), ("esc", "Back")];
+const TELEGRAM_KEYS: &[Key] =
+    &[("enter", "Change it, or go on"), ("c", "Copy the code"), ("n", "Send to another channel"), ("d", "Disconnect"), ("esc", "Back")];
 const UPDATE_KEYS: &[Key] = &[("enter", "Update, or look again"), ("esc", "Back")];
 
 /// How often it's asked how far an update is.
@@ -60,6 +62,7 @@ pub enum Part {
     Backup,
     Load,
     Update,
+    Telegram,
 }
 
 pub enum Upkeep {
@@ -69,6 +72,15 @@ pub enum Upkeep {
     Backup { form: Form, busy: bool, done: String },
     Load(Load),
     Update(Known),
+    Telegram(Telegram),
+}
+
+#[derive(Default)]
+pub struct Telegram {
+    known: Known,
+    /// Filled in while it isn't connected.
+    form: Option<Form>,
+    busy: bool,
 }
 
 /// What the daemon said; `None` until it has.
@@ -201,6 +213,7 @@ impl Upkeep {
             Part::Room => (Self::Room(Room::default()), "/api/room"),
             Part::Used => (Self::Used { known: None, cursor: 0 }, "/api/usage"),
             Part::Update => (Self::Update(None), "/api/update"),
+            Part::Telegram => (Self::Telegram(Telegram::default()), TELEGRAM),
             Part::Backup => {
                 let fields = vec![
                     Field::new("Save to", form::Value::More(String::new())).empty("Your download folder"),
@@ -232,6 +245,10 @@ impl Upkeep {
                     }
                     return Some(Self::ask(path, AGAIN));
                 }
+                Some(Self::Telegram(t)) if path == TELEGRAM => {
+                    t.heard(r);
+                    return Some(Self::ask(path, AGAIN));
+                }
                 _ => {}
             }
             None
@@ -240,7 +257,11 @@ impl Upkeep {
     }
 
     pub fn typing(&self) -> bool {
-        matches!(self, Self::Backup { form, .. } if form.typing())
+        match self {
+            Self::Backup { form, .. } => form.typing(),
+            Self::Telegram(t) => t.form.as_ref().is_some_and(Form::typing),
+            _ => false,
+        }
     }
 
     /// Takes over a folder that was gone through to.
@@ -303,6 +324,10 @@ impl Upkeep {
                 Next::Stay
             }
             Self::Load(l) => l.key(code),
+            Self::Telegram(t) => match t.key(k) {
+                Some(next) => next,
+                None => return None,
+            },
             Self::Update(known) => {
                 let Some(Ok(v)) = known else { return Some(Next::Stay) };
                 let action = match &v.text("step")[..] {
@@ -336,6 +361,7 @@ impl Upkeep {
             Self::Backup { .. } => FORM_KEYS,
             Self::Load(_) => LOAD_KEYS,
             Self::Update(_) => UPDATE_KEYS,
+            Self::Telegram(_) => TELEGRAM_KEYS,
         }
     }
 
@@ -359,6 +385,146 @@ impl Upkeep {
             }
             Self::Load(l) => l.draw(page),
             Self::Update(known) => draw_update(page, known),
+            Self::Telegram(t) => t.draw(page),
+        }
+    }
+}
+
+const TELEGRAM: &str = "/api/telegram";
+const TOKEN: usize = 0;
+const API_ID: usize = 1;
+const API_HASH: usize = 2;
+const CONNECT: usize = 3;
+
+/// Does something with Telegram and shows what's so after that.
+fn telegram(method: &str, path: &str, body: Value) -> Effect {
+    let then = |m: &mut Model, r: Result<Value>| {
+        let failed = r.as_ref().err().map(|e| format!("{e:#}"));
+        if let Some(Upkeep::Telegram(t)) = shown(m) {
+            t.busy = false;
+            match (r, &mut t.form, failed) {
+                (Ok(v), ..) => t.heard(Ok(v)),
+                (_, Some(f), Some(e)) => f.err = super::model::capital(&e),
+                (Err(e), ..) => m.fail(&e),
+            }
+        }
+        None
+    };
+    Web::new(method, format!("{TELEGRAM}{path}"), body, then).into()
+}
+
+impl Telegram {
+    fn state(&self) -> Option<(String, &Value)> {
+        let v = self.known.as_ref()?.as_ref().ok()?;
+        Some((v.text("state"), v))
+    }
+
+    fn heard(&mut self, r: Result<Value, String>) {
+        if r.is_err() && self.known.is_some() {
+            return;
+        }
+        self.known = Some(r);
+        let off = self.state().is_some_and(|(s, _)| s == "off");
+        if !off {
+            self.form = None;
+        } else if self.form.is_none() {
+            let form = Form::new(vec![
+                Field::new("Bot token", form::Value::Secret(String::new()))
+                    .help("Send /newbot to @BotFather in Telegram, and it gives you one."),
+                Field::text("API ID", "").empty("").help("Sign in at my.telegram.org and open “API development tools”."),
+                Field::new("API hash", form::Value::Secret(String::new())).help("It’s on the same page as the API ID."),
+                Field::new("Connect", form::Value::Button { main: true }),
+            ]);
+            self.form = Some(form);
+        }
+    }
+
+    /// `None` once it's to be closed.
+    fn key(&mut self, k: KeyEvent) -> Option<Next> {
+        if self.busy {
+            return Some(Next::Stay);
+        }
+        if let Some(form) = &mut self.form {
+            match form.key(k) {
+                Pressed::Close => return None,
+                Pressed::Go(CONNECT) => {
+                    let [token, id, hash] = [TOKEN, API_ID, API_HASH].map(|i| form.text(i).trim().to_string());
+                    if token.is_empty() || id.is_empty() || hash.is_empty() {
+                        form.err = "All three are needed.".into();
+                        return Some(Next::Stay);
+                    }
+                    (self.busy, form.err) = (true, String::new());
+                    return Some(Next::run(telegram("POST", "/connect", json!({ "token": token, "api_id": id, "api_hash": hash }))));
+                }
+                _ => return Some(Next::Stay),
+            }
+        }
+        let Some((state, v)) = self.state() else { return Some(Next::Stay) };
+        Some(match (&state[..], plain(k)) {
+            ("code", KeyCode::Char('c') | KeyCode::Enter) => {
+                let code = v.text("code");
+                Next::run(Effect::then(move |m| {
+                    m.say("Copied".to_string());
+                    Some(Effect::Copy(code))
+                }))
+            }
+            ("code", KeyCode::Char('n')) => Next::run(telegram("DELETE", "/code", Value::Null)),
+            ("on", KeyCode::Char('n') | KeyCode::Enter) => {
+                self.busy = true;
+                Next::run(telegram("POST", "/connect", json!({})))
+            }
+            (_, KeyCode::Char('d')) => {
+                let yes = |_: &mut Model, _| Some(telegram("DELETE", "", Value::Null));
+                let line = "The bot is signed out and forgotten here. What it has sent stays in Telegram.";
+                Next::Pop(Pop::ask("Disconnect Telegram?", line, "disconnect", yes))
+            }
+            _ => Next::Stay,
+        })
+    }
+
+    fn draw(&self, page: &mut Page) {
+        page.title("Telegram", "");
+        let about = "Your own bot sends what you download to a private channel of yours. Only godl on this computer and Telegram have anything to do with it. Up to 2 GB a file.";
+        page.aside("What it does", vec![soft(about).into()]);
+        if let Some(form) = &self.form {
+            page.keys(&[("enter", "change"), ("tab", "next"), ("?", "help"), ("esc", "back")]);
+            form.draw(page);
+            if self.busy {
+                page.gap();
+                page.text(soft("Signing your bot in…"));
+            }
+            return;
+        }
+        let (state, v) = match &self.known {
+            None => return page.text("Opening…"),
+            Some(Err(e)) => return page.note(BAD, e),
+            Some(Ok(v)) => (v.text("state"), v),
+        };
+        let bot = format!("@{}", v.text("bot"));
+        if state == "code" {
+            page.keys(&[("c", "copy the code"), ("n", "never mind"), ("d", "disconnect"), ("esc", "back")]);
+            page.text(format!("{bot} is ready. Add it to your private channel as an admin that may post, then post this code there:"));
+            page.gap();
+            page.text(bold(format!("    {}", v.text("code"))));
+            page.gap();
+            page.text(soft("Or send it to the bot itself. Waiting for it…"));
+        } else {
+            page.keys(&[("n", "another channel"), ("d", "disconnect"), ("esc", "back")]);
+            let to = if v.is("own") { "Your chat with the bot".into() } else { v.text("chat") };
+            for (name, value, here) in [("Bot", bot, false), ("Sends to", to, true)] {
+                page.row(Row { left: vec![name.into()], right: vec![soft(value)], here, ..Default::default() });
+            }
+            if self.busy {
+                page.text(soft("Asking Telegram…"));
+            }
+            page.gap();
+            page.text(soft(match v.int("waiting") {
+                0 => "Nothing waits to be sent.".into(),
+                n => format!("{} to be sent", count(n as usize, "download")),
+            }));
+        }
+        if !v.text("error").is_empty() {
+            page.note(BAD, &super::model::capital(&v.text("error")));
         }
     }
 }

@@ -65,6 +65,7 @@ impl Daemon {
             format: a.format.clone(),
             keep: a.keep,
             tell: a.tell,
+            telegram: true,
             output,
             created: now(),
             checked: now(),
@@ -116,6 +117,7 @@ impl Daemon {
                 format: i.format.clone(),
                 keep: if i.few.contains(&one.id) { FEW } else { i.keep },
                 tell: true,
+                telegram: true,
                 created: now(),
                 feed: Feed { link: feed, full: now(), ..Default::default() },
                 ..Default::default()

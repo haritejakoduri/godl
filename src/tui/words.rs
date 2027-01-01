@@ -7,7 +7,7 @@ use crate::{
     format,
     kinds::{self, is_media, is_sound},
     paths, refusal,
-    store::{Job, JobStatus, JobType},
+    store::{Job, JobStatus, JobType, SendState},
 };
 
 /// The part of the list a job is in.
@@ -45,7 +45,7 @@ pub fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-fn capital(s: &str) -> String {
+pub fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
@@ -136,8 +136,26 @@ pub fn came(v: &JobView, now: DateTime<Local>) -> String {
             }
         }
         JobStatus::Canceled => so_much(j),
-        _ => unseen(j).unwrap_or_else(|| when(ended(j), now)),
+        _ => match (telegram(v), &j.options.telegram) {
+            (Some(said), Some(s)) if s.state != SendState::Sent => said,
+            (said, _) => joined([unseen(j).unwrap_or_else(|| when(ended(j), now)), said.unwrap_or_default()]),
+        },
     }
+}
+
+/// What becomes of one that goes to Telegram.
+pub fn telegram(v: &JobView) -> Option<String> {
+    let s = v.job.options.telegram.as_ref()?;
+    Some(match (s.state, v.sending) {
+        (SendState::Waiting, Some(p)) if p.total > 0 => {
+            let left = if p.speed > 0.0 { format::left((p.total.saturating_sub(p.done) as f64 / p.speed) as i64) } else { String::new() };
+            joined([format!("↑ Telegram {}", percent(p.done as i64, p.total as i64)), left])
+        }
+        (SendState::Waiting, Some(_)) => "↑ Telegram".into(),
+        (SendState::Waiting, None) => "waits for Telegram".into(),
+        (SendState::Sent, _) => "in Telegram".into(),
+        (SendState::Failed, _) => "not in Telegram".into(),
+    })
 }
 
 /// A time as anyone would look for it: today's by the clock.

@@ -109,6 +109,16 @@ fn sponsors() -> Vec<(String, String)> {
     [("", "Off"), (sponsor::SKIP, "Skip them"), (sponsor::CUT, "Cut them out")].map(|(v, n)| (v.into(), n.into())).into()
 }
 
+fn sent() -> Vec<(String, String)> {
+    [("all", "Everything"), ("", "Only from channels you follow"), ("none", "Nothing, I choose")].map(|(v, n)| (v.into(), n.into())).into()
+}
+
+fn gone() -> Vec<(String, String)> {
+    [("", "Nothing"), ("followed", "Only from channels you follow"), ("all", "Everything sent by itself")]
+        .map(|(v, n)| (v.into(), n.into()))
+        .into()
+}
+
 const HELP_DAYS: &str = "The days they begin on, such as Mon, Tue, or Every day. 11 PM to 7 AM on Fri goes on into Saturday.";
 const SECRET_HELP: &str = "Never shown. Type a new one, or - to remove it.";
 
@@ -404,6 +414,25 @@ pub const ALL: &[Setting] = &[
             |s| if s.webui_port == 0 { DEFAULT_WEBUI_PORT } else { s.webui_port }.to_string(),
             |s, v| whole(v, 1, 65535, "a number from 1 to 65535").map(|n| s.webui_port = n),
         ),
+    ),
+    Setting {
+        heading: "Telegram",
+        empty: "",
+        ..setting(
+            "Telegram",
+            "Sends what you download to your own Telegram, so that you can watch it on any device.",
+            Edit::Open(Part::Telegram),
+        )
+    },
+    setting(
+        "Send by itself",
+        "Once Telegram is connected. Any channel you follow can be left out where you change what it’s followed with.",
+        Edit::Choice(sent, |s| &mut s.telegram_send),
+    ),
+    setting(
+        "Delete here once it’s sent",
+        "What was sent by itself, and only once all of it is there. What you send by hand stays.",
+        Edit::Choice(gone, |s| &mut s.telegram_delete),
     ),
     Setting {
         heading: "TorBox",

@@ -71,6 +71,7 @@ pub mod store;
 pub mod summary;
 pub mod tailscale;
 pub mod takeout;
+pub mod telegram;
 pub mod torbox;
 pub mod torrent;
 pub mod tray;

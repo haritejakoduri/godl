@@ -153,6 +153,9 @@ pub struct Change {
     /// Where its videos go. Empty is where downloads go anyway.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// Whether they may go to the user's Telegram by themselves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub with: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -179,6 +182,8 @@ pub struct View {
     pub format: String,
     pub keep: i64,
     pub tell: bool,
+    /// Whether they may go to the user's Telegram by themselves.
+    pub telegram: bool,
     /// The folder its videos go to, or "" for where downloads go anyway.
     pub output: String,
     /// The last time it was looked at, and the next, in Unix time.

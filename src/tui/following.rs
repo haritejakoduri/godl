@@ -79,8 +79,9 @@ const OUTPUT: usize = 4;
 const WITH: usize = 5;
 const WITHOUT: usize = 6;
 const TELL: usize = 7;
-const GO: usize = 8;
-const IMPORT: usize = 9;
+const SENT: usize = 8;
+const GO: usize = 9;
+const IMPORT: usize = 10;
 
 #[derive(Default)]
 pub struct Following {
@@ -768,11 +769,13 @@ impl Filled {
                 .empty("Any")
                 .help("Of a podcast or another feed: nothing that has one of these words in its name."),
             Field::new("Tell me when one is here", form::Value::Toggle(v.is_none_or(|v| v.tell))),
+            Field::new("Send to Telegram", form::Value::Toggle(v.is_none_or(|v| v.telegram)))
+                .help("Once Telegram is connected in the settings, and unless they say that nothing is sent by itself."),
             Field::new(if v.is_some() { "Save" } else { "Follow" }, form::Value::Button { main: true }),
             Field::new("Import from Google Takeout", form::Value::Button { main: false }),
         ]);
         (form.fields[LINK].shown, form.fields[IMPORT].shown) = (v.is_none(), v.is_none());
-        (form.fields[WITH].shown, form.fields[WITHOUT].shown) = (feed, feed);
+        (form.fields[WITH].shown, form.fields[WITHOUT].shown, form.fields[SENT].shown) = (feed, feed, v.is_some());
         form.cursor = if v.is_some() { AUTO } else { LINK };
         Self {
             form,
@@ -840,6 +843,7 @@ impl Filled {
                     keep: Some(keep),
                     tell: Some(tell),
                     output: Some(output),
+                    telegram: Some(f.on(SENT)),
                     with: words(with),
                     without: words(without),
                 };

@@ -40,6 +40,9 @@ dav-server = { version = "0.12", default-features = false, features = ["localfs"
 crossterm = { version = "0.29", features = ["event-stream"] }
 flate2 = "1"
 futures-util = "0.3"
+# Telegram: its own protocol, as bots may only send 50 MB otherwise.
+grammers-client = { version = "0.12", default-features = false, features = ["proxy"] }
+grammers-session = { version = "0.12", default-features = false }
 hex = "0.4"
 http = "1"
 http-body-util = "0.1"
@@ -115,6 +118,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 winreg = "0.56"
 
 [dev-dependencies]
+grammers-crypto = "0.12"
+grammers-tl-types = { version = "0.12", features = ["deserializable-functions"] }
 rars = { version = "0.13", default-features = false, features = ["write", "encryption"] }
 sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress", "aes256"] }
 tempfile = "3"

@@ -1,0 +1,7 @@
+/* The code that says where files go: read out of one screen and typed on
+   another. */
+#tg-code output { display: block; margin: 4px 0 10px; padding: 18px 12px; border-radius: 24px; font-size: 32px; font-size: min(32px, 8vw); font-weight: 720; letter-spacing: 0.1em; line-height: 1.2; text-align: center; -webkit-user-select: all; user-select: all; }
+#tg-says.err, #d-telegram small.bad { color: var(--bad); }
+.set #tg-says { padding-bottom: 12px; }
+/* Only once there's somewhere to send to. */
+body:not(.has-telegram) .if-telegram { display: none; }

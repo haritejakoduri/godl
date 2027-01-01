@@ -296,6 +296,7 @@ impl Daemon {
             format: f.format,
             keep: f.keep,
             tell: f.tell,
+            telegram: f.telegram,
             output: f.output,
             checked: f.checked,
             due: f.due,
@@ -353,6 +354,7 @@ impl Daemon {
             format: a.format,
             keep: a.keep,
             tell: a.tell,
+            telegram: true,
             output,
             options: JobOptions { headers, cookies_file, cookies_from_browser, ..Default::default() },
             created: now(),
@@ -381,6 +383,7 @@ impl Daemon {
             f.auto = to.auto.unwrap_or(f.auto);
             f.keep = to.keep.unwrap_or(f.keep);
             f.tell = to.tell.unwrap_or(f.tell);
+            f.telegram = to.telegram.unwrap_or(f.telegram);
             if let Some(format) = to.format {
                 f.format = format;
             }
@@ -825,7 +828,7 @@ impl Daemon {
             let paths: HashSet<_> = files_of(j).into_iter().collect();
             let shared = all.iter().any(|o| o.id != j.id && files_of(o).iter().any(|p| paths.contains(p)));
             let moved = !disk::wait(|| paths.iter().any(|p| p.exists()));
-            if !(shared || moved || being_watched(j)) {
+            if !(shared || moved || being_watched(j) || super::telegram::is_to_go(j)) {
                 crate::log!("{}: deleting {} to keep {}", f.name, j.name(), f.keep);
                 self.remove(&j.id, true).await?;
             }

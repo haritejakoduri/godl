@@ -614,6 +614,8 @@ struct Followed {
     format: String,
     keep: i64,
     tell: bool,
+    /// One from before there was a choice leaves it out.
+    telegram: Option<bool>,
     output: String,
     created: i64,
     checked: i64,
@@ -677,6 +679,7 @@ impl Section for Follows {
                 format: f.format,
                 keep: f.keep,
                 tell: f.tell,
+                telegram: Some(f.telegram),
                 output: f.output,
                 created: f.created,
                 checked: f.checked,
@@ -743,6 +746,7 @@ impl Section for Follows {
                 format: f.format,
                 keep: f.keep,
                 tell: f.tell,
+                telegram: f.telegram.unwrap_or(true),
                 output: output.map(|o| paths::to_string(&o)).unwrap_or_default(),
                 options: JobOptions {
                     headers: headers(f.headers, to.secrets),

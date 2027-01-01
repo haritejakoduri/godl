@@ -31,6 +31,7 @@
 <link rel="stylesheet" href="move.css">
 <link rel="stylesheet" href="songs.css">
 <link rel="stylesheet" href="skip.css">
+<link rel="stylesheet" href="telegram.css">
 </head>
 <body data-view="downloads" class="calm loading">
 
@@ -232,6 +233,7 @@
     <div class="acts" id="d-acts"></div>
     <div class="gl d-files" id="d-files" hidden></div>
     <div class="gl lines" id="d-does" hidden></div>
+    <div class="gl lines" id="d-telegram" hidden><button type="button" class="line"><b>Send to Telegram<small role="status"></small></b><svg class="i" aria-hidden="true"><use href="#i-send"/></svg></button></div>
     <dl class="gl facts" id="d-facts"></dl>
   </aside>
 </section>
@@ -336,6 +338,7 @@
       <button type="button" class="line" id="follow-with"><b>Only names with</b><em></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
       <button type="button" class="line" id="follow-without"><b>No names with</b><em></em><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
       <label class="line"><b>Tell me when one is here</b><input type="checkbox" id="follow-tell"><i class="sw"></i></label>
+      <label class="line if-telegram"><b>Send to Telegram<small></small></b><input type="checkbox" id="follow-telegram"><i class="sw"></i></label>
     </section>
     <section class="gl card" id="follow-all" aria-label="Who you follow" hidden><ul class="rows"></ul></section>
     <div class="gl card none" id="follow-none" hidden><p>Follow a channel, a playlist or a podcast, and what’s new comes by itself.</p><button type="button" class="chip">Follow one</button></div>
@@ -520,6 +523,31 @@
     <div class="line slide"><label for="s-follow"><b>Look for new videos</b><em id="s-follow-says"></em></label><div class="tube"><i id="s-follow-fill"></i><input type="range" id="s-follow" min="1" max="24" step="1"></div></div>
   </section>
 
+  <section class="gl card set" aria-labelledby="h-telegram">
+    <h2 id="h-telegram">Telegram</h2>
+    <p class="hint" id="tg-about"></p>
+    <form class="fields" id="tg-form" autocomplete="off" hidden>
+      <label class="well field"><span class="lab">Bot token</span><input type="password" id="tg-token" placeholder="From @BotFather, with /newbot" autocomplete="off" spellcheck="false"></label>
+      <label class="well field"><span class="lab">API ID</span><input type="text" id="tg-id" placeholder="From my.telegram.org" inputmode="numeric" autocomplete="off" spellcheck="false"></label>
+      <label class="well field"><span class="lab">API hash</span><input type="password" id="tg-hash" placeholder="From the same page" autocomplete="off" spellcheck="false"></label>
+      <p class="msg" id="tg-msg" role="status"></p>
+      <button type="submit" class="cta">Connect</button>
+    </form>
+    <div class="fields" id="tg-code" hidden>
+      <output class="well"></output>
+      <p class="msg" role="status">Waiting for the code…</p>
+      <button type="button" class="cta" id="tg-copy">Copy the code</button>
+      <button type="button" class="chip" id="tg-stop">Never mind</button>
+    </div>
+    <div id="tg-on" hidden>
+      <p class="hint" id="tg-says" role="status" hidden></p>
+      <button type="button" class="line" id="tg-to"><b>Sends to<small></small></b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+      <button type="button" class="line" id="tg-which" aria-haspopup="menu"><b>Send by itself<small></small></b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+      <button type="button" class="line" id="tg-delete" aria-haspopup="menu"><b>Delete here once it’s sent<small></small></b><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+    </div>
+    <button type="button" class="line" id="tg-off" hidden><b class="bad">Disconnect</b></button>
+  </section>
+
   <section class="gl card set" id="card-sites" aria-labelledby="h-sites" hidden>
     <h2 id="h-sites">Video sites</h2>
     <button type="button" class="line" id="s-signin" aria-haspopup="menu"><b>Sign in to video sites with<small></small></b><em class="go"></em></button>
@@ -671,6 +699,7 @@
     <button type="button" data-action="pause"><svg class="i" aria-hidden="true"><use href="#i-pause"/></svg>Pause</button>
     <button type="button" data-action="resume"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Resume</button>
     <button type="button" data-action="retry"><svg class="i" aria-hidden="true"><use href="#i-retry"/></svg>Try again</button>
+    <button type="button" data-action="telegram" class="if-telegram"><svg class="i" aria-hidden="true"><use href="#i-send"/></svg>Telegram</button>
     <button type="button" data-action="cancel"><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg>Cancel</button>
     <button type="button" data-action="remove"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Remove</button>
   </div>
@@ -774,5 +803,6 @@
 <script src="move.js"></script>
 <script src="songs.js"></script>
 <script src="skip.js"></script>
+<script src="telegram.js"></script>
 </body>
 </html>

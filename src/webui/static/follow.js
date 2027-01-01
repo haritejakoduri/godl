@@ -135,6 +135,8 @@ function renderFollowed(f) {
   $('follow-auto').parentNode.querySelector('b').firstChild.data = f.rss ? 'Download what’s new' : 'Download new videos';
   $('follow-auto').parentNode.querySelector('small').textContent = f.auto ? '' : 'They’re only listed here.';
   $('follow-tell').checked = f.tell;
+  $('follow-telegram').checked = f.telegram;
+  $('follow-telegram').parentNode.querySelector('small').textContent = state.info.settings.telegram_send === 'none' ? 'The settings say that nothing is sent by itself.' : '';
   $('follow-quality').hidden = f.rss;
   $('follow-quality').querySelector('em').textContent = qualityOf(f);
   for (const [id, is] of [['follow-with', f.with], ['follow-without', f.without]]) { $(id).hidden = !f.rss; $(id).querySelector('em').textContent = is || (id === 'follow-with' ? 'Any' : 'None'); }
@@ -282,6 +284,7 @@ const setFollow = (to) => followDo(Object.assign({ do: 'change', id: F.shown }, 
 $('follow-get').addEventListener('click', () => followDo({ do: 'download', id: F.shown }));
 $('follow-auto').addEventListener('change', (e) => setFollow({ auto: e.target.checked }));
 $('follow-tell').addEventListener('change', (e) => setFollow({ tell: e.target.checked }));
+$('follow-telegram').addEventListener('change', (e) => setFollow({ telegram: e.target.checked }));
 $('follow-quality').addEventListener('click', (e) => {
   const f = followOf(F.shown);
   openMenu(e.currentTarget, state.info.presets.map((p) => ({ text: QUALITY[p.name] || p.name, on: p.name === f.quality, do: () => setFollow({ format: p.format }) })));

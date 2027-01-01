@@ -243,7 +243,7 @@ async function sendFiles(to, all) {
 }
 
 const sendTo = (id, what) => api('POST', 'api/devices/' + id + '/send', what);
-const sendable = (j) => ready(j) || /^(https?|magnet):/i.test(j.source);
+const sendable = (j) => isHere(j) || /^(https?|magnet):/i.test(j.source);
 
 function chooseToSend(by, to) {
   const jobs = [...state.jobs.values()].filter(sendable).sort((a, b) => (b.ended || b.created) - (a.ended || a.created)).slice(0, 50);

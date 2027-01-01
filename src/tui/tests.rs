@@ -943,6 +943,12 @@ fn torbox_is_offered_once_set_up() {
         assert_eq!(added(start().press("\n\n")).options.via, via);
         assert_eq!(added(start().press("\nkkkljjj\n")).options.via, other);
     }
+    let mut ui = adding(Settings { torbox_api_key: "k".into(), torbox_default: true, ..Default::default() });
+    look_at(&mut ui, "magnet:?x");
+    ui.answer(listed("magnet:?x", &["a.mkv", "b.mkv"]));
+    ui.press("\n");
+    let only = added(ui.press("kkkklljjjj\n")).options;
+    assert!(only.torbox_only && only.via == "torbox" && only.torrent_files.is_empty(), "{only:?}");
 }
 
 #[tokio::test]

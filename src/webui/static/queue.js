@@ -141,7 +141,7 @@ const showsNewKey = (j) => j.status === 'failed' && /shows another key than befo
 onDetail.push((j) => {
   const { info } = state, next = j.status === 'queued' && state.next !== j.id;
   const stopped = j.type === 'url' && (j.status === 'failed' || j.status === 'paused') && !(j.total > 0 && j.done >= j.total);
-  const facts = [next, stopped, wantsLogin(j), showsNewKey(j), j.rename || '', j.status === 'seeding', info.shows].join('|');
+  const facts = [next, stopped, wantsLogin(j), showsNewKey(j), j.rename || '', j.status === 'seeding', info.shows, j.torbox_only].join('|');
   set(D, 'does', facts, () => {
     const now = () => state.jobs.get(j.id);
     const line = (text, small, icon_, does) => el('button', { type: 'button', class: 'line', onclick: () => does(now()) }, el('b', { text }, small ? el('small', { text: small }) : null), icon(icon_));
@@ -150,10 +150,10 @@ onDetail.push((j) => {
       wantsLogin(j) && line('Sign in to the server', '', 'person', async (x) => { const link = await askLogin(x.source); if (link) giveLink(x, link); }),
       next && line('Download it next', '', 'up', putFirst),
       stopped && !wantsLogin(j) && line('New link', j.status === 'failed' ? 'If this one has expired, paste a fresh one and go on.' : 'Go on from another link to the same file.', 'link', newLink),
-      line('Rename', j.rename ? 'It gets this name once it’s here.' : '', 'edit', rename),
-      info.shows && line('Show in folder', '', 'folder', showInFolder),
+      !j.torbox_only && line('Rename', j.rename ? 'It gets this name once it’s here.' : '', 'edit', rename),
+      info.shows && !j.torbox_only && line('Show in folder', '', 'folder', showInFolder),
     ].filter(Boolean));
-    $('d-does').hidden = false;
+    $('d-does').hidden = !$('d-does').children.length;
   });
 });
 

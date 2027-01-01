@@ -296,6 +296,19 @@ mod tests {
         assert_eq!((rig.job(&id).unwrap().status, did(&a).as_str()), (JobStatus::Canceled, ""));
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn several_at_once_from_the_page() {
+        let rig = rig().await;
+        let file = rig.dir.path().join("a.torrent");
+        fs::write(&file, "d4:infoe").unwrap();
+        let links = [MAGNET.to_string(), file.display().to_string()];
+        let form = serde_json::json!({ "type": "torrent", "links": links, "via": "torbox", "torbox_only": true });
+        let all = rig.requests(serde_json::from_value(form).unwrap()).await.unwrap();
+        assert!(all.len() == 2 && all.iter().all(|r| r.options.torbox_only && r.options.via == VIA_TORBOX));
+        let r = rig.handle(all[0].clone()).await;
+        assert!(r.error.contains("TorBox isn't set up"), "{}", r.error);
+    }
+
     #[test]
     fn what_can_be_asked_for() {
         let of = |via: &str, files: &str| JobOptions {

@@ -979,7 +979,8 @@ async fn saves(d: &Arc<Daemon>, id: &str) -> Result<Vec<Playable>> {
 }
 
 async fn save_list(State(w): This, Path(id): Path<String>) -> Reply {
-    let ready = w.d.job(&id).or_status(NOT_FOUND)?.status.finished();
+    let job = w.d.job(&id).or_status(NOT_FOUND)?;
+    let ready = job.status.finished() && !job.options.torbox_only;
     // Moved away or deleted since, there's nothing to save.
     let files = saves(&w.d, &id).await.unwrap_or_default();
     let all: Vec<_> = files.iter().take(MOST_SAVED).collect();

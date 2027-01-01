@@ -99,14 +99,8 @@ function renderFollowPage() {
   const f = followOf(here.at[1]), one = !!here.at[1];
   const again = document.querySelector('.follow-again');
   if (again) { again.disabled = !going().length; again.setAttribute('aria-busy', String(!!F.looking)); }
-  // To pause what's here, or go on with it once it's all paused.
-  const all = document.querySelector('.follow-pause'), some = one ? F.all.filter((g) => g === f) : F.all, on = some.some((g) => !g.paused);
-  if (all) {
-    all.disabled = !some.length;
-    all.title = (on || !some.length ? 'Pause' : 'Resume') + (one ? '' : ' all');
-    all.setAttribute('aria-label', all.title);
-    setIcon(all.firstChild, on || !some.length ? 'pause' : 'play');
-  }
+  const pauses = document.querySelector('.follow-pause');
+  if (pauses) showPause(pauses, here.at[1]);
   if (one && !f) {
     if (F.mark !== null && F.shown) { go('#watch/follow', true); }
     return;
@@ -114,7 +108,7 @@ function renderFollowPage() {
   for (const [id, on] of [['follow-paused', one && f.paused], ['follow-videos', one && f.videos.length], ['follow-set', one], ['follow-all', !one && F.all.length], ['follow-none', !one && !F.all.length], ['follow-import', !one]]) $(id).hidden = !on;
   if (one) return renderFollowed(f);
   $('follow-note').textContent = !F.all.length ? '' : F.looking ? 'Looking for new videos' + (F.looking.of > 1 ? ', ' + F.looking.at + ' of ' + F.looking.of : '') + '…'
-    : !on ? 'While they’re paused, godl doesn’t look for new videos.'
+    : !going().length ? 'While they’re paused, godl doesn’t look for new videos.'
     : 'godl looks for new videos ' + everyHours(state.info.settings.follow_hours) + (onIphone() ? ', while it’s open' : '') + '. What was there before you followed is left alone.';
   const list = $('follow-all').firstElementChild, key = JSON.stringify(F.all.map((g) => [g.id, g.name, g.picture, g.new, g.auto, g.quality, g.error, g.paused && pausedSince(g)]));
   if (list.key === key) return;
@@ -176,8 +170,8 @@ function leaveFollowed() {
 
 addPage('watch', 'follow', {
   title: ([id]) => (id ? (followOf(id) || { name: 'Following' }).name : 'Following'),
-  tools: ([id]) => (id ? [round('Pause', 'pause', () => pauseOrResume(), 'gl follow-pause'), round('More', 'more', (e) => followMenu(e.currentTarget, id), 'gl')]
-    : [round('Refresh', 'retry', () => lookNow(going()), 'gl follow-again'), round('Pause all', 'pause', (e) => pauseOrResume(e.currentTarget), 'gl follow-pause'), round('Follow another', 'plus', followAnother, 'gl')]),
+  tools: ([id]) => (id ? [showPause(round('Pause', 'pause', () => pauseOrResume(), 'gl follow-pause'), id), round('More', 'more', (e) => followMenu(e.currentTarget, id), 'gl')]
+    : [round('Refresh', 'retry', () => lookNow(going()), 'gl follow-again'), showPause(round('Pause all', 'pause', (e) => pauseOrResume(e.currentTarget), 'gl follow-pause')), round('Follow another', 'plus', followAnother, 'gl')]),
   open: ([id]) => {
     if (F.shown && F.shown !== id) leaveFollowed();
     renderFollowPage();
@@ -198,6 +192,16 @@ function followMenu(by, id) {
 }
 
 // ---------- pausing ----------
+
+// To pause the one that's open or all of them, or go on once that's done.
+function showPause(b, id) {
+  const some = id ? F.all.filter((g) => g.id === id) : F.all, off = some.length > 0 && some.every((g) => g.paused);
+  b.disabled = !some.length;
+  b.title = (off ? 'Resume' : 'Pause') + (id ? '' : ' all');
+  b.setAttribute('aria-label', b.title);
+  setIcon(b.firstChild, off ? 'play' : 'pause');
+  return b;
+}
 
 // Of the one that's open, or else of all of them. If only some are paused
 // either may be meant.

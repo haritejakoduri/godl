@@ -115,7 +115,8 @@ async fn start(reqs: Vec<Request>) -> Result<()> {
     let total = reqs.len();
     let mut failed = 0;
     for req in reqs {
-        let (source, output) = (remote::shown(&req.source), req.output.clone());
+        let to = if req.options.torbox_only { "your TorBox account".into() } else { req.output.clone() };
+        let (source, output) = (remote::shown(&req.source), to);
         match (start_one(req).await, total) {
             (Ok((id, note)), 1) => {
                 if !note.is_empty() {

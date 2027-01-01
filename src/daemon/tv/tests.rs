@@ -86,7 +86,8 @@ async fn a_programme_to_come_waits_for_its_time_and_for_nothing_else() {
     tools(&rig, "printf abc; exec sleep 60");
     let id = with_channel(&rig, "http://127.0.0.1:1/x").await;
     let out = rig.dir.path().to_str().unwrap().to_string();
-    rig.set(|s| (s.max_concurrent, s.hours_on, s.hours_from, s.hours_to) = (1, true, 0, 0));
+    tokio::spawn(rig.d.clone().keep_hours());
+    rig.set(|s| s.max_concurrent = 1);
     let (from, to) = (now() + 3, now() + 6);
     let j = rig.record(id, from, to, "Weather", &out).unwrap();
     assert_eq!((j.status, rig.record(id, from, to, "Weather", &out).unwrap().id), (JobStatus::Queued, j.id.clone()));

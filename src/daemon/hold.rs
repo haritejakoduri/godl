@@ -203,13 +203,22 @@ impl Daemon {
     pub(super) async fn keep_hours(self: Arc<Self>) {
         loop {
             let again = self.mind_held().await;
-            let next = [self.wary.next(), self.pace.next(), to_change(&self.settings(), Local::now())];
+            let next = [self.wary.next(), self.pace.next(), to_change(&self.settings(), Local::now()), self.next_start()];
             tokio::select! {
                 _ = self.look_again.notified() => {}
                 _ = tokio::time::sleep(next.into_iter().flatten().fold(LOOK, Duration::min)), if again => {}
                 _ = self.stop.cancelled() => return,
             }
         }
+    }
+
+    /// How long until the first one that's to start at a time of its own.
+    fn next_start(&self) -> Option<Duration> {
+        let now = Local::now();
+        let starts = self.store.queued_jobs().ok()?.into_iter().map(|j| j.options.start_at).filter(|at| *at > now.timestamp());
+        let left = starts.min()? * 1000 - now.timestamp_millis();
+        // Not a hair too early, as that's another round.
+        Some(Duration::from_millis(left.max(0) as u64 + 20))
     }
 
     /// Does that once, and says whether time alone can change anything.

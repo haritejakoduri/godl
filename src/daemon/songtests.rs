@@ -29,6 +29,7 @@ while [ $# -gt 1 ]; do
     esac
     shift
 done
+if [ -e "$dir/down" ]; then echo "ERROR: [youtube:tab] PL: Unable to download webpage" >&2; exit 1; fi
 mkdir -p "$out"
 ids=$(sed -n 's/^{"id": "\([^"]*\)".*/\1/p' "$dir/list.json" 2>/dev/null)
 case "$list$1" in
@@ -150,6 +151,12 @@ async fn an_album_gets_its_folder_and_numbers() {
     rig.retry_missing(&j.id).unwrap();
     let j = rig.completed(&j.id).await;
     assert!(rig.last_asked().contains(" -I 2 ") && j.options.missing.len() == 1, "still gone");
+    // Nor does it take anything away if the list can't be had just then.
+    rig.put("down", "");
+    rig.retry_missing(&j.id).unwrap();
+    let j = rig.completed(&j.id).await;
+    assert!(j.options.missing.len() == 1 && j.resolved_paths.len() == 2 && j.options.note.contains("Unable to download"), "{j:?}");
+    fs::remove_file(rig.dir.path().join("down")).unwrap();
     rig.put("gone", "");
     rig.retry_missing(&j.id).unwrap();
     let j = rig.completed(&j.id).await;
@@ -237,6 +244,12 @@ async fn singles_videos_and_lists_by_hand() {
     let j = rig.completed(&id).await;
     assert_eq!((&j.name()[..], j.options.folder.is_none()), ("The list", true), "videos are called what their list is");
     assert!(rig.out("Song a [a].opus").is_file());
+
+    // Asked for before it was here, its name is the list's, and no file's.
+    rig.store.modify_job(&j.id, |j| j.options.rename = "Road trip".into()).unwrap();
+    rig.name_at_last(&j.id);
+    let j = rig.store.job(&j.id).unwrap();
+    assert_eq!((&j.name()[..], &j.options.rename[..], &j.options.note[..]), ("Road trip", "", ""));
 
     // Picked by hand.
     let id = rig.store.new_id().unwrap();

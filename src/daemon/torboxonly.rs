@@ -90,19 +90,30 @@ impl Daemon {
     }
 
     /// Deletes a job's torrent from the account, as the user wants that.
-    pub(super) async fn delete_from_torbox(&self, id: &str) -> Result<()> {
-        self.halt(id).await;
-        let job = self.job(id)?;
-        if job.options.torbox_id == 0 {
-            return Ok(());
-        }
-        match self.torbox()?.delete(job.options.torbox_id).await {
+    pub(super) async fn delete_from_torbox(&self, job: &Job) -> Result<Job> {
+        let client = self.torbox()?;
+        let done = match job.options.torbox_id {
+            // It never got there.
+            0 if job.info_hash.is_empty() => Ok(()),
+            // It was waiting for a slot, and may have got one since.
+            0 => match client.find_by_hash(&job.info_hash).await? {
+                Some(t) => client.delete(t.id).await,
+                None => {
+                    let all = client.queued().await?;
+                    match all.iter().find(|q| q.hash.eq_ignore_ascii_case(&job.info_hash)) {
+                        Some(q) => client.delete_queued(q.id).await,
+                        None => Ok(()),
+                    }
+                }
+            },
+            id => client.delete(id).await,
+        };
+        match done {
             // It's gone already.
             Err(e) if e.downcast_ref::<ApiError>().is_some_and(|e| e.status == 404) => {}
             r => r?,
         }
-        self.store.modify_job(id, |j| (j.options.torbox_id, j.options.torbox_own) = (0, false))?;
-        Ok(())
+        self.store.modify_job(&job.id, |j| (j.options.torbox_id, j.options.torbox_own) = (0, false))
     }
 }
 
@@ -199,6 +210,11 @@ mod tests {
                         "download_speed":2097152,"download_finished":{done},"download_present":{done},"files":{files}}}"#
                     ))
                 }
+                "/queued/controlqueued" => {
+                    a.did.push("unqueue".into());
+                    a.queue.clear();
+                    ok("null".into())
+                }
                 "controltorrent" => {
                     a.did.push("delete".into());
                     a.all.clear();
@@ -274,6 +290,13 @@ mod tests {
         let r = rig.handle(Request { from_torbox: true, ..Request::job(Cmd::Remove, &id) }).await;
         assert!(r.ok && rig.store.job(&id).is_err(), "{}", r.error);
         assert_eq!(did(&a), "add delete");
+        // Also while it waits for a slot there.
+        a.lock().unwrap().full = true;
+        let id = only(&rig).await;
+        rig.until(&id, "waited", |v| !v.job.info_hash.is_empty()).await;
+        let r = rig.handle(Request { from_torbox: true, ..Request::job(Cmd::Remove, &id) }).await;
+        assert!(r.ok && rig.store.job(&id).is_err(), "{}", r.error);
+        assert_eq!(did(&a), "add unqueue");
         go.store(true, SeqCst);
     }
 

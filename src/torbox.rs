@@ -256,6 +256,13 @@ impl Client {
         Ok(())
     }
 
+    /// The same for one that waits for a slot.
+    pub async fn delete_queued(&self, id: i64) -> Result<()> {
+        let body = serde_json::json!({"queued_id": id, "operation": "delete"});
+        self.call::<Value>(self.request(Method::POST, "/queued/controlqueued").json(&body)).await?;
+        Ok(())
+    }
+
     /// Whether TorBox already has a torrent, so adding it is instant.
     pub async fn cached(&self, hash: &str) -> Result<bool> {
         let q = [("hash", hash), ("format", "object")];

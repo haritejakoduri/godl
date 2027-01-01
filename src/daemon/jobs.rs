@@ -355,18 +355,20 @@ impl Daemon {
     /// Takes a job off the list, and with `purge` its files off the disk.
     /// Answers with the job as it was.
     pub(super) async fn remove(&self, id: &str, purge: bool) -> Result<Job> {
-        self.remove_if(id, purge, true).await
+        self.remove_if(id, purge, true, false).await
     }
 
     /// The same, but unless the user is `sure` nothing's deleted for good
     /// that they could want back.
-    pub(super) async fn remove_if(&self, id: &str, purge: bool, sure: bool) -> Result<Job> {
+    pub(super) async fn remove_if(&self, id: &str, purge: bool, sure: bool, from_torbox: bool) -> Result<Job> {
         self.job(id)?;
         self.halt(id).await;
         let job = self.job(id)?;
         if purge {
             disk::wait(|| self.put_away(&job, sure))?;
         }
+        // Only now: the user may have been asked about the files, and said no.
+        let job = if from_torbox { self.delete_from_torbox(&job).await? } else { job };
         if let Some(forget) = self.forget_torbox(&job) {
             tokio::spawn(forget);
         }

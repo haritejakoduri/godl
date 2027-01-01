@@ -750,8 +750,8 @@ struct Action {
     ids: Vec<String>,
     action: String,
     purge: bool,
-    /// Delete it from the TorBox account too.
-    from_torbox: bool,
+    /// Which of them to delete from the TorBox account too.
+    from_torbox: Vec<String>,
     /// The user was asked about what an earlier try answered with.
     sure: bool,
     /// The new name, the new link, or which one to go before.
@@ -799,7 +799,7 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
     for id in a.ids {
         let req = Request {
             purge: a.purge && cmd == Cmd::Remove,
-            from_torbox: a.from_torbox,
+            from_torbox: a.from_torbox.contains(&id),
             sure: a.sure,
             source: a.to.clone(),
             ..Request::job(cmd, &id)

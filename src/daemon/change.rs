@@ -373,6 +373,10 @@ impl Daemon {
         if job.options.rename.is_empty() {
             return;
         }
+        if job.is_list() && own_folder_of(&job).is_none() {
+            let _ = self.store.modify_job(id, |j| j.options.title = std::mem::take(&mut j.options.rename));
+            return;
+        }
         let folder = own_folder_of(&job).is_some() || disk::wait(|| files::roots(&job).first().is_some_and(|r| r.is_dir()));
         let done = cleaned(&job.options.rename, &called(&job).unwrap_or_default(), folder).and_then(|n| self.rename_now(&job, &n));
         if let Err(e) = done {

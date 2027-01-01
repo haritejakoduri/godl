@@ -19,9 +19,9 @@ use crate::{
     daemon::{files, follow as following},
     disk,
     iptv::Kept,
-    jobreq, kinds, paths, reqhdr, sponsor,
+    jobreq, kinds, paths, reqhdr, songs, sponsor,
     store::{
-        self, Job, JobOptions, JobStatus, JobType, Settings, Song, VIA_TORBOX, Watched,
+        self, Job, JobOptions, JobStatus, JobType, Missing, Settings, Song, SongFolder, VIA_TORBOX, Watched,
         follow::{About, Feed, Follow, Pause, Video},
         had::Kind as Had,
         library::{Called, Known},
@@ -180,6 +180,9 @@ struct Entry {
     song: Option<Song>,
     pictures: bool,
     chosen: Vec<usize>,
+    sponsors: String,
+    folder: Option<SongFolder>,
+    missing: Vec<Missing>,
     /// Only in a locked file.
     headers: Vec<String>,
     cookies_from_browser: String,
@@ -261,6 +264,13 @@ impl Entry {
             song: o.song,
             pictures: o.pictures,
             chosen: o.chosen,
+            sponsors: o.sponsors,
+            folder: o.folder,
+            missing: o
+                .missing
+                .into_iter()
+                .map(|m| Missing { link: if secrets { m.link } else { without_login(&m.link).0 }, ..m })
+                .collect(),
             headers: headers(o.headers, secrets),
             cookies_from_browser: cookies(o.cookies_from_browser, secrets),
         })
@@ -310,6 +320,15 @@ impl Entry {
             song: self.song.map(|s| Song { cover: String::new(), ..s }),
             pictures: self.pictures,
             chosen: self.chosen.into_iter().take(1000).collect(),
+            sponsors: Some(self.sponsors).filter(|s| ["off", "skip", "cut"].contains(&&s[..])).unwrap_or_default(),
+            folder: self.folder.and_then(song_folder),
+            missing: self
+                .missing
+                .into_iter()
+                .filter(|m| m.link.is_empty() || jobreq::is_web(&m.link))
+                .filter(plain_link)
+                .take(1000)
+                .collect(),
             headers: headers(self.headers, to.secrets),
             cookies_from_browser: cookies(self.cookies_from_browser, to.secrets),
             ..Default::default()
@@ -359,6 +378,17 @@ impl Entry {
             ..Job::new(d.store.new_id().ok()?, kind, self.source, output)
         })
     }
+}
+
+fn plain_link(m: &Missing) -> bool {
+    !m.link.contains(char::is_control) && m.link.len() < 16 << 10 && m.at >= 0
+}
+
+/// It and its playlist file are to be in the output folder, and nowhere else.
+fn song_folder(f: SongFolder) -> Option<SongFolder> {
+    let stem = f.file.strip_suffix(".m3u8")?;
+    let fits = |n: &str| songs::safe(n) == n && !n.starts_with('.');
+    ((f.name.is_empty() || fits(&f.name)) && fits(stem) && (0..=9).contains(&f.digits)).then_some(f)
 }
 
 fn numbered(name: &str, n: usize) -> String {
@@ -915,5 +945,21 @@ impl Section for TvLists {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn songs_go_nowhere_but_in_their_folder() {
+        let of = |name: &str, file: &str| song_folder(SongFolder { name: name.into(), file: file.into(), ..Default::default() }).is_some();
+        assert!(of("Mix", "Mix.m3u8") && of("", "Mix.m3u8") && of("AC⧸DC", "AC⧸DC.m3u8"));
+        for (name, file) in
+            [("..", "x.m3u8"), ("a/b", "x.m3u8"), ("/etc", "x.m3u8"), ("Mix", "../x.m3u8"), ("Mix", "x.txt"), ("Mix", ".m3u8")]
+        {
+            assert!(!of(name, file), "{name} {file}");
+        }
     }
 }

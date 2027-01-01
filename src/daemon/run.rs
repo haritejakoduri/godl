@@ -250,7 +250,21 @@ impl Daemon {
             }
             self.download_video_of(&self.in_its_folder(j, rt).await?, rt).await
         };
-        let r = work.await;
+        let mut r = work.await;
+        if let Err(e) = &r
+            && j.options.only_missing
+            && !rt.cancel.is_cancelled()
+        {
+            // What's here of the list is no less so, and what's missing still is.
+            let why = format!("The missing ones couldn’t be looked for: {e:#}");
+            let now = self.store.modify_job(&j.id, |j| (j.options.note = why, j.options.begun.clear()).1)?;
+            if let Ok(size) = saved_size(&now.resolved_paths) {
+                self.log(&j.id, &now.options.note);
+                let mut l = rt.live.lock().unwrap();
+                (l.done, l.total) = (size, size);
+                r = Ok(());
+            }
+        }
         if let Err(e) = &r {
             self.log(&j.id, &format!("error: {e:#}"));
         }

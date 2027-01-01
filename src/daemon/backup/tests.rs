@@ -5,7 +5,7 @@ use crate::{
     connections::{Connection, Kind},
     daemon::tests::{Rig, rig, serve},
     store::{
-        Job, JobStatus, JobType, Watched,
+        Job, JobStatus, JobType, Missing, SongFolder, Watched,
         follow::{About, Feed, Follow, Seen, Video},
         had::Kind as Had,
         library::Called,
@@ -66,6 +66,8 @@ async fn used() -> Rig {
     film.options.ended = 1_700_000_100;
     let mut clip = job(&a, "bbbbbbbb", JobType::Social, "https://v.test/watch?v=1", "", JobStatus::Completed);
     clip.resolved_paths = vec![paths::to_string(&a.out("Clip.mp4"))];
+    clip.options.folder = Some(SongFolder { name: "Mix".into(), file: "Mix.m3u8".into(), ..Default::default() });
+    clip.options.missing = vec![Missing { id: "m".into(), at: 2, link: "https://v.test/watch?v=m".into(), ..Default::default() }];
     let half = job(&a, "cccccccc", JobType::Url, "https://x.test/half.zip", "half.zip", JobStatus::Active);
     let mut bad = job(&a, "dddddddd", JobType::Social, "https://v.test/watch?v=2", "", JobStatus::Failed);
     bad.error_msg = "no answer from https://v.test/?token=err-secret".into();
@@ -144,6 +146,8 @@ async fn moves_to_another_computer() {
     assert_eq!((jobs[0].created_at.timestamp(), jobs[0].options.ended), (1_700_000_000, 1_700_000_100));
     assert_eq!(jobs[0].options.left_at("Dawn.mkv"), Some(600.0));
     assert_eq!(jobs[1].resolved_paths, [paths::to_string(&b.out("Clip.mp4"))], "it has been copied over");
+    let o = &jobs[1].options;
+    assert_eq!((o.folder.as_ref().unwrap().name.as_str(), o.missing[0].at, o.missing[0].id.as_str()), ("Mix", 2, "m"));
     assert_eq!(jobs[2].bytes_done, 0);
     assert_eq!(fs::read(b.out("half.zip")).unwrap(), b"something else");
 

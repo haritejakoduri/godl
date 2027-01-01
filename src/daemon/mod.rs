@@ -411,12 +411,7 @@ impl Daemon {
             Cmd::Seen => done(self.seen(&id)?),
             Cmd::Retry => done(self.retry(&id).await?),
             Cmd::Cancel => done(self.cancel(&id).await?),
-            Cmd::Remove => {
-                if req.from_torbox {
-                    self.delete_from_torbox(&id).await?;
-                }
-                done(self.remove_if(&id, req.purge, req.sure).await?)
-            }
+            Cmd::Remove => done(self.remove_if(&id, req.purge, req.sure, req.from_torbox).await?),
             Cmd::DownloadHere => done(self.download_here(&id, &req.options.torrent_files).await?),
             Cmd::Rename => done(self.rename(&id, &req.source)?),
             Cmd::Move => done(self.put_before(&id, Some(req.source.as_str()).filter(|s| *s != "first"))?),

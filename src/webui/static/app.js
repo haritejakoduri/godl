@@ -1091,7 +1091,7 @@ function applyJobs(list) {
   if (first) renderHead();
   if (here.view === 'downloads' && here.at.length) {
     // One taken off the list here closes. What's become of any other is said.
-    if (state.removed.has(here.at[0])) closeLayers(layers.length).then(() => goUp()); else renderDetail();
+    if (state.removed.has(here.at[0]) && !state.jobs.has(here.at[0])) closeLayers(layers.length).then(() => goUp()); else renderDetail();
   }
 }
 
@@ -1341,7 +1341,7 @@ async function askedFor(ids, what, title, yes) {
 async function jobAction(ids, action) {
   const jobs = ids.map((id) => state.jobs.get(id)).filter(Boolean), one = jobs.length === 1;
   const them = one ? '“' + jobName(jobs[0]) + '”' : count(jobs.length, 'download');
-  let purge = false, from_torbox = false;
+  let purge = false, from_torbox = [];
   if (action === 'remove') {
     // What was put in the TorBox account to be there.
     const kept = jobs.filter((j) => j.torbox_stays), there = jobs.every((j) => j.torbox_only), too = el('input', { type: 'checkbox' });
@@ -1351,7 +1351,7 @@ async function jobAction(ids, action) {
     ], more);
     if (!how) return false;
     purge = how === 'files';
-    from_torbox = too.checked;
+    from_torbox = too.checked ? kept.map((j) => j.id) : [];
   } else if (action === 'retry' && jobs.some((j) => j.status === 'completed')) {
     if (!await ask('Download ' + them + ' again?', 'The finished ' + (one ? 'file is' : 'files are') + ' replaced.', [['Download again', true, 'cta']])) return false;
   }

@@ -728,6 +728,10 @@ paused. `GODL_NO_ANIMATION=1` keeps everything still, and so does
 | `A` | Try all again that a video site refused |
 | `/` | Search by name, link or folder |
 | `t` `T` | Sort by something else, the other way round |
+| `F` | Show only some: what's on its way, ready, not opened yet, or failed |
+
+The order and what's shown are kept for the next time, here and in a
+server's folders. Changing them goes to the top of the list.
 
 **Adding.** Give it a link, and it looks what's behind it: a file's name
 and size, a video's title, length and size in the quality you choose, or
@@ -761,8 +765,10 @@ name, username and password, as `godl connection add` does, and `d`
 removes one. In a server's folder `enter` opens a folder, `←` goes back
 up, `space` chooses files and folders, and `d` downloads what's chosen,
 or the one you're at; `D` downloads the whole folder. `o` plays a file
-straight from the server. `/` searches the folder and `t` sorts it by
-name, size or date. Each file or folder becomes a download of its own; a
+straight from the server. `/` searches the folder, `t` sorts it by
+name, size, date or type, and `F` shows only its videos, only its music
+and so on. `V` chooses all that's shown, and `r` looks again at what's in
+the folder. Each file or folder becomes a download of its own; a
 folder keeps its name and what's in it.
 
 **Share** (`3`, or `S`) is `godl serve` with a form: the folder, who can

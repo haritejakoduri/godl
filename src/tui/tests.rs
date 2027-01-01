@@ -635,15 +635,72 @@ fn sorting() {
     assert_eq!(ui.ids(), "dcba");
     ui.press("t");
     assert_eq!(ui.ids(), "bdca");
-    assert_eq!(ui.m.current().unwrap().job.id, "d");
+    assert_eq!(ui.m.current().unwrap().job.id, "b", "the first one");
     ui.shows("▶ Name");
     ui.press("T");
     assert_eq!(ui.ids(), "cdba", "what's ready stays below");
     ui.shows("The usual way round");
     ui.press("Tt");
-    assert_eq!(ui.m.sort, JobSort::Status);
+    assert_eq!(ui.m.order.sort, JobSort::Status);
     ui.press("j");
     ui.lacks("Sort by");
+    ui.shows("Showing all by state");
+
+    ui.press("F");
+    assert_eq!((ui.ids(), ui.m.cursor), ("dbc".into(), 0));
+    ui.shows("Showing only what’s on its way, by state");
+    // It's the same the next time.
+    let mut again = Model::new(ui.book());
+    again.update(Msg::Jobs(ui.m.snapshot.clone()));
+    assert_eq!((again.order, again.jobs.len()), (ui.m.order, 3));
+    ui.press("FFF");
+    ui.shows("There are none of those now.");
+    ui.press("F");
+    assert_eq!(ui.ids().len(), 4);
+}
+
+#[test]
+fn a_folders_order_is_kept() {
+    let all = ["/a.mkv", "/b.mp3", "/c.avi", "/sub/", "/tub/"];
+    let mut ui = browsing(&all);
+    let at = |ui: &Ui| ui.m.servers.folder.as_ref().map(|f| f.shown[f.cursor].path.clone()).unwrap();
+    ui.press("GT");
+    ui.shows("Sort by");
+    assert_eq!(at(&ui), "/tub/");
+    ui.press("TttGt");
+    ui.shows("▶ Type");
+    assert_eq!(at(&ui), "/sub/");
+    ui.press("GF");
+    ui.lacks("Sort by");
+    ui.shows("only videos, by type");
+    ui.lacks("b.mp3");
+    assert_eq!(at(&ui), "/sub/");
+
+    // Also in the next folder, after which it's back where it was.
+    ui.press("j\n");
+    ui.answer(listing("/tub/", &["/tub/x.pdf"]));
+    ui.shows("There are none of those here.");
+    ui.code(KeyCode::Left);
+    assert_eq!(at(&ui), "/tub/");
+    // And once it's opened again.
+    ui.press("\x1b\n");
+    ui.answer(listing("/", &all));
+    ui.shows("only videos, by type");
+    ui.press("F");
+    ui.shows("only music");
+    ui.press("F");
+    ui.shows("b.mp3");
+    ui.lacks("only");
+
+    ui.press("V");
+    ui.shows("5 chosen");
+    ui.press("V");
+    ui.lacks("chosen");
+    ui.press("G");
+    let on = at(&ui);
+    assert!(matches!(ask(ui.press("r")), Ask::List { dir, .. } if dir == "/"));
+    ui.answer(listing("/", &["/0.avi", "/a.mkv", "/b.mp3", "/c.avi"]));
+    assert_eq!(at(&ui), on);
 }
 
 #[test]

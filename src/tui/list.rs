@@ -14,6 +14,7 @@ use super::{
     model::Model,
     page::{Glass, Head, Key, Page, Row, bad, bold, cut, soft, tick},
     paint::WATER,
+    sort::{self, JobSort, Show},
     words::{self, Beside, Place},
 };
 use crate::{daemon::protocol::JobView, format, store::JobStatus, summary::Summary};
@@ -29,6 +30,7 @@ pub const KEYS: &[Key] = &[
     ("A", "Try all again that a video site refused"),
     ("/", "Search"),
     ("t  T", "Sort by something else, the other way round"),
+    ("F", "Show only some: what’s ready, what failed…"),
     ("v  V", "Choose several, or all"),
     ("1-4", "Downloads, Servers, Share, Settings (or tab)"),
     ("q", "Quit; downloads go on"),
@@ -50,8 +52,17 @@ impl Model {
             page.row(row);
             page.gap();
         }
+        let by = JobSort::ALL[self.order.sort as usize].1.to_lowercase();
+        let by = (self.order.sort != JobSort::Newest).then_some(&by[..]);
+        if let Some(said) = sort::said(self.order.show.name(), by, self.order.reversed) {
+            page.text(soft(format!("Showing {}", if self.order.show == Show::All { format!("all {said}") } else { said })));
+            page.gap();
+        }
         if self.jobs.is_empty() {
-            return page.text(format!("No download matches “{}”.", self.search.query));
+            return page.text(match &self.search.query[..] {
+                "" => "There are none of those now. F shows others.".into(),
+                q => format!("No download matches “{q}”."),
+            });
         }
         let place = |i: usize| Place::of(self.jobs[i].job.status);
         let first = |i: usize| i == 0 || place(i) != place(i - 1);

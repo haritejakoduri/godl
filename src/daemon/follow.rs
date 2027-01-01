@@ -1283,7 +1283,9 @@ echo ']}'
         for id in [&jobs[1].id, &jobs[2].id, &running.id] {
             assert_eq!(state(&c, id), (JobStatus::Paused, true));
         }
-        let asked = || fs::read_to_string(c.dir.path().join("asked")).unwrap().lines().count();
+        // Downloads ask it too, and the other one's may begin: there's a place for them now.
+        let looks = |l: &&str| l.starts_with("-J");
+        let asked = || fs::read_to_string(c.dir.path().join("asked")).unwrap().lines().filter(looks).count();
         let before = asked();
         assert!(c.follow(Ask::Check { id: f.id.clone() }).await.unwrap_err().to_string().contains("is paused"));
         c.store.modify_follow(&f.id, |f| (f.due, f.error) = (now() - 9, "refused".into())).unwrap();

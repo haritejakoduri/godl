@@ -169,6 +169,7 @@ function leaveFollowed() {
 }
 
 addPage('watch', 'follow', {
+  anywhere: true,
   title: ([id]) => (id ? (followOf(id) || { name: 'Following' }).name : 'Following'),
   tools: ([id]) => (id ? [showPause(round('Pause', 'pause', () => pauseOrResume(), 'gl follow-pause'), id), round('More', 'more', (e) => followMenu(e.currentTarget, id), 'gl')]
     : [round('Refresh', 'retry', () => lookNow(going()), 'gl follow-again'), showPause(round('Pause all', 'pause', (e) => pauseOrResume(e.currentTarget), 'gl follow-pause')), round('Follow another', 'plus', followAnother, 'gl')]),

@@ -177,6 +177,38 @@ async fn serves_the_page() {
     assert_eq!(s.status(Method::GET, "/nope", &[]).await, 404);
 }
 
+/// A listener is handed the event. A function that takes something else, such
+/// as `goUp(to)`, would go to "[object PointerEvent]", so it has to be called
+/// from one: `() => goUp()`.
+#[test]
+fn listeners_take_no_event_for_something_else() {
+    // These look at what they're given.
+    let fine = ["openFind"];
+    let taken = Regex::new(r"(?m)^(?:async )?function (\w+)\(([^)]+)\)|^const (\w+) = (?:async )?\(([^)]+)\) =>").unwrap();
+    let handed = Regex::new(r"addEventListener\('[\w-]+', (\w+)[,)]|\bon[a-z]+: (\w+)\s*[,}]|\.on[a-z]+ = (\w+);").unwrap();
+    let scripts = || STATIC.iter().filter(|(n, ..)| n.ends_with(".js")).map(|(n, ..)| (*n, asset(n)));
+    let mut takes = HashSet::new();
+    for (_, text) in scripts() {
+        for c in taken.captures_iter(text) {
+            let (name, with) = (c.get(1).or(c.get(3)).unwrap().as_str(), c.get(2).or(c.get(4)).unwrap().as_str());
+            if !["e", "ev", "event"].contains(&with.trim()) && !fine.contains(&name) {
+                takes.insert(name);
+            }
+        }
+    }
+    assert!(takes.contains("goUp"));
+    let mut wrong = vec![];
+    for (file, text) in scripts() {
+        for c in handed.captures_iter(text) {
+            let name = c.iter().skip(1).flatten().next().unwrap().as_str();
+            if takes.contains(name) {
+                wrong.push(format!("{file}: {}", &c[0]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Only the script of the worker that decodes films may run WebAssembly.
 #[tokio::test]
 async fn the_decoder_has_a_policy_of_its_own() {

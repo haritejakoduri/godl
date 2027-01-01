@@ -17,6 +17,7 @@ async function loadLibrary() {
     // What there was no picture of may have one by now.
     L.failed.clear();
     renderLibrary();
+    if (!$('player').hidden) showPlay();
   } catch { L.mark = null; /* with the next word from the feed */ }
 }
 onFeed.push((data) => {
@@ -145,7 +146,8 @@ addPage('watch', 'library', { title: 'Library', tools: () => [round('Search ever
 
 let season = null;   // the one that's shown
 addPage('watch', 'item', {
-  title: ([id]) => (itemOf(id) || { title: '' }).title,
+  up: '#watch/library', anywhere: true, bare: 'library',
+  title: ([id]) => (itemOf(id) || { title: '' }).title || 'Library',
   tools([id]) {
     const b = round('More', 'more', () => { const i = itemOf(id); if (i) openMenu(b, wholeMenu(i)); }, 'gl');
     b.setAttribute('aria-haspopup', 'menu');
@@ -266,6 +268,7 @@ function playEntry(i, e) {
   const j = state.jobs.get(e.job), req = { kind: 'job', job: e.job, file: e.file }, title = titleIn(i, e);
   if (j) seen(j);
   $('p-next').hidden = true;
+  order.item = i.id;
   if ($('player').hidden) { openPlayer(req, title, e.job); return; }
   keepPlace();
   P.req = req;
@@ -315,7 +318,7 @@ const FOUND = {
 let findSeq = 0, findTimer = 0;
 function openFind(q) { go(typeof q === 'string' && q ? address('watch', 'find', q) : '#watch/find'); }
 addPage('watch', 'find', {
-  title: 'Search',
+  title: 'Search', anywhere: true,
   open([q]) {
     if (q !== undefined) $('find-q').value = q;
     setTimeout(() => $('find-q').focus({ preventScroll: true }), 60);

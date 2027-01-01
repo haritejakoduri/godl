@@ -42,7 +42,7 @@ window.godlShrinks = (can) => { appShrinks = can; showPlay(); };
 
 // ---------- how it stands ----------
 
-const nextTo = (n) => { if (P.info && P.info.live) return { step: n }; const f = thisFile(); return f && P.files[P.files.indexOf(f) + n]; };
+const nextTo = (n) => { if (P.info && P.info.live) return { step: n }; if (songs()) return songAt(n); const f = thisFile(); return f && P.files[P.files.indexOf(f) + n]; };
 
 // What a message, a small window, a headset or a keyboard's media keys ask for.
 window.godlPlay = (what, at) => {
@@ -53,7 +53,7 @@ window.godlPlay = (what, at) => {
   else if (what === 'back') skip(-(at || 10));
   else if (what === 'forward') skip(at || 10);
   else if (what === 'to') seekTo(at);
-  else if (file) { if (file.step) stepChannel(what === 'next' ? 'next' : 'prev'); else playFile(file.file); }
+  else if (file) { if (file.step) stepChannel(what === 'next' ? 'next' : 'prev'); else if (file.go) file.go(); else playFile(file.file); }
 };
 
 // An iPhone finds TVs by itself, and godl can't there: its button for them
@@ -71,6 +71,7 @@ onStart.push(() => {
 let told = '', telling = 0;
 function showPlay() {
   if (!state.info) return;   // The page is only just opening.
+  showOrder();
   const film = !!(P.info && P.info.video);
   $('p-small').hidden = !film || !P.plays || !canShrink();
   if (onIphone()) $('p-cast').hidden = !airplay || !P.plays || !!P.soft;
@@ -88,7 +89,7 @@ function tellPhone() {
   // view does for a video of its own is left to the app.
   const stands = on ? {
     title: $('p-title').textContent, film: !!P.info.video, paused: video.paused, at: Math.round(now() * 1000), length: Math.round(duration() * 1000),
-    own: !!P.soft, wide: video.videoWidth, high: video.videoHeight, next: !!nextTo(1), previous: !!nextTo(-1),
+    own: !!P.soft, wide: video.videoWidth, high: video.videoHeight, speed: video.playbackRate, next: !!nextTo(1), previous: !!nextTo(-1),
   } : {};
   const say = encodeURIComponent(JSON.stringify(stands));
   if (say === told) return;
@@ -102,7 +103,7 @@ function tellBrowser(film) {
   if (!tab.metadata || tab.metadata.title !== title) tab.metadata = new MediaMetadata({ title, artist: 'godl' });
   tab.playbackState = video.paused ? 'paused' : 'playing';
   const length = duration(), at = now();
-  if (tab.setPositionState) tab.setPositionState(length > 0 && at <= length ? { duration: length, position: at, playbackRate: 1 } : undefined);
+  if (tab.setPositionState) tab.setPositionState(length > 0 && at <= length ? { duration: length, position: at, playbackRate: video.playbackRate || 1 } : undefined);
   const does = {
     play: () => godlPlay('play'), pause: () => godlPlay('pause'), stop: () => godlPlay('pause'),
     seekbackward: (d) => godlPlay('back', d.seekOffset), seekforward: (d) => godlPlay('forward', d.seekOffset),
@@ -115,7 +116,7 @@ function tellBrowser(film) {
     try { tab.setActionHandler(k, f); } catch { /* this browser doesn't know that one */ }
   }
 }
-for (const e of ['play', 'playing', 'pause', 'seeked', 'loadedmetadata', 'durationchange', 'resize', 'emptied', 'error', 'ended']) video.addEventListener(e, showPlay);
+for (const e of ['play', 'playing', 'pause', 'seeked', 'loadedmetadata', 'durationchange', 'resize', 'emptied', 'error', 'ended', 'ratechange']) video.addEventListener(e, showPlay);
 
 // ---------- keeping up ----------
 //

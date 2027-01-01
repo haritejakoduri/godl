@@ -867,7 +867,11 @@ fills up as it comes in.
   there as soon as it's ready, while the page is open. It's each browser's
   own choice, and off until you turn it on.
 - **What's new.** A dot marks what has arrived and hasn't been opened yet.
+  *Mark all as seen*, in the list's menu, takes them all off.
 - **Films** go on where you stopped, on whichever device you open them.
+- **Speed.** Films play at a quarter of their speed up to 4×, with voices at
+  their own pitch. The next episode goes on like that; songs don't.
+- **Shuffle and repeat** for the songs of an album or a folder.
 - **On the TV.** The player hands what it plays to a smart TV or a
   Chromecast on the same network, and is its remote then. What the TV
   can't play is converted by ffmpeg on the way (in the Android app only
@@ -896,7 +900,7 @@ fills up as it comes in.
 - **Sharing.** A shared folder comes with a code: another phone only has to
   point its camera at it (see [`godl serve`](#godl-serve--share-a-local-folder-over-httpswebdav)).
 - **Keys.** `/` searches, and the player takes the usual ones (space,
-  arrows, `f`, `m`).
+  arrows, `f`, `m`, and `<` `>` for the speed).
 
 ```sh
 godl web                                  # turn it on if needed, and open its window

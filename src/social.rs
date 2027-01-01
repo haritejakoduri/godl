@@ -50,6 +50,12 @@ pub fn in_list(link: &Url) -> bool {
     has("list") && (has("v") || link.host_str().is_some_and(|h| h.trim_start_matches("www.") == "youtu.be" && link.path().len() > 1))
 }
 
+/// Whether such a link is for the video alone, where nobody said. An album's
+/// is had from any of its songs, and is for all of them.
+pub fn is_for_one(link: &str) -> bool {
+    Url::parse(link).is_ok_and(|u| in_list(&u) && !u.query_pairs().any(|(n, v)| n == "list" && v.starts_with(crate::songs::ALBUM)))
+}
+
 /// Whether it's to a list or a channel, as far as a link tells.
 pub fn is_list(link: &str) -> bool {
     let Ok(link) = Url::parse(link) else { return false };
@@ -115,6 +121,13 @@ mod tests {
         assert_eq!(is("https://youtube.com/playlist?list=2"), (true, false), "it's the list itself");
         assert_eq!(is("https://notyoutube.com/watch?v=1"), (false, false));
         assert_eq!(is("https://i.redd.it/cat.JPG"), (false, false));
+    }
+
+    #[test]
+    fn a_link_to_a_song_of_an_album_is_for_the_album() {
+        assert!(!is_for_one("https://music.youtube.com/watch?v=ODKPweXQ51w&list=OLAK5uy_m-BaFj"));
+        assert!(is_for_one("https://music.youtube.com/watch?v=ODKPweXQ51w&list=PL1"));
+        assert!(!is_for_one("https://music.youtube.com/playlist?list=PL1") && !is_for_one("https://youtu.be/a"));
     }
 
     #[test]

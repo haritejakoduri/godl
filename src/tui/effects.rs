@@ -24,9 +24,9 @@ use crate::{
         self, client, inside,
         protocol::{Cmd, FileEntry, JobView, Request, Response},
     },
-    fileserver,
+    fileserver, follow,
     folders::{Folders, Listing, Private},
-    jobreq, mpv, paths, remote, show, sponsor,
+    jobreq, mpv, paths, show, sponsor,
     store::{Job, JobOptions, JobType, Settings},
     urlname::{self, Look},
     webdav::{self, Client, Entry},
@@ -71,7 +71,9 @@ pub enum Effect {
     /// A command, and what's to follow.
     Call(Box<Request>, Told),
     /// What's to follow from nothing else.
-    Then(Box<dyn FnOnce(&mut Model) -> Option<Effect> + Send>),
+    Then(After),
+    /// Something that may take a disk a moment, and what's to follow.
+    Work(Box<dyn FnOnce() -> After + Send>),
     /// Something the page can ask too.
     Web(Web),
     Sound(sound::Do),
@@ -99,6 +101,8 @@ pub enum Effect {
     /// What a screen asked for, under its number.
     Ask(u64, Ask),
 }
+
+pub type After = Box<dyn FnOnce(&mut Model) -> Option<Effect> + Send>;
 
 /// What's done once it has answered a command.
 pub type Told = Box<dyn FnOnce(&mut Model, Result<Response>) -> Option<Effect> + Send>;
@@ -226,6 +230,16 @@ impl Effect {
         Self::Then(Box::new(f))
     }
 
+    pub fn work<T: Send + 'static>(
+        f: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut Model, T) -> Option<Self> + Send + 'static,
+    ) -> Self {
+        Self::Work(Box::new(move || {
+            let found = f();
+            Box::new(move |m| then(m, found))
+        }))
+    }
+
     /// Those that can run side by side.
     pub fn each(self) -> Vec<Self> {
         match self {
@@ -270,6 +284,10 @@ impl Effect {
                 Msg::Called(then, Box::new(answer))
             }
             Self::Then(f) => Msg::Then(f),
+            Self::Work(f) => match tokio::task::spawn_blocking(f).await {
+                Ok(then) => Msg::Then(then),
+                Err(e) => Msg::Say(e.to_string(), true),
+            },
             Self::Web(w) => {
                 tokio::time::sleep(w.after).await;
                 let answer = client::ensure_running().and_then(|()| client::web(w.ask)).await;

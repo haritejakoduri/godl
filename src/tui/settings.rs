@@ -7,7 +7,7 @@ use super::{
     effects::{Answer, Ask},
     folders::Use,
     form::{Field, Form, Pressed, Value},
-    model::Next,
+    model::{Context, Next},
     page::{Key, Page},
     paint::BAD,
     times::{clock, minute},
@@ -20,8 +20,6 @@ use crate::{
 pub const KEYS: &[Key] = &[
     ("enter", "Change it, or switch it on or off"),
     ("esc", "While typing, leave it as it was"),
-    ("1-4", "Downloads, Servers, Share, Settings (or tab)"),
-    ("q", "Quit; downloads go on"),
 ];
 
 pub enum Edit {
@@ -520,7 +518,7 @@ impl SettingsTab {
         Some(Ask::Save(Box::new(s)))
     }
 
-    pub fn key(&mut self, k: KeyEvent) -> Next {
+    pub fn key(&mut self, k: KeyEvent, _: &Context) -> Next {
         let Some((_, form)) = &mut self.current else {
             return if k.code == KeyCode::Esc { Next::close() } else { Next::Stay };
         };
@@ -543,7 +541,7 @@ impl SettingsTab {
         self.save()
     }
 
-    pub fn draw(&self, page: &mut Page) {
+    pub fn draw(&self, page: &mut Page, _: &Context) {
         page.keys(&[("enter", if self.typing() { "save" } else { "change" }), ("?", "help"), ("q", "quit")]);
         page.note(BAD, &self.err);
         match &self.current {

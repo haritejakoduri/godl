@@ -323,9 +323,18 @@ async fn the_new_download_form() {
     let o = t.requests().await.unwrap().remove(0).options;
     assert_eq!((o.torrent_files.as_str(), o.seed_ratio, o.seed_time_sec, o.via.as_str()), ("1,3-4", 1.5, 5400, "p2p"));
 
-    let known = AddForm { title: " A talk ".into(), single: true, ..form("social", &["https://a/watch?v=1&list=2"]) };
+    let known = AddForm { title: " A talk ".into(), single: Some(true), ..form("social", &["https://a/watch?v=1&list=2"]) };
     let o = known.requests().await.unwrap().remove(0).options;
     assert!(o.title == "A talk" && o.single);
+    // Each of several albums comes in full, whichever of its songs the link is to.
+    let album = "https://music.youtube.com/watch?v=1&list=OLAK5uy_";
+    let links = [&format!("{album}a")[..], &format!("{album}b"), "https://youtube.com/watch?v=1&list=PL2", "https://youtube.com/playlist?list=PL2"];
+    let alone = async |single| {
+        let all = AddForm { single, ..form("social", &links) }.requests().await.unwrap();
+        all.iter().map(|r| r.options.single).collect::<Vec<_>>()
+    };
+    assert_eq!(alone(None).await, [false, false, true, false]);
+    assert_eq!(alone(Some(false)).await, [false; 4]);
     let r = form("url", &["https://a/x.bin", "https://b/x.bin"]).requests().await.unwrap();
     assert_eq!(r[1].output, paths::to_string(&rig.out("new").join("x (2).bin")));
     assert_eq!(r[0].concurrency, 4);

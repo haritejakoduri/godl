@@ -116,6 +116,8 @@ pub struct Add {
     pub form: Form,
     /// Once one is picked, it no longer follows from the link.
     by_hand: bool,
+    /// Whether it's for the list a video is in, once that's been picked.
+    whole: Option<bool>,
     pub found: Found,
     /// How often the link was changed.
     pub changes: u64,
@@ -189,6 +191,7 @@ impl Add {
         let mut add = Self {
             form,
             by_hand: false,
+            whole: None,
             found: Found::Nothing,
             changes: 0,
             files: None,
@@ -215,6 +218,7 @@ impl Add {
         let mut add = Self::new(links.first().copied().unwrap_or_default());
         add.many = links.iter().map(|l| Item { link: l.to_string(), on: true, ..Item::default() }).collect();
         add.at = add.many.len();
+        add.form.pick(WHOLE, usize::from(links.iter().any(|l| in_list(l) && !social::is_for_one(l))));
         add.show();
         add
     }
@@ -260,6 +264,9 @@ impl Add {
         if !self.by_hand {
             self.form.pick(KIND, guess(&self.link()) as usize);
         }
+        if self.whole.is_none() {
+            self.form.pick(WHOLE, usize::from(!social::is_for_one(&self.link())));
+        }
         self.show();
     }
 
@@ -275,8 +282,8 @@ impl Add {
         for (field, shown) in [
             (LINK, one),
             (KIND, one),
-            (QUALITY, is(Kind::Video)),
-            (WHOLE, is(Kind::Video) && link.as_ref().is_some_and(social::in_list)),
+            (QUALITY, is(Kind::Video) || self.many.iter().any(|i| i.on && guess(&i.link) == Kind::Video)),
+            (WHOLE, is(Kind::Video) && link.as_ref().is_some_and(social::in_list) || self.many.iter().any(|i| i.on && in_list(&i.link))),
             (VIA, is(Kind::Torrent) && self.torbox),
             (FILES, several.is_some() && !self.only_torbox()),
             (TITLE, music && video.is_some() && !list),
@@ -543,6 +550,9 @@ impl Add {
             }
             Pressed::Changed(field @ (KIND | WHOLE)) => {
                 self.by_hand |= field == KIND;
+                if field == WHOLE {
+                    self.whole = Some(self.form.picked(WHOLE) == 1);
+                }
                 (self.found, self.files) = (Found::Nothing, None);
                 self.show();
                 let ask = self.look();
@@ -665,6 +675,8 @@ impl Add {
             "type": kind,
             "auto": kind == "social",
             "links": links,
+            "preset": if kind == "social" { PRESETS[self.quality].name } else { "" },
+            "single": self.whole.map(|whole| !whole),
             "output": self.output()?,
             "rate": self.form.text(RATE).trim(),
             "start_at": self.start_at()?,
@@ -868,6 +880,10 @@ fn look_at(at: usize, link: &str) -> Effect {
         }
         None
     })
+}
+
+fn in_list(link: &str) -> bool {
+    Url::parse(link).is_ok_and(|u| social::in_list(&u))
 }
 
 fn sha256(v: &str) -> Result<String> {

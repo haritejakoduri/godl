@@ -288,7 +288,7 @@ async fn had_before(State(d): This, Input(f): Input<AddForm>) -> Reply {
         Some(p) => Kind::of_format(p.format),
         None => Kind::of_format(&f.format),
     };
-    let when = |l: &String| self::had(&d, l.trim(), kind, f.single);
+    let when = |l: &String| self::had(&d, l.trim(), kind, f.single.unwrap_or_else(|| social::is_for_one(l.trim())));
     Ok(json(f.links.iter().take(1000).map(when).collect::<Result<Vec<_>>>().or_status(BAD_REQUEST)?))
 }
 

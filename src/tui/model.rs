@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::{
     add::Add,
     anim::Anim,
+    cast::Cast,
     details::Details,
     devices::Devices,
     effects::{Answer, Ask, Effect, Web},
@@ -27,8 +28,9 @@ use super::{
     pop::{Item, Pop},
     settings::SettingsTab,
     sort::{self, EntrySort, JobSort},
-    sound::{self, Sound},
+    sound::{self, Song, Sound},
     tv::Tv,
+    value::Get,
     watch::Watch,
     words::{self, count},
 };
@@ -137,6 +139,8 @@ pub enum Over {
     Add(Add),
     Details(Details),
     Settings(SettingsTab),
+    /// Something for a TV, or what's on one.
+    Cast(Cast),
 }
 
 /// What a screen wants done after a key press.
@@ -430,7 +434,7 @@ impl Model {
                     (a, Some(Over::Add(o))) => o.answer(a),
                     (a, Some(Over::Details(o))) => o.answer(a, &cx),
                     (a, Some(Over::Settings(o))) => o.answer(a),
-                    (_, None) => None,
+                    (_, Some(Over::Cast(_)) | None) => None,
                 };
                 return ask.map(|a| Effect::Ask(id, a));
             }
@@ -452,7 +456,7 @@ impl Model {
         match &self.over {
             Some(Over::Add(o)) => o.typing(),
             Some(Over::Settings(o)) => o.typing(),
-            Some(Over::Details(_)) => false,
+            Some(Over::Details(_) | Over::Cast(_)) => false,
             None => self.shown().map_or_else(|| self.search.typing(), |s| s.typing()),
         }
     }
@@ -606,7 +610,7 @@ impl Model {
         // Of a section, and not of something to finish or leave first.
         let section = !typing
             && self.choosing.is_none()
-            && !matches!(self.over, Some(Over::Add(_) | Over::Details(_)))
+            && !matches!(self.over, Some(Over::Add(_) | Over::Details(_) | Over::Cast(_)))
             && !self.shown().is_some_and(|s| s.busy());
         if !typing && self.choosing.is_none() && !matches!(self.over, Some(Over::Add(_))) {
             if let Some(effect) = self.sound.key(plain(k)) {
@@ -662,6 +666,7 @@ impl Model {
             Some(Over::Add(o)) => o.key(k, &cx),
             Some(Over::Details(o)) => o.key(k, &cx),
             Some(Over::Settings(o)) => o.key(k, &cx),
+            Some(Over::Cast(o)) => o.key(k, &cx),
             None => {
                 let was = self.devices.servers.sorted();
                 let next = match self.section {
@@ -722,7 +727,7 @@ impl Model {
     fn menu(&mut self) -> bool {
         let cx = cx!(self);
         let menu = match &self.over {
-            Some(Over::Settings(_) | Over::Add(_)) => None,
+            Some(Over::Settings(_) | Over::Add(_) | Over::Cast(_)) => None,
             _ => match self.shown() {
                 Some(s) => s.menu(&cx),
                 None => self.job_menu(),
@@ -741,6 +746,7 @@ impl Model {
             (Use::Settings, Some(Over::Settings(o))) => return o.chosen(dir).map(|a| Effect::Ask(self.opened, a)),
             (Use::Save, Some(Over::Add(o))) => o.save_in(&dir),
             (Use::Follow, _) => self.following.save_in(&dir),
+            (Use::Send, _) => return self.devices.send_folder(dir),
             (Use::Share, _) => {
                 if let Err(e) = self.devices.sharing.chosen(&dir, whole_of_it) {
                     match e.downcast_ref::<Whole>() {
@@ -944,7 +950,7 @@ impl Model {
     }
 
     /// A song that's here plays on in the background, where it can.
-    fn play(&mut self, v: JobView) -> Option<Effect> {
+    pub fn play(&mut self, v: JobView) -> Option<Effect> {
         let sound = words::play(&v.job) == Some("listen");
         if sound && v.job.status.finished() && sound::possible() {
             let id = v.job.id.clone();
@@ -952,6 +958,33 @@ impl Model {
         }
         self.say("Starting the player…");
         Some(Effect::Play(Box::new(v)))
+    }
+
+    /// Asks which TV one of a download's files is for, its main one without a
+    /// name.
+    pub fn to_tv(&mut self, job: String, file: Option<String>, title: String) -> Option<Effect> {
+        let cast = Cast::of(job, file.unwrap_or_default(), title);
+        self.open(Over::Cast(cast), None);
+        Some(Cast::look(self.opened))
+    }
+
+    /// Plays all the songs of a download, one after another.
+    pub fn hear_all(&mut self, job: &str, r: Result<Value>) -> Option<Effect> {
+        let files = match r {
+            Ok(v) => v.all("files").iter().map(|f| f.text("name")).collect::<Vec<_>>(),
+            Err(e) => {
+                self.fail(&e);
+                return None;
+            }
+        };
+        let song = |file: String| Song { job: job.into(), title: sound::title(&file), file };
+        let mut songs: Vec<Song> = files.into_iter().filter(|f| words::is_sound(f)).map(song).collect();
+        if songs.is_empty() {
+            // The only one there is, whatever it's called.
+            let title = self.snapshot.iter().find(|v| v.job.id == job).map(|v| sound::title(&v.job.name()));
+            songs.push(Song { job: job.into(), title: title.unwrap_or_default(), file: String::new() });
+        }
+        self.sound.start(songs, 0)
     }
 
     /// What the daemon said to something it was to do with downloads.
@@ -1090,6 +1123,10 @@ impl Model {
                 o.draw(&mut page, &cx);
                 super::settings::KEYS
             }
+            (Some(Over::Cast(o)), _) if !o.choosing() => {
+                o.draw(&mut page, &cx);
+                super::cast::KEYS
+            }
             (_, Some(s)) => {
                 s.draw(&mut page, &cx);
                 s.help()
@@ -1111,6 +1148,10 @@ impl Model {
             (Some(Over::Add(o)), _) => {
                 o.draw(&mut page);
                 super::add::KEYS
+            }
+            (Some(Over::Cast(o)), _) if o.choosing() => {
+                o.draw(&mut page, &cx);
+                super::cast::KEYS
             }
             _ => help,
         };

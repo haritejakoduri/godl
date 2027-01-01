@@ -248,7 +248,9 @@ impl Page {
     /// What's added from now on is in a form on top of the rest.
     pub fn popup(&mut self, title: impl Into<String>, line: impl Into<String>) {
         let body = Body { title: title.into(), line: line.into(), ..Default::default() };
-        self.under = Some(std::mem::replace(&mut self.body, body));
+        let below = std::mem::replace(&mut self.body, body);
+        // Another form takes the place of the first.
+        self.under.get_or_insert(below);
     }
 
     /// What there's to say of the current row, in a panel of its own where

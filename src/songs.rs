@@ -16,7 +16,7 @@ use url::Url;
 use crate::{kinds, paths, store::nullable};
 
 /// What YouTube Music's albums begin with, among its playlists.
-const ALBUM: &str = "OLAK5uy_";
+pub const ALBUM: &str = "OLAK5uy_";
 
 /// A list as "yt-dlp -J --flat-playlist" has it, which writes null for what
 /// it doesn't know.

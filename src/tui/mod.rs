@@ -11,6 +11,7 @@
 mod add;
 mod anim;
 mod browse;
+mod cast;
 mod details;
 mod devices;
 mod effects;

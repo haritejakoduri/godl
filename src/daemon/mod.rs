@@ -30,6 +30,7 @@ mod settings;
 mod sources;
 #[cfg(all(test, unix))]
 mod sourcetests;
+mod sponsors;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -149,6 +150,7 @@ pub struct Daemon {
     web: web::Web,
     tv: tv::Tv,
     shown: sources::Shown,
+    sponsors: sponsors::Sponsors,
     pub(crate) follower: follow::Follower,
     backups: backup::Backups,
     updates: update::Updates,
@@ -222,6 +224,7 @@ impl Daemon {
             stream_server: OnceCell::new(),
             web: Default::default(),
             shown: Default::default(),
+            sponsors: Default::default(),
             follower: Default::default(),
             backups: Default::default(),
             updates: Default::default(),

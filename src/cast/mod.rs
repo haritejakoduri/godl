@@ -496,6 +496,14 @@ impl Show {
         }
     }
 
+    /// The end of the sponsor part that it's just come to, playing from `was`
+    /// to `at`.
+    fn past(&self, was: f64, at: f64) -> Option<f64> {
+        let info = self.what.info();
+        let [_, to] = info.skip.iter().find(|[from, to]| was <= *from && *from <= at && at < to - 2.0 && at - was < 5.0)?;
+        Some(if info.duration > 0.0 { to.min(info.duration - 1.0) } else { *to })
+    }
+
     async fn run(mut self) -> Result<()> {
         let tv = self.state.lock().unwrap().tv.clone();
         let opening = async {
@@ -712,6 +720,16 @@ impl Show {
                         _ => {}
                     }
                     played |= now.phase == Phase::Playing;
+                    // Where the TV itself can go on elsewhere, sponsor parts
+                    // are skipped there too, unless one was gone to by hand.
+                    if form == Form::Original
+                        && now.phase == Phase::Playing
+                        && let Some(to) = self.past(was, now.at)
+                        && remote.seek(to).await.is_ok()
+                    {
+                        self.state.lock().unwrap().at = to;
+                        continue;
+                    }
                     let paused = now.phase == Phase::Paused;
                     {
                         let mut s = self.state.lock().unwrap();

@@ -8,6 +8,7 @@ use super::{Daemon, client, web};
 use crate::{
     browsers, disk, folders, kinds, limiter, paths,
     proxy::Proxy,
+    sponsor,
     store::{EVERY_DAY, JobOptions, Settings, VIA_P2P, VIA_TORBOX},
     torbox,
 };
@@ -80,6 +81,9 @@ impl Daemon {
         s.sign_in_with = s.sign_in_with.trim().into();
         if !s.sign_in_with.is_empty() && browsers::name(&s.sign_in_with).is_none() {
             bail!("godl can’t use the sign-in of {:?}", s.sign_in_with);
+        }
+        if !["", sponsor::SKIP, sponsor::CUT].contains(&s.sponsors.as_str()) {
+            bail!("sponsor parts can be skipped or cut out, and not {:?}", s.sponsors);
         }
         self.check_folders(&mut s)?;
         web::validate(&s)?;

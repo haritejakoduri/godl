@@ -345,6 +345,9 @@ pub struct Social {
     /// Download the pictures of a post instead of its video: all, or those with these numbers
     #[arg(long, value_name = "1,3,…", num_args = 0..=1, default_missing_value = "", conflicts_with_all = ["from", "to"])]
     photos: Option<String>,
+    /// What to do about sponsor parts in YouTube videos (default: as in the settings)
+    #[arg(long, value_name = "WHAT", value_parser = ["off", "skip", "cut"])]
+    sponsors: Option<String>,
     /// Stay attached and stream yt-dlp's output live instead of returning immediately
     #[arg(short, long)]
     wait: bool,
@@ -385,6 +388,7 @@ impl Social {
         let options = JobOptions {
             cookies_from_browser: self.cookies_from_browser,
             part,
+            sponsors: self.sponsors.unwrap_or_default(),
             pictures: self.photos.is_some(),
             chosen,
             single: part.is_some() || self.photos.is_some(),

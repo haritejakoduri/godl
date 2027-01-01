@@ -110,6 +110,25 @@ impl Showing {
     }
 }
 
+/// Sponsor parts are skipped, and only files say where they are.
+#[cfg(test)]
+struct NoneKept;
+
+#[cfg(test)]
+impl Marks for NoneKept {
+    fn on(&self) -> bool {
+        true
+    }
+
+    fn kept(&self, _: &Place) -> Vec<Part> {
+        vec![]
+    }
+
+    fn of_link(&self, _: &str) -> BoxFuture<'static, Vec<Segment>> {
+        Box::pin(async { vec![] })
+    }
+}
+
 /// A player with tools of its own, showing one file.
 #[cfg(all(test, unix))]
 pub async fn try_out(
@@ -126,6 +145,7 @@ pub async fn try_out(
     };
     let mut p = Player::new(resolve, leave);
     p.tools = Some(tools.into());
+    p.marks(NoneKept);
     let p = Arc::new(p);
     let Ok(r) = open(State(p.clone()), Json(OpenRequest { kind: "job".into(), ..Default::default() })).await else { panic!("not opened") };
     let v: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap();

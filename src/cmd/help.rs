@@ -47,6 +47,11 @@ browser's cookies:
   godl social <link> --cookies-from-browser firefox
   godl social <link> --cookies cookies.txt
 
+Skip or cut out sponsor parts in YouTube videos, which the free
+SponsorBlock service knows (for all of them: in the settings):
+
+  godl social <link> --sponsors skip   # or cut, or off
+
 Several links at once, one job each:
 
   godl social -i links.txt -p 720p

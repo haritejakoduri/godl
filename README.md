@@ -394,6 +394,19 @@ such as ARM Linux, an installed one is used.
 The terminal (`a` in `godl status`) and the web interface offer the same
 qualities, with the size of each, once they've had a look at the link.
 
+**Sponsor parts.** godl can skip them in YouTube videos, or cut them out,
+along with the channel's own ads and "please subscribe". Choose under
+*Sponsor parts in YouTube videos* in the settings; it's off until you do.
+Volunteers mark them at [SponsorBlock](https://sponsor.ajay.app), which is
+free and learns something about which videos you download or watch.
+*Skip them* marks them as chapters in the file, and the web player and mpv
+jump over them; VLC doesn't. *Cut them out* can't be undone, and can be a
+little rough at the edges. For one download:
+
+```sh
+godl social <link> --sponsors cut   # or skip, or off
+```
+
 **Just watch it.** `godl play <link>` streams the link straight in
 [mpv](https://mpv.io) (or [VLC](https://www.videolan.org/vlc/) if mpv
 isn't installed) without creating a job or saving anything. `-p` and
@@ -753,6 +766,8 @@ change them:
 - **Show godl beside the clock**: the [tray icon](#the-system-tray-icon).
 - **Sign in to video sites with**: the browser whose sign-in videos are
   downloaded with, see [`godl social`](#godl-social--yt-dlp-supported-sites).
+- **Sponsor parts in YouTube videos**: leave them, skip them or cut them
+  out, as said there too.
 - **Go easy on video sites**: so that they don't take godl for a bot. From
   each site, 2 videos at once, about 10 seconds between them, and 200 in an
   hour, unless you choose otherwise; of long lists one at a time. What
@@ -1167,6 +1182,8 @@ src/
   selfupdate ghrelease   `godl update`
   remote           FTP, FTPS and SFTP links, and their logins
   series           links with a range in them
+  sponsor          sponsor parts in YouTube videos: SponsorBlock, and the
+                   script that has mpv skip them
   bin_it           deleting into the Recycle Bin or Trash
   openwith show    magnet links opening in godl, and "Show in folder"
   format social urlname paths limiter mpv notify …

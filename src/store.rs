@@ -201,6 +201,14 @@ pub struct JobOptions {
     /// The server's own mark of the file's version (url).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub etag: String,
+    /// What's done about a video's sponsor parts, "off", "skip" or "cut",
+    /// where that isn't what the settings say (social).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sponsors: String,
+    /// Where they are, found once the video was here: by its ID, from and to
+    /// in seconds.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "nullable")]
+    pub sponsor_parts: BTreeMap<String, Vec<[f64; 2]>>,
 }
 
 /// What a music app shows of a file. Empty is whatever the site says.
@@ -453,6 +461,10 @@ pub struct Settings {
     pub look_up_names: bool,
     /// The user's own key for films (TMDB).
     pub film_key: String,
+    /// Sponsor parts in YouTube videos: "skip", "cut" or, to do nothing about
+    /// them, "". A service on the internet says where they are, which learns
+    /// something about what's watched.
+    pub sponsors: String,
 }
 
 impl Default for Settings {
@@ -505,6 +517,7 @@ impl Default for Settings {
             clean_days: 7,
             look_up_names: false,
             film_key: String::new(),
+            sponsors: String::new(),
         }
     }
 }
@@ -559,7 +572,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 45] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 46] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -607,6 +620,7 @@ impl Settings {
             ("clean_days", &mut self.clean_days),
             ("look_up_names", &mut self.look_up_names),
             ("film_key", &mut self.film_key),
+            ("sponsors", &mut self.sponsors),
         ]
     }
 }

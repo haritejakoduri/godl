@@ -88,6 +88,9 @@ pub(super) struct ShareState {
 #[derive(Serialize)]
 struct WebJob {
     id: String,
+    /// Sponsor parts can be looked up for it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sponsors: bool,
     #[serde(rename = "type")]
     kind: JobType,
     status: JobStatus,
@@ -238,6 +241,7 @@ impl Daemon {
         );
         let this = self.clone();
         player.sign_in(move || this.signed_in(&JobOptions::default()).cookies_from_browser);
+        player.marks(super::sponsors::ForPlayer(self.clone()));
         let player = Arc::new(player);
         let mut app: Router = webapi::routes(self.clone(), events, key.network)
             .merge(super::tv::routes(self.clone()))
@@ -334,7 +338,9 @@ impl Daemon {
             (JobType::Social, JobStatus::Failed) => refusal::words(&j.error_msg, &j.source).unwrap_or_default(),
             _ => String::new(),
         };
+        let settings = self.settings();
         let job = |mut v: super::JobView| WebJob {
+            sponsors: super::sponsors::findable(&v.job, &settings),
             name: name(&v.job),
             why: why(&v.job),
             refused: refusal::of_job(&v.job),

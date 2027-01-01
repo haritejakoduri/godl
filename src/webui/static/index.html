@@ -29,6 +29,7 @@
 <link rel="stylesheet" href="library.css">
 <link rel="stylesheet" href="room.css">
 <link rel="stylesheet" href="move.css">
+<link rel="stylesheet" href="skip.css">
 </head>
 <body data-view="downloads" class="calm loading">
 
@@ -512,6 +513,12 @@
     <button type="button" class="line" id="s-signin" aria-haspopup="menu"><b>Sign in to video sites with<small></small></b><em class="go"></em></button>
   </section>
 
+  <section class="gl card set not-ios" aria-labelledby="h-sponsors">
+    <h2 id="h-sponsors">Sponsors</h2>
+    <button type="button" class="line" id="s-sponsors" aria-haspopup="menu"><b>Sponsor parts in YouTube videos<small></small></b><em class="go"></em></button>
+    <p class="hint">Where they are, the free SponsorBlock service says. It’s made by volunteers, and learns something about which videos you download or watch.<span id="s-sponsors-cut" hidden> Cutting can’t be undone, and can be a little rough at the edges.</span></p>
+  </section>
+
   <section class="gl card set not-ios" aria-labelledby="h-gentle">
     <h2 id="h-gentle">So sites don’t block you</h2>
     <label class="line"><b>Go easy on video sites<small>YouTube and others take too many at once for a bot.</small></b><input type="checkbox" id="s-gentle"><i class="sw"></i></label>
@@ -703,6 +710,7 @@
     <p class="p-wait" id="p-wait" role="status" hidden></p>
   </div>
   <button type="button" class="chip gl" id="p-next" hidden></button>
+  <div class="gl p-skipped" id="p-skipped" role="status" hidden><span>Skipped sponsor</span><button type="button" id="p-unskip">Watch it</button></div>
   <div class="gl p-bar" id="p-bar">
     <span class="n" id="p-cur">0:00</span>
     <div class="tube"><b id="p-got"></b><i id="p-done"></i><input type="range" id="p-seek" min="0" max="1000" value="0" step="1" aria-label="Position"></div>
@@ -749,5 +757,6 @@
 <script src="library.js"></script>
 <script src="room.js"></script>
 <script src="move.js"></script>
+<script src="skip.js"></script>
 </body>
 </html>

@@ -605,7 +605,7 @@ structure underneath (so `godl webdav mynas /Photos` lands at
 `<Downloads>/godl/Photos/...`, not with `Photos` itself dropped and its
 contents dumped straight into `-o`). Without `-o`, it uses the same
 download folder as every other command above. In the terminal
-(`2` in `godl status`) you can look through a server's folders instead.
+(`5` in `godl status`) you can look through a server's folders instead.
 It says where files will land before you start and again once you have;
 `D` downloads the whole folder you're in, whatever is chosen in it.
 
@@ -697,23 +697,25 @@ port it's really listening on.
 
 ### `godl status` — the terminal
 
-![godl in a terminal: 60.6 MiB/s, two downloads on the way, one paused, three ready to open](docs/terminal.webp)
+![godl in a terminal: 29.7 MiB/s, three downloads in a table with their speed and time left, three ready to open, and the speed of the chosen one as a graph](docs/terminal.webp)
 
-`godl` on its own opens the same. It has the web interface's four parts:
-Downloads, Servers, Share and Settings. `1` to `4` or `tab` go through
-them, `?` shows the keys for where you are, and `q` leaves, while your
-downloads go on.
+`godl` on its own opens the same. Almost all of the web interface is here
+too, in six sections: Downloads, Watch, Following, TV, Devices and
+Settings. `1` to `6` or `tab` go through them, `m` lists what you can do
+with the one you're at, `?` shows the keys for where you are, and `q`
+leaves, while your downloads go on. `ctrl+k` finds anything: a download, a
+film, a channel, a setting, or something to do.
 
-The surface of the water is the speed: it rises and rolls as downloads
-come in. Each download is a glass that fills up, amber while it's
-paused. What's on its way comes first; what's ready to open is below
-that, the latest first, with a dot on what you haven't opened yet. When
-many downloads are on their way, each takes one line instead of three.
+What's on its way comes first, each with its size, speed and time left;
+what's ready to open is below that, the latest first, with a dot on what
+you haven't opened yet. Above them are the speed of the last minutes, the
+room on the disk and what came today, and below them more about the one
+you're at.
 
-It redraws only while something moves, so it uses no CPU when idle or
-paused. `GODL_NO_ANIMATION=1` keeps everything still, and so does
-`TERM=dumb`. It makes do with 256 colors or 16, does without any if
-`NO_COLOR` is set, and fits a window of 60 by 16 characters.
+It redraws only when something changes. `GODL_NO_ANIMATION=1` keeps
+everything still, and so does `TERM=dumb`. It makes do with 256 colors or
+16, does without any if `NO_COLOR` is set, and fits a window of 60 by 16
+characters; in one of 100 by 30 there's room for all of it.
 
 | Key | |
 | --- | --- |
@@ -721,30 +723,37 @@ paused. `GODL_NO_ANIMATION=1` keeps everything still, and so does
 | `p` | Pause all, or resume all |
 | `enter` | Open it, and see its files |
 | `o` | Watch it or listen to it |
-| `a` | Add a download; or just paste its link |
+| `a` | Add a download; or just paste its link, or many at once |
 | `d` `D` | Remove it, or its files too (both ask first) |
+| `e` `l` | Rename it, give it a new link |
+| `O` `c` | Open its folder, copy its link |
+| `K` `J` | Up or down the queue |
 | `x` `R` | Cancel it, start it over |
 | `v` `V` | Choose several, or all; the keys above are then for all of them |
 | `A` | Try all again that a video site refused |
+| `z` | Sleep or shut down when everything is done |
 | `/` | Search by name, link or folder |
 | `t` `T` | Sort by something else, the other way round |
 | `F` | Show only some: what's on its way, ready, not opened yet, or failed |
+| `,` `.` `\` | Previous song, next one, pause |
 
 The order and what's shown are kept for the next time, here and in a
 server's folders. Changing them goes to the top of the list.
 
 **Adding.** Give it a link, and it looks what's behind it: a file's name
 and size, a video's title, length and size in the quality you choose, or
-a torrent's files, to choose from. Where to save it and a speed limit
-are optional. "Watch without saving it" plays a video without
-downloading it.
+a torrent's files, to choose from. Paste several links, and each becomes a
+download; that of an album or a playlist brings all of it. Where to save
+it and when to start are optional, and "More options" has a speed limit, a
+part of a video, a sign-in and a checksum. "Watch without saving it" plays
+a video without downloading it.
 
 **An opened download** shows how far it is, where it's from and where it
-goes, and each of its files with its own progress. For a torrent `c`
+goes, and each of its files with its own progress. For a torrent `x`
 chooses which files to download, also once it's finished; while it runs
 `x` ticks them, and `s` applies that.
 
-**Watching.** `o` opens a download in [mpv](https://mpv.io) or, if that's
+**Playing.** `o` opens a download in [mpv](https://mpv.io) or, if that's
 not found, [VLC](https://www.videolan.org/vlc/) — one of the two must
 already be installed (checked on `PATH`, plus VLC's standard Windows
 install locations, since its installer doesn't reliably add itself to
@@ -760,9 +769,27 @@ direct stream(s) with yt-dlp first. A `torrent` that's still arriving
 streams through godl's own loopback server, fetching the pieces the
 player needs next first — see `godl torrent` above.
 
-**Servers** (`2`, or `w`). `a` adds a WebDAV server with its address,
-name, username and password, as `godl connection add` does, and `d`
-removes one. In a server's folder `enter` opens a folder, `←` goes back
+**Watch** (`2`) is the library: what you haven't finished, films, series
+by season, music and channels. `o` goes on where you stopped, or with the
+next episode, and `u` marks one as watched. `e` corrects a wrong name.
+Songs play in the terminal itself, with [mpv](https://mpv.io) doing the
+work out of sight, and go on while you're elsewhere; `y` shows the lyrics
+as they're sung, `s` shuffles an album and `R` repeats it.
+
+**Following** (`3`): `a` follows a channel, a playlist or a podcast, and
+what's new comes by itself. `i` imports those you're subscribed to at
+YouTube, from a file that Google Takeout gives you.
+
+**TV** (`4`): `a` adds the list or login from your TV provider. `enter`
+watches a channel, `→` shows its programmes, and `R` records: now, until a
+time, or a programme that's still to come.
+
+**Devices** (`5`) has your servers, the folder you share, your other
+devices, and how to open godl from away.
+
+**A server** of yours can be WebDAV, FTP or SFTP. `a` adds one with its
+address, name, username and password, as `godl connection add` does, and
+`d` removes it. In a server's folder `enter` opens a folder, `←` goes back
 up, `space` chooses files and folders, and `d` downloads what's chosen,
 or the one you're at; `D` downloads the whole folder. `o` plays a file
 straight from the server. `/` searches the folder, `t` sorts it by
@@ -771,18 +798,22 @@ and so on. `V` chooses all that's shown, and `r` looks again at what's in
 the folder. Each file or folder becomes a download of its own; a
 folder keeps its name and what's in it.
 
-**Share** (`3`, or `S`) is `godl serve` with a form: the folder, who can
+**Sharing a folder** (`h`) is `godl serve` with a form: the folder, who can
 open it (with a password, anyone nearby, or only this computer), whether
 others can add and delete, the port, and https. Once it's open it shows
 the address, the password and a code for a phone's camera, which opens
 the folder without typing either. `f` on the folder looks through the
 ones there are, and while it's open takes another one, with the address
 and the password staying the same. It stays open while you're in the
-other parts, marked by a dot beside "Share"; `x` stops it, and so does
+other sections, marked by a dot beside "Devices"; `x` stops it, and so does
 leaving godl, which asks first.
 
-**Settings** (`4`, or `s`) are the web interface's, and are saved as you
-change them:
+**Your other devices**: `+` connects a godl on another computer or a
+phone by a code, and `s` sends it files. `C` on a film or a song plays it
+on a TV in your network.
+
+**Settings** (`6`) are the web interface's, and are saved as you change
+them. `/` finds one by its name or by what it does. Some of them:
 
 - **Download folder**: where new downloads go. `enter` looks through the
   folders and drives there are: `n` makes a new one, `u` goes back to the
@@ -815,9 +846,9 @@ change them:
 
 ### `godl web` — the web interface
 
-Everything the terminal does, in a window of its own and in the same four
-sections: Downloads, Watch, Devices and Settings — plus a video player
-built into the page.
+Everything the terminal does, in a window of its own and in four sections:
+Downloads, Watch, Devices and Settings — plus a video player built into
+the page.
 
 It's one page for every screen, and also what the Android app shows. On a
 phone the sections sit along the bottom, within reach of a thumb; on a

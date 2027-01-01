@@ -102,24 +102,24 @@ dd { margin: 2px 0 0; }
 .told em { display: inline-block; margin: 10px 20px 0 0; font-style: normal; font-weight: 660; color: var(--go); }
 /* The terminal looks so by day and night. */
 .tty { padding: 0; overflow: hidden; color: #f2f8ff; font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", "Roboto Mono", monospace; font-size: 13px; line-height: 1.5; }
-.tty > div { padding: 16px 16px 14px; background: linear-gradient(180deg, #071833, #0c2c5e); }
-.tty > div + div { border-top: 4px solid #6db7ff; background: linear-gradient(180deg, #1152be, #0b3c98 40%, #051f56); }
+.tty > div { padding: 16px 16px 14px; background: #0c182b; }
 .tty p { margin: 0 !important; }
-.tty .tabs span { display: inline-block; margin-right: 14px; color: #c8defc; }
-.tty .tabs .on { padding: 2px 8px; color: #fff; background: #2a6be8; font-weight: 700; }
-.tty .big { padding-top: 10px; font-size: 14px; line-height: 1.3; }
-.tty .big strong { font-size: 34px; letter-spacing: -0.02em; }
-.tty .job { position: relative; display: flex; margin-bottom: 8px !important; padding: 5px 10px; background: rgba(255, 255, 255, 0.13); }
-.tty .job i { position: absolute; left: 0; top: 0; bottom: 0; background: #7cc6ff; }
-.tty .job .held { background: #ffc55c; }
-.tty .job strong, .tty .job span { position: relative; color: #05234d; }
-.tty .job strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.tty .job .far-off { color: #f2f8ff; }
-.tty .ready { padding: 8px 0 14px; }
-.tty .ready::first-line { font-weight: 700; }
-.tty .keys { color: #c8defc; }
+.tty .big strong { font-size: 16px; }
+.tty .tabs { padding: 8px 0 10px; }
+.tty .tabs span { display: inline-block; margin-right: 14px; color: #a9bcd8; }
+.tty .tabs .on { padding: 0 8px; color: #08111f; background: #7cc6ff; font-weight: 700; }
+.tty .job { display: flex; align-items: center; }
+.tty .job strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+.tty .job i { flex: 0 0 30%; height: 3px; margin: 0 12px; background: #24406a; }
+.tty .job b { display: block; height: 3px; background: #7cc6ff; }
+.tty .job span { flex: 0 0 52px; text-align: right; }
+.tty .job em { color: #7ee2a0; font-style: normal; }
+.tty .held b { background: #ffc55c; }
+.tty .held span { color: #ffc55c; }
+.tty .ready { padding-top: 10px; color: #7f93b2; }
+.tty .keys { padding-top: 14px; color: #a9bcd8; }
 .tty .keys span { display: inline-block; margin-right: 14px; }
-.tty .keys strong { color: #fff; }
+.tty .keys strong { color: #7cc6ff; }
 
 footer { padding: 26px 8px 0; color: #fff; font-size: 14px; line-height: 1.5; text-align: center; }
 footer a { text-decoration: underline; text-underline-offset: 3px; }
@@ -163,7 +163,7 @@ footer a { text-decoration: underline; text-underline-offset: 3px; }
   .term .l:hover button, .term button:focus { opacity: 1; }
 }
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
-@media (forced-colors: active) { .sheet, .shot, .term, .told { border: 1px solid; } .fills .w, .tty .job i { display: none; } .tty .job strong, .tty .job span { color: inherit; } }
+@media (forced-colors: active) { .sheet, .shot, .term, .told { border: 1px solid; } .fills .w { display: none; } }
 
 /* On paper: the words, dark on white, and nothing that floats. */
 @media print {
@@ -597,23 +597,34 @@ godl web --off</pre></div>
 
 <section class="gl sheet" id="dashboard">
 <h2>The terminal</h2>
-<p>Run <code>godl</code>. You see the same downloads and the same four parts as on the page. <kbd>?</kbd> shows the keys, and <kbd>q</kbd> leaves, while your downloads go on.</p>
-<div class="shot tty" role="img" aria-label="godl in a terminal: how fast it all comes in, bars that fill up with each download, what’s ready to open, and the keys at the foot.">
-<div><p class="tabs"><strong>godl</strong>&nbsp; <span class="on">Downloads</span><span>Servers</span><span>Share</span><span>Settings</span></p>
-<p class="big"><strong>25.4</strong> MiB/s<br>2 on the way · 24 min left</p></div>
-<div><p class="job"><i style="width:78%"></i><strong>ubuntu-26.04.1.iso</strong><span class="far-off">78%</span></p>
-<p class="job"><i style="width:46%"></i><strong>Sintel.mkv</strong><span class="far-off">46%</span></p>
-<p class="job"><i class="held" style="width:62%"></i><strong>holiday.zip</strong><span class="far-off">Paused</span></p>
-<p class="ready">Ready to open<br>✓ Big Buck Bunny 4K.mkv</p>
-<p class="keys"><span><strong>space</strong> pause</span><span><strong>p</strong> pause all</span><span><strong>enter</strong> open</span><span><strong>a</strong> add</span><span><strong>/</strong> search</span><span><strong>?</strong> help</span><span><strong>q</strong> quit</span></p></div>
+<p>Run <code>godl</code>. Almost all that the page does works here too, in six sections. <kbd>m</kbd> lists what you can do with the one you’re at, <kbd>?</kbd> shows the keys, and <kbd>q</kbd> leaves, while your downloads go on.</p>
+<div class="shot tty" role="img" aria-label="godl in a terminal: how fast it all comes in, a table of the downloads with how far each is, what’s ready to open, and the keys at the foot.">
+<div><p class="big"><strong>25.4</strong> MiB/s &nbsp;2 on the way, done in 24 min</p>
+<p class="tabs"><span class="on">1 Downloads</span><span>2 Watch</span><span>3 Following</span><span>4 TV</span><span>5 Devices</span><span>6 Settings</span></p>
+<p class="job"><strong>ubuntu-26.04.1.iso</strong><i><b style="width:78%"></b></i><span>78%</span></p>
+<p class="job"><strong>Sintel.mkv</strong><i><b style="width:46%"></b></i><span>46%</span></p>
+<p class="job held"><strong>holiday.zip</strong><i><b style="width:62%"></b></i><span>paused</span></p>
+<p class="ready">ready to open</p>
+<p class="job"><strong>Big Buck Bunny 4K.mkv</strong><em>✓ here</em></p>
+<p class="keys"><span><strong>space</strong> pause</span><span><strong>p</strong> pause all</span><span><strong>enter</strong> open</span><span><strong>m</strong> menu</span><span><strong>a</strong> add</span><span><strong>/</strong> filter</span><span><strong>?</strong> keys</span><span><strong>q</strong> quit</span></p></div>
 </div>
+<h3>From anywhere</h3>
+<dl class="short keys-of">
+<div><dt><kbd>1</kbd> to <kbd>6</kbd></dt><dd>Downloads, Watch, Following, TV, Devices, Settings. <kbd>tab</kbd> goes to the next.</dd></div>
+<div><dt><kbd>ctrl</kbd>+<kbd>k</kbd></dt><dd>Find anything: a film, a channel, a setting, or something to do.</dd></div>
+<div><dt><kbd>m</kbd></dt><dd>What you can do with the one you’re at.</dd></div>
+<div><dt><kbd>,</kbd> <kbd>.</kbd> <kbd>\</kbd></dt><dd>The song before, the next one, or pause. <kbd>y</kbd> shows the lyrics.</dd></div>
+</dl>
 <h3>Keys for downloads</h3>
 <dl class="short keys-of">
 <div><dt><kbd>space</kbd></dt><dd>Pause, resume, start now or try again.</dd></div>
 <div><dt><kbd>p</kbd></dt><dd>Pause all, or resume all.</dd></div>
 <div><dt><kbd>enter</kbd></dt><dd>Open it, and see its files.</dd></div>
 <div><dt><kbd>o</kbd></dt><dd>Watch it or listen to it, in mpv or VLC.</dd></div>
-<div><dt><kbd>a</kbd></dt><dd>Add a download. You can also just paste its link.</dd></div>
+<div><dt><kbd>a</kbd></dt><dd>Add a download. You can also just paste its link, or many at once.</dd></div>
+<div><dt><kbd>e</kbd> <kbd>l</kbd></dt><dd>Rename it, or give it a new link.</dd></div>
+<div><dt><kbd>K</kbd> <kbd>J</kbd></dt><dd>Up or down the queue.</dd></div>
+<div><dt><kbd>z</kbd></dt><dd>Sleep or shut down when everything is done.</dd></div>
 <div><dt><kbd>d</kbd> <kbd>D</kbd></dt><dd>Remove it, or its files too. Both ask first.</dd></div>
 <div><dt><kbd>x</kbd> <kbd>R</kbd></dt><dd>Cancel it, or start it over.</dd></div>
 <div><dt><kbd>v</kbd> <kbd>V</kbd></dt><dd>Choose several, or all. The keys above are then for all of them.</dd></div>
@@ -621,8 +632,23 @@ godl web --off</pre></div>
 <div><dt><kbd>/</kbd></dt><dd>Search.</dd></div>
 <div><dt><kbd>t</kbd> <kbd>T</kbd></dt><dd>Sort by something else, or the other way round.</dd></div>
 <div><dt><kbd>F</kbd></dt><dd>Show only some: what’s on its way, ready or failed. In a server’s folder, only videos, music and so on. This and the order are kept for the next time.</dd></div>
-<div><dt><kbd>1</kbd> to <kbd>4</kbd></dt><dd>Downloads, Servers, Share, Settings. <kbd>tab</kbd> goes to the next.</dd></div>
 <div><dt><kbd>f</kbd></dt><dd>On a folder, when you add a download or share one: look through those there are.</dd></div>
+</dl>
+<h3>Keys in Watch, Following and TV</h3>
+<dl class="short keys-of">
+<div><dt><kbd>enter</kbd> <kbd>o</kbd></dt><dd>Open it, or play it from where you stopped.</dd></div>
+<div><dt><kbd>u</kbd></dt><dd>You’ve watched it, or haven’t.</dd></div>
+<div><dt><kbd>C</kbd></dt><dd>Play it on a TV in your network.</dd></div>
+<div><dt><kbd>s</kbd> <kbd>R</kbd></dt><dd>In an album: shuffle it, or play it over and over.</dd></div>
+<div><dt><kbd>a</kbd></dt><dd>Follow a channel, or add a list of TV channels.</dd></div>
+<div><dt><kbd>→</kbd> <kbd>R</kbd></dt><dd>What’s on at a TV channel, and record it.</dd></div>
+</dl>
+<h3>Keys in Devices</h3>
+<dl class="short keys-of">
+<div><dt><kbd>a</kbd> <kbd>+</kbd></dt><dd>Add a server, or connect another device.</dd></div>
+<div><dt><kbd>h</kbd></dt><dd>Share a folder.</dd></div>
+<div><dt><kbd>s</kbd></dt><dd>Send files to a device.</dd></div>
+<div><dt><kbd>w</kbd></dt><dd>Open godl from away.</dd></div>
 </dl>
 <h3>Keys in a server’s folder</h3>
 <dl class="short keys-of">

@@ -40,7 +40,7 @@ pub struct Details {
     note: String,
     err: String,
     /// Whether files can be ticked: a running torrent's can as it
-    /// downloads, any other's once asked for with "c".
+    /// downloads, any other's once asked for with "x".
     pub choosing: Option<Choosing>,
     msg: String,
     /// The job is over, so the list isn't being refreshed.

@@ -573,6 +573,7 @@ impl Add {
                 self.quality = presets(lines)[self.form.picked(QUALITY)];
                 self.show();
             }
+            Pressed::Changed(VIA) => self.show(),
             Pressed::Changed(START) => {
                 self.show();
                 if self.form.picked(START) == LATER && self.form.text(AT).is_empty() {

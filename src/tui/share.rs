@@ -106,6 +106,11 @@ impl Sharing {
     }
 
     /// Whether it's only being filled in.
+    /// Whether it's being filled in.
+    pub fn typed(&self) -> bool {
+        matches!(self.state, State::Closed)
+    }
+
     pub fn closed(&self) -> bool {
         !matches!(self.state, State::Open(_))
     }
@@ -284,10 +289,16 @@ impl Open {
         if s.tls {
             about.push(soft("Browsers warn about the certificate, because godl made it itself.").into());
         }
-        page.aside("Good to know", about);
+        // The code comes first where there isn't room for both.
         let code = near && page.code(qr::lines(&s.link(url)));
+        let about = if code {
+            about
+        } else {
+            page.aside("Good to know", about);
+            vec![]
+        };
         if code {
-            page.text(soft("Point a phone’s camera at the code, and the folder opens."));
+            page.text(soft("Point a phone’s camera at it to open the folder."));
             page.gap();
         }
         page.text(vec![dim("Address   "), bold(short(url).to_string())]);
@@ -299,6 +310,15 @@ impl Open {
         }
         page.gap();
         self.form.draw(page);
+        if code {
+            page.gap();
+            for line in about {
+                // Not at the cost of what's above.
+                if page.room() > 2 {
+                    page.text(line);
+                }
+            }
+        }
         if near && !code {
             page.note(SOFT, "In a larger window there’s a code here for a phone’s camera.");
         }

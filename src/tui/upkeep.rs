@@ -411,7 +411,7 @@ fn place(s: &Settings, kind: &str) -> String {
 }
 
 fn draw_kinds(page: &mut Page, s: &Settings, at: usize) {
-    page.title("A folder for each kind", if s.sort { "" } else { "off: “Sort into folders” is" });
+    page.title("Choose the folders", if s.sort { "" } else { "used once “Sort into folders” is on" });
     page.keys(&[("enter", "choose folder"), ("u", "usual one"), ("?", "help"), ("esc", "back")]);
     for (i, (kind, name)) in kinds::FOLDERS.iter().enumerate() {
         let here = i == at;
@@ -547,7 +547,7 @@ impl Room {
 }
 
 fn draw_used(page: &mut Page, known: &Known, cursor: usize) {
-    page.title("Data used", "counted by godl, for this computer");
+    page.title("How much was downloaded", "counted by godl, for this computer");
     page.keys(&[("esc", "back")]);
     let v = match known {
         None => return page.text("Opening…"),

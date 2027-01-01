@@ -271,6 +271,7 @@ impl Form {
             (Value::Choice(options, at), _) => return choice(options, *at, room),
             (Value::Text(s), _) if s.is_empty() => soft(cut(&f.empty, room)),
             (Value::Text(s), _) => cut(s, room).into(),
+            (Value::More(s), _) if s.is_empty() && f.empty == "▾" => soft("▾"),
             (Value::More(s), _) if s.is_empty() => soft(format!("{} ▸", cut(&f.empty, room - 2)).trim_start().to_string()),
             (Value::More(s), _) => format!("{} ▸", cut(s, room - 2)).into(),
             (Value::Secret(s), _) => "•".repeat(s.chars().count().min(room)).into(),

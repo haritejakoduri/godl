@@ -755,7 +755,7 @@ impl Screen for Devices {
     }
 
     fn busy(&self) -> bool {
-        self.servers.form.is_some() || matches!(self.at, Some(At::Sharing)) && self.sharing.closed() || matches!(self.at, Some(At::Find(_)))
+        self.servers.form.is_some() || matches!(self.at, Some(At::Sharing)) && self.sharing.typed() || matches!(self.at, Some(At::Find(_)))
     }
 
     fn key(&mut self, k: KeyEvent, cx: &Context) -> Next {

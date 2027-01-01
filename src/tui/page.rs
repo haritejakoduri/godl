@@ -667,6 +667,8 @@ impl Page {
         // From the top, unless there's more than fits. Then the row it's
         // about is in the middle.
         let skip = body.focus.saturating_sub(lines.len() / 2).min(body.rows.len().saturating_sub(lines.len()));
+        // What's said below it can be longer than that.
+        let skip = body.rows.iter().position(|r| r.here).map_or(skip, |here| skip.min(here));
         let columns = body.rows.iter().map(|r| r.columns.len()).max().unwrap_or(0);
         let wide = |i: usize| body.rows.iter().filter_map(|r| r.columns.get(i)).map(Span::width).max().unwrap_or(0);
         let wide: Vec<usize> = (0..columns).map(wide).collect();
@@ -879,7 +881,7 @@ impl Page {
             self.draw_row(buf, row, x + 3..(x + w).saturating_sub(3), y + edge + i - skip, &[]);
         }
         if under > 0 {
-            self.draw_keys(buf, x + 3, (y + high).saturating_sub(1 + edge.min(2)).max(y + 1), x + w - 2, &sheet.keys);
+            self.draw_keys(buf, x + 3, (y + high).saturating_sub(1 + edge.min(2)).max(y + 1), (x + w).saturating_sub(2), &sheet.keys);
         }
     }
 }

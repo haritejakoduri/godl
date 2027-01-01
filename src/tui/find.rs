@@ -210,6 +210,11 @@ impl Find {
         Some(wait)
     }
 
+    #[cfg(test)]
+    pub fn heard(&mut self, q: &str, groups: Vec<Value>) {
+        (self.asked, self.found, self.waiting) = (q.into(), groups, false);
+    }
+
     pub fn draw(&self, page: &mut Page) {
         page.popup("Find anything", "");
         page.keys(&[("enter", "open"), ("up down", "choose"), ("esc", "close")]);

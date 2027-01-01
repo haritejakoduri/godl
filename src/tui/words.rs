@@ -56,9 +56,9 @@ pub fn percent(done: i64, total: i64) -> String {
 
 pub fn uncapital(s: &str) -> String {
     let mut c = s.chars();
-    let (first, second) = (c.next(), s.chars().nth(1));
-    // Not of something like "DNS".
-    if second.is_some_and(char::is_uppercase) {
+    let first = c.next();
+    // Not of something like "DNS", or "YouTube".
+    if s.split(' ').next().is_some_and(|w| w.chars().skip(1).any(char::is_uppercase)) {
         return s.into();
     }
     first.map_or_else(String::new, |f| f.to_lowercase().chain(c).collect())

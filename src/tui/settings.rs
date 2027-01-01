@@ -212,7 +212,10 @@ pub const ALL: &[Setting] = &[
         empty: "What takes the most",
         ..setting("Make room", "What takes the most, and what could go. Nothing is deleted without asking.", Edit::Open(Part::Room))
     },
-    Setting { empty: "By week and month", ..setting("Data used", "What godl downloaded to this computer.", Edit::Open(Part::Used)) },
+    Setting {
+        empty: "By week and month",
+        ..setting("How much was downloaded", "What godl downloaded to this computer.", Edit::Open(Part::Used))
+    },
     setting(
         "Delete watched videos",
         "Those you watched to the end in godl’s page, some days later. You’re told the day before.",
@@ -255,8 +258,7 @@ pub const ALL: &[Setting] = &[
     setting("Sort into folders", "Videos, music, documents and so on.", Edit::Toggle(|s| &mut s.sort)),
     Setting {
         empty: "Videos, Music, Documents…",
-        shown: |s| s.sort,
-        ..setting("Choose the folders", "Where each kind of file goes.", Edit::Open(Part::Kinds))
+        ..setting("Choose the folders", "Where each kind of file goes, while they’re sorted into folders.", Edit::Open(Part::Kinds))
     },
     Setting {
         heading: "Channels you follow",

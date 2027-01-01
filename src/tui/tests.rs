@@ -12,11 +12,12 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{
     add::{Found, Kind},
+    browse::Server,
     details::Choosing,
     effects::{self, Answer, Ask, Effect},
     model::{Model, Msg, Over, Section},
-    page::{Page, Row, Sea, cut},
-    paint::{BAD, Depth, Ground, INK, PAUSED, Terminal, WATER},
+    page::{Frame, Page, Row, cut},
+    paint::{BAD, Depth, PAUSED, PICK, Terminal, WATER},
     settings::{ALL, Edit},
     share,
     sort::{self, EntrySort, JobSort, by_name},
@@ -77,7 +78,16 @@ impl Ui {
     }
 
     fn code(&mut self, code: KeyCode) -> Option<Effect> {
-        self.m.update(Msg::Key(code.into()))
+        let e = self.m.update(Msg::Key(code.into()));
+        self.then(e)
+    }
+
+    /// Goes on as far as nothing has to be asked for it.
+    fn then(&mut self, mut e: Option<Effect>) -> Option<Effect> {
+        while let Some(Effect::Then(f)) = e {
+            e = f(&mut self.m);
+        }
+        e
     }
 
     /// Presses each character in turn: \n is enter, \x1b esc, \x08
@@ -131,6 +141,16 @@ impl Ui {
         (line[..line.find(what).unwrap()].width() as u16, y as u16)
     }
 
+    /// The line that keys go to, and where it is.
+    #[track_caller]
+    fn current(&self) -> (u16, String) {
+        let (b, s) = (self.buffer(), self.screen());
+        let wide = usize::from(self.size.0);
+        let here = |r: &[ratatui::buffer::Cell]| r.iter().filter(|c| c.bg == PICK).count() > 8;
+        let y = b.content().chunks(wide).position(here).unwrap_or_else(|| panic!("nothing is the current one:\n{s}"));
+        (y as u16, s.lines().nth(y).unwrap().into())
+    }
+
     fn book(&self) -> Book {
         Book::at(self.dir.path().join("connections.json"))
     }
@@ -161,7 +181,6 @@ fn lists_jobs_newest_first() {
     let ui = Ui::many(3);
     let s = ui.screen();
     assert!(s.find("job2").unwrap() < s.find("job0").unwrap(), "{s}");
-    ui.shows("Everything is paused");
 }
 
 #[test]
@@ -178,40 +197,32 @@ fn what_is_ready_comes_last_and_what_waits_in_its_turn() {
     ui.resize(100, 40);
     assert_eq!(ui.ids(), "gdceahfb");
     let y = |s: &str| ui.find(s).1;
-    assert!(y("e.bin") < y("Ready to open") && y("Ready to open") < y("a.bin"));
-    assert!(y("f.bin") < y("Canceled") && y("Canceled") < y("b.bin"));
+    assert!(y("e.bin") < y("ready to open") && y("ready to open") < y("a.bin"));
+    assert!(y("f.bin") < y("canceled") && y("canceled") < y("b.bin"));
     // Anything else is only an order within those.
     ui.press("t");
     assert_eq!(ui.ids(), "cdegafhb");
 }
 
 #[test]
-fn each_download_fills_its_own_glass() {
+fn each_download_shows_how_far_it_is() {
     let mut half = with("half", JobStatus::Active, 50, 100);
     (half.speed_bps, half.eta_seconds) = (2048.0, 70);
     let mut gone = with("gone", JobStatus::Failed, 75, 100);
     gone.job.error_msg = "connection refused".into();
     let ui = Ui::new(vec![with("done", JobStatus::Completed, 5 << 20, 5 << 20), half, with("held", JobStatus::Paused, 25, 100), gone]);
     let b = ui.buffer();
-    let ground = Ground { surface: 13, height: 32 };
-    let row = |id: &str| {
+    let bar = |id: &str, color| {
         let y = ui.find(id).1;
-        (y, (5..95).map(|x| b[(x, y)].bg).collect::<Vec<_>>())
+        (0..100).filter(|x| b[(*x, y)].symbol() == "━" && b[(*x, y)].fg == color).count()
     };
-    let wet = |color, cells: &[Color]| cells.iter().filter(|c| **c == color).count();
-
-    let (y, half) = row("half");
-    assert_eq!((wet(WATER, &half[..45]), wet(WATER, &half)), (45, 45), "from the left, and half of it");
-    assert!(half[45..].iter().all(|c| *c == FULL.glass(ground, y.into(), false, false)));
-    assert_eq!(b[(8, y)].fg, INK, "to be read on water");
-    ui.shows("50% 2.0 KiB/s 70 s left");
-    assert_eq!(wet(PAUSED, &row("held").1), 23);
-    // The first is the current one.
-    let (y, gone) = row("gone");
-    assert_eq!(wet(FULL.glass(ground, y.into(), true, true), &gone), 22);
+    println!("{}", ui.screen());
+    let (full, held) = (bar("half.bin", WATER), bar("held.bin", PAUSED));
+    assert!(full > 3 && held.abs_diff(full / 2) <= 1, "{full} {held}");
+    for want in ["50%", "2.0  KiB/s", "70 s", "✓ here", "5.0 MiB"] {
+        ui.shows(want);
+    }
     assert_eq!(b[ui.find("Connection refused")].fg, BAD);
-    ui.shows("✓  done.bin");
-    ui.shows("5.0 MiB");
 }
 
 #[test]
@@ -220,8 +231,11 @@ fn fits_small_screens_and_keeps_help_and_quit() {
         let mut ui = Ui::many(60);
         ui.resize(w, h);
         ui.m.say("something went wrong ".repeat(3));
+        for want in ["job59", "something went wrong", "? keys", "q quit"] {
+            ui.shows(want);
+        }
         ui.m.update(Msg::Lost("connecting to godl daemon: connection refused".into()));
-        for want in ["Everything is paused", "▶", "job59", "something went wrong", "? help", "q quit"] {
+        for want in ["job59", "Lost the connection", "? keys", "q quit"] {
             ui.shows(want);
         }
         ui.press("?");
@@ -235,24 +249,20 @@ fn fits_small_screens_and_keeps_help_and_quit() {
     for want in ["enter       Change it", "left right  Go through"] {
         assert!(ui.screen().contains(want), "{}", ui.screen());
     }
-    // The digits are the first to go, then the waves, then all but a line
-    // of each download.
-    let looks = |w, h, n| {
-        let mut ui = Ui::many(n);
+    // The numbers on top are the first to go, then the boxes below.
+    let looks = |w, h| {
+        let mut ui = Ui::many(9);
         ui.resize(w, h);
         let s = ui.screen();
-        [s.contains("▟██"), s.contains(['▁', '▂', '▃', '█']), s.contains("▗▄▄▄▄▄▄▄")]
+        [s.contains("at once"), s.contains("Chosen")]
     };
-    assert_eq!(looks(80, 24, 2), [true, true, true]);
-    assert_eq!(looks(80, 24, 9), [true, true, false]);
-    assert_eq!(looks(60, 18, 2), [false, true, true]);
-    assert_eq!(looks(60, 16, 9), [false, false, false]);
+    assert_eq!([looks(100, 32), looks(80, 24), looks(60, 16)], [[true, true], [false, true], [false, false]]);
     // Too small for everything, but not a reason to fall over.
     for (w, h) in [(1, 1), (5, 3), (20, 6)] {
         let mut ui = Ui::many(5);
         ui.resize(w, h);
         ui.screen();
-        for keys in ["?", "xd", "\x1bt", "n", "\x1b\x1b4", "3", "2", "a", "\x1b\x1b1\n"] {
+        for keys in ["?", "xd", "\x1bt", "n", "\x1b\x1b6", "5", "h", "\x1b4", "a", "\x1b\x1b3", "2", "1\n"] {
             ui.press(keys);
             ui.screen();
         }
@@ -261,8 +271,7 @@ fn fits_small_screens_and_keeps_help_and_quit() {
 
 #[test]
 fn only_what_is_on_screen_is_made() {
-    let sea = Sea { terminal: FULL, wave: Default::default(), section: 0, sharing: false, speed: String::new() };
-    let mut page = Page::new(Rect::new(0, 0, 80, 24), sea);
+    let mut page = Page::new(Rect::new(0, 0, 80, 24), Frame { terminal: FULL, ..Default::default() });
     let mut made = vec![];
     page.list(
         1500,
@@ -288,16 +297,16 @@ fn it_works_with_however_many_colors_there_are() {
         for coarse in [false, true] {
             let mut ui = Ui::new(jobs.to_vec());
             ui.m.terminal = Terminal { depth, coarse };
-            for keys in ["", "d", "x?", "x2", "3", "4", "1a", "\x1b\x1bjj\n", "\x1b"] {
+            for keys in ["", "d", "\x1b?", "x2", "3", "4", "5", "h", "\x1b6", "1m", "\x1ba", "\x1b\x1bjj\n", "\x1b"] {
                 ui.press(keys);
                 let b = ui.buffer();
                 assert!(b.content().iter().all(|c| ok(c.fg) && ok(c.bg)), "{depth:?} after {keys:?}");
                 assert!(!coarse || !ui.screen().contains(['▗', '▘', '▂', '▆', '✓', '▶']), "after {keys:?}:\n{}", ui.screen());
             }
             // Without any, what's full is still told from what's empty.
-            let (y, b) = (ui.find("half").1, ui.buffer());
-            let full = |x| b[(x, y)].modifier.contains(ratatui::style::Modifier::REVERSED);
-            assert!(depth != Depth::Plain || (full(20) && !full(90)));
+            let line = ui.screen().lines().find(|l| l.contains("half")).unwrap().to_string();
+            let (full, empty) = if coarse { ("═", "─") } else { ("━", "─") };
+            assert!(depth != Depth::Plain || (line.contains(full) && line.contains(empty)), "{line}");
         }
     }
 }
@@ -310,14 +319,13 @@ fn names_get_the_width_there_is() {
     (j.speed_bps, j.eta_seconds) = (3e6, 70);
     let mut ui = Ui::new(vec![j]);
     for (w, whole, speed) in
-        [(140, true, true), (100, true, true), (80, false, true), (72, false, false), (60, false, false), (40, false, false)]
+        [(140, true, true), (110, true, true), (80, false, true), (72, false, true), (60, false, false), (40, false, false)]
     {
         ui.resize(w, 24);
-        assert_eq!(ui.screen().contains(name), whole, "{w}:\n{}", ui.screen());
         let line = ui.screen().lines().find(|l| l.contains("Avatar")).unwrap().to_string();
-        assert_eq!(line.contains("2.9 MiB/s"), speed, "{line}");
-        assert!(line.contains(" 30%"), "{line}");
-        assert_eq!(line.contains("70 s left"), w >= 60, "{line}");
+        assert_eq!(line.contains(" 2.9 "), speed, "{line}");
+        assert_eq!(line.contains(name), whole, "{line}");
+        assert!(line.contains("━") && line.contains("70 s"), "{line}");
     }
     // Why one failed may be long, but which one it was matters too.
     let mut j = job("j", JobStatus::Failed);
@@ -371,7 +379,7 @@ fn the_cursor_stays_on_its_job_and_on_screen() {
     ui.press("g");
     for _ in 0..90 {
         let y = ui.find(&ui.m.current().unwrap().job.id).1;
-        assert_eq!(ui.find("▶").1, y);
+        assert_eq!(ui.current().0, y);
         ui.press("j");
     }
 }
@@ -380,7 +388,7 @@ fn the_cursor_stays_on_its_job_and_on_screen() {
 fn a_lost_connection_shows_until_the_next_snapshot() {
     let mut ui = Ui::many(1);
     ui.m.update(Msg::Lost("the daemon hung up".into()));
-    ui.shows("Lost the connection to godl. Trying again… (the daemon hung up)");
+    ui.shows("Trying again by itself; your downloads aren’t lost. (the daemon hung up)");
     ui.press("j");
     ui.shows("hung up");
     ui.m.update(Msg::Jobs(vec![]));
@@ -401,23 +409,23 @@ fn ctrl_c_quits_from_every_screen() {
 #[test]
 fn a_key_dismisses_the_last_message() {
     let mut ui = Ui::many(1);
-    ui.m.update(Msg::Added(Err(anyhow!("connection refused"))));
+    ui.m.update(Msg::Added(1, Err(anyhow!("connection refused"))));
     ui.shows("connection refused");
     ui.code(KeyCode::Down);
     ui.lacks("connection refused");
 }
 
 #[test]
-fn the_four_sections_are_a_key_away() {
+fn the_sections_are_a_key_away() {
     let mut ui = Ui::many(1);
     for (key, section, shows) in [
-        ("2", Section::Servers, "No servers yet"),
-        ("3", Section::Share, "Share a folder"),
-        ("4", Section::Settings, "Opening…"),
+        ("2", Section::Watch, "Opening…"),
+        ("3", Section::Following, "Opening…"),
+        ("4", Section::Tv, "Opening…"),
+        ("5", Section::Devices, "Share a folder"),
+        ("6", Section::Settings, "Opening…"),
         ("1", Section::Downloads, "job0"),
-        ("w", Section::Servers, "No servers yet"),
-        ("\x1bS", Section::Share, "Share a folder"),
-        ("\x1bs", Section::Settings, "Opening…"),
+        ("s", Section::Settings, "Opening…"),
         ("\x1b", Section::Downloads, "job0"),
     ] {
         ui.press(key);
@@ -425,18 +433,19 @@ fn the_four_sections_are_a_key_away() {
         ui.shows(shows);
     }
     let mut seen = vec![];
-    for _ in 0..4 {
+    for _ in 0..6 {
         ui.code(KeyCode::Tab);
         seen.push(ui.m.section);
     }
-    assert_eq!(seen, [Section::Servers, Section::Share, Section::Settings, Section::Downloads]);
+    use Section::*;
+    assert_eq!(seen, [Watch, Following, Tv, Devices, Settings, Downloads]);
     ui.code(KeyCode::BackTab);
-    assert_eq!(ui.m.section, Section::Settings);
+    assert_eq!(ui.m.section, Settings);
     // In a text field they're text, and what was begun isn't dropped.
-    ui.press("2a4");
-    assert_eq!(ui.m.section, Section::Servers);
+    ui.press("5a4");
+    assert_eq!(ui.m.section, Devices);
     ui.press("\x1b4");
-    assert_eq!(ui.m.section, Section::Servers);
+    assert_eq!(ui.m.section, Devices);
 }
 
 #[test]
@@ -453,9 +462,9 @@ fn space_does_what_comes_next() {
         for keys in ["", "\n"] {
             let mut ui = Ui::new(vec![job("j", status)]);
             ui.press(keys);
-            ui.shows(want.map_or("? help", |(_, says)| says));
+            ui.shows(want.map_or("? keys", |(_, says)| says));
             match ui.press(" ") {
-                Some(Effect::Jobs { cmd, ids, purge: false }) => assert_eq!((Some(cmd), &ids[0][..]), (want.map(|w| w.0), "j")),
+                Some(Effect::Jobs { cmd, ids }) => assert_eq!((Some(cmd), &ids[0][..]), (want.map(|w| w.0), "j")),
                 None => assert!(want.is_none(), "{status:?}"),
                 _ => panic!("{status:?}"),
             }
@@ -484,7 +493,7 @@ fn all_can_be_paused_at_once() {
 #[track_caller]
 fn removed(e: Option<Effect>) -> (String, bool) {
     match e {
-        Some(Effect::Jobs { cmd: Cmd::Remove, ids, purge }) => (ids.join(" "), purge),
+        Some(Effect::Remove { ids, purge, sure: false, .. }) => (ids.join(" "), purge),
         _ => panic!("nothing removed"),
     }
 }
@@ -493,15 +502,18 @@ fn removed(e: Option<Effect>) -> (String, bool) {
 fn removing_asks_first() {
     let mut ui = Ui::many(2);
     assert!(ui.press("D").is_none());
-    ui.shows("Remove “job1.bin” and delete its files?");
+    ui.shows("Remove “job1.bin”?");
+    ui.shows("✓ Delete its files too");
     assert_eq!(removed(ui.press("y")), ("job1".into(), true));
     assert_eq!(removed(ui.press("dy")), ("job1".into(), false));
-    ui.m.update(Msg::NoBin { ids: vec!["job1".into()], why: "There’s no bin there, so it would be gone for good.".into() });
+    ui.m.update(Msg::NoBin {
+        ids: vec!["job1".into()], torbox: false, why: "There’s no bin there, so it would be gone for good.".into()
+    });
     ui.shows("Delete for good?");
     assert!(ui.press("n").is_none());
-    ui.m.update(Msg::NoBin { ids: vec!["job1".into()], why: String::new() });
-    assert!(matches!(ui.press("y"), Some(Effect::ForGood(ids)) if ids == ["job1"]));
-    assert!(ui.press("dD").is_none(), "that's asked about once more");
+    ui.m.update(Msg::NoBin { ids: vec!["job1".into()], torbox: false, why: String::new() });
+    assert!(matches!(ui.press("y"), Some(Effect::Remove { ids, sure: true, .. }) if ids == ["job1"]));
+    assert!(ui.press("df").is_none(), "that's only ticked");
     assert_eq!(removed(ui.press("y")), ("job1".into(), true));
     assert!(ui.press("d\n").is_none());
     ui.lacks("Remove “job1.bin”?");
@@ -543,15 +555,15 @@ fn a_finished_one_is_only_replaced_after_a_yes() {
 fn actions_apply_to_the_ticked_jobs_in_order() {
     let mut ui = Ui::many(4);
     ui.press("vjvv");
-    ui.shows("✓  job3");
-    ui.shows("·  job2");
+    ui.shows("✓ job3");
+    ui.shows("· job2");
     assert_eq!(ui.m.targets(), ["job3", "job1", "job0"]);
     ui.press("d");
     ui.shows("Remove 3 downloads?");
     ui.press("\x1b");
     ui.m.update(Msg::Jobs(vec![job("job0", JobStatus::Paused), job("job1", JobStatus::Paused)]));
     match ui.press("x") {
-        Some(Effect::Jobs { cmd: Cmd::Cancel, ids, purge: false }) => assert_eq!(ids, ["job1", "job0"]),
+        Some(Effect::Jobs { cmd: Cmd::Cancel, ids }) => assert_eq!(ids, ["job1", "job0"]),
         _ => panic!("nothing canceled"),
     }
     assert!(ui.m.selected.is_empty());
@@ -576,7 +588,7 @@ fn searching_narrows_the_list() {
     let mut ui = Ui::many(12);
     ui.press("/JOB1");
     assert_eq!(ui.ids(), "job11job10job1");
-    ui.shows("/  JOB1");
+    ui.shows("/ JOB1");
     assert!(ui.press("\nd").is_none());
     ui.shows("Remove “job11.bin”?");
     ui.press("n\x1b");
@@ -597,10 +609,9 @@ fn before_there_is_anything_it_says_how_to_begin() {
     for (w, h) in [(100, 32), (80, 24), (60, 16)] {
         ui.resize(w, h);
         ui.shows("Give it a link. It does the rest.");
-        ui.shows("Look through a server of yours");
+        ui.shows("Look through a server");
         ui.shows("a add");
     }
-    ui.shows("0 MiB/s");
 }
 
 #[test]
@@ -639,16 +650,16 @@ fn sorting() {
     ui.shows("▶ Name");
     ui.press("T");
     assert_eq!(ui.ids(), "cdba", "what's ready stays below");
-    ui.shows("The usual way round");
+    ui.shows("the usual way round");
     ui.press("Tt");
     assert_eq!(ui.m.order.sort, JobSort::Status);
     ui.press("j");
     ui.lacks("Sort by");
-    ui.shows("Showing all by state");
+    ui.shows(" by state");
 
     ui.press("F");
     assert_eq!((ui.ids(), ui.m.cursor), ("dbc".into(), 0));
-    ui.shows("Showing only what’s on its way, by state");
+    ui.shows("only what’s on its way, by state");
     // It's the same the next time.
     let mut again = Model::new(ui.book());
     again.update(Msg::Jobs(ui.m.snapshot.clone()));
@@ -663,7 +674,7 @@ fn sorting() {
 fn a_folders_order_is_kept() {
     let all = ["/a.mkv", "/b.mp3", "/c.avi", "/sub/", "/tub/"];
     let mut ui = browsing(&all);
-    let at = |ui: &Ui| ui.m.servers.folder.as_ref().map(|f| f.shown[f.cursor].path.clone()).unwrap();
+    let at = |ui: &Ui| ui.m.devices.servers.folder.as_ref().map(|f| f.shown[f.cursor].path.clone()).unwrap();
     ui.press("GT");
     ui.shows("Sort by");
     assert_eq!(at(&ui), "/tub/");
@@ -750,7 +761,7 @@ fn look_at(ui: &mut Ui, link: &str) -> Ask {
 #[track_caller]
 fn added(e: Option<Effect>) -> Request {
     match e {
-        Some(Effect::Add(r)) => r,
+        Some(Effect::Add(mut r)) if r.len() == 1 => r.remove(0),
         _ => panic!("no download started"),
     }
 }
@@ -777,16 +788,16 @@ fn a_link_is_enough_and_the_rest_can_be_set() {
     assert_eq!((r.cmd, &r.source[..], &r.output[..], r.limit_rate), (Cmd::AddUrl, "https://example.com/a.iso", "", 0));
     assert!(ui.m.over.is_none());
     ui.shows("Starting…");
-    ui.m.update(Msg::Added(Ok(())));
+    ui.m.update(Msg::Added(1, Ok(())));
     ui.shows("Download started");
 
     let mut ui = adding(Settings::default());
-    ui.press("https://example.com/a.iso\nk\nfast\n");
+    ui.press("https://example.com/a.iso\nk\nj\nfast\n");
     ui.shows("fast");
     assert!(ui.press("\n").is_none(), "that isn't a speed");
-    ui.press("\x08\x08\x08\x082M\nk\n~/x.iso");
+    ui.press("\x08\x08\x08\x082M\nkkk\n~/x.iso");
     ui.code(KeyCode::Down);
-    let r = added(ui.press("j\n"));
+    let r = added(ui.press("G\n"));
     assert_eq!((&r.output[..], r.limit_rate), ("~/x.iso", 2 << 20));
 }
 
@@ -810,14 +821,14 @@ fn what_a_link_leads_to_shows_before_it_is_downloaded() {
     ui.shows("3.0 MiB · example.com");
     ui.shows("Download · 3.0 MiB");
     // It was what's behind that link, and no other.
-    ui.press("2");
+    ui.press("5");
     ui.lacks("Big Film.mkv");
     ui.lacks("3.0 MiB");
 
     let mut ui = adding(Settings::default());
     look_at(&mut ui, "https://example.com/news");
     ui.answer(file("https://example.com/news", "news", -1, true));
-    ui.shows("choose Video");
+    ui.shows("If there’s a video in it, choose");
     let mut ui = adding(Settings::default());
     look_at(&mut ui, "https://example.com/x.zip");
     ui.answer(Answer::File { link: "https://example.com/x.zip".into(), found: Err(anyhow!("404 Not Found")) });
@@ -872,11 +883,17 @@ fn pasting_types_into_fields_and_a_link_opens_one() {
     let look = ui.answer(Answer::Settings(Ok(Settings::default())));
     assert!(matches!(ask(look), Ask::LookAtFile(l) if l == "https://example.com/b.iso"));
     assert_eq!(added(ui.press("\n")).source, "https://example.com/b.iso");
-    // There's room for one, and nobody is to wonder where the rest went.
+    // Several are all shown, and can be left out one by one.
     ui.m.update(Msg::Paste("https://example.com/1\nhttps://example.com/2\n".into()));
-    ui.shows("Those were 2 links, and this is the first.");
+    ui.shows("Add 2 downloads");
     ui.answer(Answer::Settings(Ok(Settings::default())));
-    assert_eq!(added(ui.press("\n")).source, "https://example.com/1");
+    match ui.press("\n") {
+        Some(Effect::Web(w)) => {
+            assert_eq!(w.ask.path, "/api/jobs");
+            assert_eq!(w.ask.body["links"], serde_json::json!(["https://example.com/1", "https://example.com/2"]));
+        }
+        _ => panic!("not started"),
+    }
 }
 
 #[test]
@@ -898,7 +915,7 @@ fn videos_come_in_the_qualities_they_have() {
     ui.shows("Best · 4K");
     ui.shows("Download · 900 MiB");
     // Up over the speed limit, the folder and the list to the quality.
-    ui.press("kkkkll");
+    ui.press("kkkkkll");
     ui.shows("Download · 5.0 MiB");
     ui.press("G");
     match ui.press("\n") {
@@ -911,7 +928,7 @@ fn videos_come_in_the_qualities_they_have() {
     look_at(&mut ui, link);
     ui.answer(video(true, 480, 1));
     ui.shows("Best · 480p");
-    ui.press("\nkkkk");
+    ui.press("\nkkkkk");
     let mut seen = vec![];
     for _ in 0..3 {
         ui.press("l");
@@ -925,10 +942,10 @@ fn videos_come_in_the_qualities_they_have() {
     ui.answer(video(true, 480, 1));
     assert!(matches!(found(&ui).0, Found::Asked), "that was about the one");
     ui.answer(video(false, 0, 12));
-    ui.shows("12 videos · youtube.com");
-    ui.shows("Download 12 videos");
+    ui.shows("12 songs · youtube.com");
+    ui.shows("Download 12 songs");
     ui.lacks("Watch without saving it");
-    let r = added(ui.press("jjj\n"));
+    let r = added(ui.press("G\n"));
     assert_eq!((r.cmd, &r.format[..]), (Cmd::AddSocial, PRESETS[5].format));
     assert!(!r.options.single && r.options.title == "A talk");
 }
@@ -958,15 +975,15 @@ fn a_torrents_files_can_be_picked() {
     ui.answer(listed(link, &["Show/e01.mkv", "Show/e02.mkv", "Show/sample.mkv"]));
     ui.shows("Torrent · 300 B · 3 files");
     ui.lacks("TorBox");
-    ui.press("\nkkk\nn");
+    ui.press("\nkkkk\nn");
     ui.shows("Tick at least one file.");
-    ui.press("\njjj");
+    ui.press("\njjjj");
     assert!(ui.press("\n").is_none());
     ui.shows("Tick at least one file.");
-    ui.press("kkk\n  \n");
+    ui.press("kkkk\n  \n");
     ui.shows("2 files of 3, 200 B");
     ui.shows("Download 2 files · 200 B");
-    let r = added(ui.press("jjj\n"));
+    let r = added(ui.press("jjjj\n"));
     assert_eq!((r.cmd, &r.options.torrent_files[..], &r.options.via[..]), (Cmd::AddTorrent, "1-2", ""));
 }
 
@@ -998,13 +1015,13 @@ fn torbox_is_offered_once_set_up() {
             ui
         };
         assert_eq!(added(start().press("\n\n")).options.via, via);
-        assert_eq!(added(start().press("\nkkkljjj\n")).options.via, other);
+        assert_eq!(added(start().press("\nkkkkljjjj\n")).options.via, other);
     }
     let mut ui = adding(Settings { torbox_api_key: "k".into(), torbox_default: true, ..Default::default() });
     look_at(&mut ui, "magnet:?x");
     ui.answer(listed("magnet:?x", &["a.mkv", "b.mkv"]));
     ui.press("\n");
-    let only = added(ui.press("kkkklljjjj\n")).options;
+    let only = added(ui.press("kkkkklljjjj\n")).options;
     assert!(only.torbox_only && only.via == "torbox" && only.torrent_files.is_empty(), "{only:?}");
 }
 
@@ -1039,7 +1056,7 @@ fn nas(url: &str) -> Connection {
 fn browsing(paths: &[&str]) -> Ui {
     let mut ui = Ui::many(1);
     ui.book().add(nas("https://nas.example.com/dav/")).unwrap();
-    assert!(matches!(ask(ui.press("2\n")), Ask::List { dir, .. } if dir == "/"));
+    assert!(matches!(ask(ui.press("5\n")), Ask::List { dir, .. } if dir == "/"));
     ui.shows("Opening…");
     ui.answer(listing("/", paths));
     ui
@@ -1068,9 +1085,9 @@ fn wipe(ui: &mut Ui) {
 #[test]
 fn a_connection_can_be_added_and_removed() {
     let mut ui = Ui::many(1);
-    ui.press("2");
-    ui.shows("No servers yet");
-    ui.press("aftp://h/");
+    ui.press("5");
+    ui.shows("Add a server…");
+    ui.press("agopher://h/");
     ui.code(KeyCode::Down);
     ui.press("\nmy nas!\n");
     ui.shows("A name can only have letters, digits, - and _ in it.");
@@ -1099,7 +1116,8 @@ fn a_connection_can_be_added_and_removed() {
     assert!(ui.book().get("mynas").is_ok());
     ui.press("dy");
     assert!(ui.book().get("mynas").is_err());
-    ui.shows("No servers yet");
+    ui.press("j");
+    ui.lacks("mynas");
 }
 
 #[test]
@@ -1109,7 +1127,7 @@ fn browsing_fetches_the_ticked_or_current_or_whole_folder() {
     assert_eq!(fetched(browsing(&all).press("G  gj d")), ["/a.txt"]);
     let mut ui = browsing(&all);
     ui.press(" G g");
-    ui.shows("2 chosen, to ");
+    ui.shows("2 chosen, 2.0 GiB, to ");
     assert_eq!(fetched(ui.press("d")), ["/b.txt", "/sub/"]);
     let mut ui = browsing(&all);
     assert!(matches!(ask(ui.press("\n")), Ask::List { dir, .. } if dir == "/sub/"));
@@ -1129,7 +1147,7 @@ fn searching_narrows_the_folder() {
     ui.lacks("vacation");
     ui.shows("Report-final.docx");
     ui.press("\n");
-    ui.shows("/  report");
+    ui.shows("/ report");
     assert_eq!(fetched(ui.press("jd")), ["/report.pdf"]);
 
     let mut ui = browsing(&["/sub/", "/b.txt"]);
@@ -1162,7 +1180,7 @@ fn a_folder_seen_before_needs_no_request() {
     ui.press("\n");
     ui.answer(listing("/", &["/sub/"]));
     // Other sections leave it where it is.
-    ui.press("12");
+    ui.press("15");
     ui.shows("nas:/ ");
 }
 
@@ -1178,12 +1196,12 @@ fn late_and_failed_listings() {
     ui.answer(of("nas", Err(anyhow!("502 Bad Gateway"))));
     ui.shows("502 Bad Gateway");
     // Still there to try again, or to pick another.
-    ui.shows("▶     a/");
+    assert!(ui.current().1.contains(" a/"));
     assert!(matches!(ask(ui.press("\n")), Ask::List { dir, .. } if dir == "/a/"));
     // It's taken even if it comes while something else is looked at.
     ui.press("1");
     ui.answer(listing("/a/", &["/a/here"]));
-    ui.press("2");
+    ui.press("5");
     ui.shows("here");
 }
 
@@ -1195,11 +1213,11 @@ fn the_browser_fits_the_screen() {
         ui.resize(w, h);
         ui.press(&("g".to_string() + &"j".repeat(150)));
         ui.shows("nas:/");
-        assert_eq!(ui.find("file150").1, ui.find("▶").1);
+        assert_eq!(ui.find("file150").1, ui.current().0);
         ui.shows("esc back");
         ui.shows("▐");
         ui.press("/");
-        ui.shows("/  type a part");
+        ui.shows("/ type a part");
         ui.press("\n");
     }
 }
@@ -1232,7 +1250,7 @@ async fn listing_asks_the_server() {
     let dav = webdav::tests::dav(vec![("/a.txt", Bytes::from("hi")), ("/sub/b.txt", Bytes::new())]);
     let srv = testutil::serve(move |r| dav(&r)).await;
     let client = Client::connect(&nas(&srv.url("/dav/"))).unwrap();
-    match Effect::Ask(7, Ask::List { client, server: "nas".into(), dir: "/".into() }).run().await {
+    match Effect::Ask(7, Ask::List { at: Server::Dav(client), server: "nas".into(), dir: "/".into() }).run().await {
         Msg::Answer(7, Answer::Listed { server, dir, entries }) => {
             assert_eq!((&server[..], &dir[..]), ("nas", "/"));
             assert_eq!(entries.unwrap().len(), 2);
@@ -1322,7 +1340,7 @@ fn a_saved_secret_is_never_shown() {
         ui
     };
     let mut ui = start();
-    set_to(&ui, "Password", "Saved");
+    set_to(&ui, "Password", "saved");
     ui.lacks("hunter2");
     assert!(ui.press("\n\n").is_none(), "nothing changes");
     let s = start().press("\n-\n");
@@ -1342,13 +1360,13 @@ fn settings_stay_in_bounds_and_on_screen() {
     let mut ui = settings(Settings { torbox_api_key: "k".into(), ..Default::default() });
     for (w, h) in [(140, 30), (80, 24), (60, 16), (40, 14)] {
         ui.resize(w, h);
-        ui.press("kg");
-        assert_eq!(ui.find("Download folder").1, ui.find("▶").1);
+        ui.press("g");
+        assert_eq!(ui.find("Download folder").1, ui.current().0);
         for _ in 0..ALL.len() + 2 {
             ui.press("j");
-            ui.shows("▶");
+            ui.current();
         }
-        assert_eq!(ui.find("Keep them in my").1, ui.find("▶").1);
+        assert_eq!(ui.find("Updates").1, ui.current().0);
         ui.shows("q quit");
     }
     // Only with a key are there torrents to fetch that way.
@@ -1386,7 +1404,7 @@ fn the_page_calls_things_the_same() {
 /// what's typed after that.
 fn sharing(keys: &str) -> Ui {
     let mut ui = Ui::many(1);
-    ui.press("3\n");
+    ui.press("5h\n");
     wipe(&mut ui);
     let dir = ui.dir.path().to_str().unwrap().to_string();
     ui.press(&format!("{dir}\njjjjj\n\x08\x08\x08\x080\n{keys}"));
@@ -1396,7 +1414,7 @@ fn sharing(keys: &str) -> Ui {
 #[test]
 fn the_share_form_checks_itself() {
     let mut ui = Ui::many(1);
-    ui.press("3\n/does/not/exist\nG\n");
+    ui.press("5h\n/does/not/exist\nG\n");
     ui.shows("isn’t a folder.");
     let mut ui = sharing("\n\x08nope\n");
     ui.shows("A port is a number up to 65535.");
@@ -1407,7 +1425,7 @@ fn the_share_form_checks_itself() {
         _ => panic!("not shared"),
     };
     let mut ui = sharing("");
-    let password = ui.m.sharing.form.text(share::PASSWORD);
+    let password = ui.m.devices.sharing.form.text(share::PASSWORD);
     ui.shows(&password);
     let c = config(ui.press("G\n"));
     assert_eq!((c.password, &c.username[..], &c.host[..], c.port), (password, "", "0.0.0.0", 0));
@@ -1439,14 +1457,14 @@ async fn sharing_starts_and_stops() {
     // It starts whatever is looked at meanwhile, and stays.
     ui.press("1");
     ui.m.update(effect.run().await);
-    ui.shows("Share ●");
-    ui.press("3");
-    ui.shows("is open on this computer only.");
-    ui.shows("They can only look and copy.");
+    ui.shows("5 Devices ●");
+    ui.press("5h");
+    ui.shows("on this computer only");
+    ui.shows("others can look and copy");
     ui.press("\n");
-    ui.shows("They can change this folder.");
+    ui.shows("others can add, change and delete");
     let line = ui.screen().lines().find(|l| l.contains("Address")).unwrap().to_string();
-    let addr = line.split_whitespace().last().unwrap();
+    let addr = line.split_whitespace().nth(2).unwrap();
     assert!(tokio::net::TcpStream::connect(addr).await.is_ok());
     // Leaving would end it.
     ui.press("q");
@@ -1458,8 +1476,8 @@ async fn sharing_starts_and_stops() {
     ui.press("y");
     assert!(ui.m.quit);
     ui.press("x");
-    ui.shows("Start sharing");
-    ui.lacks("Share ●");
+    ui.shows("Share a folder…");
+    ui.lacks("Devices ●");
     testutil::closed(addr).await;
 }
 
@@ -1480,19 +1498,19 @@ fn open_share(host: &str, password: &str) -> Share {
 #[test]
 fn a_share_says_how_to_get_there() {
     let mut ui = Ui::many(1);
-    ui.press("3");
+    ui.press("5h");
     ui.answer(Answer::Serving(Ok(open_share("192.168.1.50", "quiet-otter-1234"))));
     let code = qr::lines("http://192.168.1.50:8080/?k=0123456789abcdef0123456789abcdef");
-    for (w, h, fits) in [(100, 32, true), (80, 24, true), (72, 23, true), (71, 40, false), (100, 22, false), (60, 16, false)] {
+    for (w, h, fits) in [(100, 32, true), (80, 24, true), (72, 24, true), (71, 40, false), (100, 22, false), (60, 16, false)] {
         ui.resize(w, h);
-        for want in ["“Holiday” is open to", "192.168.1.50:8080", "quiet-otter-1234", "any will do", "Stop sharing"] {
+        for want in ["Sharing Holiday", "192.168.1.50:8080", "quiet-otter-1234", "Username", "Stop sharing"] {
             ui.shows(want);
         }
         let s = ui.screen();
         // Every square of it, and it's what the camera is pointed at.
         let whole = code.iter().all(|l| s.contains(l.trim_end()));
         assert_eq!(whole, fits, "{w}x{h}:\n{s}");
-        assert_eq!(s.contains("Point another"), fits);
+        assert_eq!(s.contains("Point a"), fits, "{s}");
         assert_eq!(s.contains("In a larger window"), !fits);
     }
     ui.resize(100, 32);
@@ -1500,12 +1518,12 @@ fn a_share_says_how_to_get_there() {
     let b = ui.buffer();
     let wide = code[0].width() as u16;
     assert!((x..x + wide).all(|x| b[(x, y)].fg == Color::Rgb(255, 255, 255) && b[(x, y)].bg == Color::Rgb(0, 0, 0)));
-    ui.shows("As a drive, it’s 192.168.1.50:8080/dav/ (WebDAV).");
+    ui.shows("as a drive 192.168.1.50:8080/dav/ (WebDAV)");
 
     let mut ui = Ui::many(1);
-    ui.press("3");
+    ui.press("5h");
     ui.answer(Answer::Serving(Ok(open_share("127.0.0.1", ""))));
-    ui.shows("No password is needed.");
+    ui.shows("none is needed");
     ui.lacks("camera");
 }
 
@@ -1557,15 +1575,14 @@ fn an_opened_one_shows_how_far_it_is() {
     let mut ui = Ui::new(vec![j]);
     ui.press("\n");
     ui.shows("30 B here · 10 B/s · 7 s left");
-    // As a number the water rises in, or in words where that's too large.
-    ui.lacks("30%");
+    ui.shows("30%");
     ui.resize(60, 18);
-    ui.shows("30% · 30 B here");
+    ui.shows("30%");
     // Why it isn't going on is said in full.
     let mut j = with("film", JobStatus::Failed, 30, 100);
     j.job.error_msg = "The certificate has expired. ".repeat(5);
     ui.m.update(Msg::Jobs(vec![j]));
-    let flat = ui.screen().split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = ui.screen().replace('│', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(flat.matches("The certificate has expired").count(), 5, "{flat}");
 }
 
@@ -1608,7 +1625,7 @@ fn a_stopped_torrents_files_can_be_asked_for() {
     let mut ui = Ui::new(vec![j]);
     ui.press("i");
     ui.answer(job_files(files()[..1].to_vec(), false));
-    assert!(matches!(ask(ui.press("c")), Ask::TorrentChoice(_)));
+    assert!(matches!(ask(ui.press("x")), Ask::TorrentChoice(_)));
     ui.shows("Asking other people for the list of files.");
     ui.answer(Answer::TorrentChoice(Ok(files())));
     ui.shows("This torrent is finished. It starts again to fetch what you add");
@@ -1620,11 +1637,11 @@ fn a_stopped_torrents_files_can_be_asked_for() {
     }
     assert!(matches!(ask(ui.answer(Answer::FilesSelected(Ok(())))), Ask::RefreshJobFiles(_)));
     // It can be left as it was.
-    ui.press("c");
+    ui.press("x");
     ui.answer(Answer::TorrentChoice(Ok(files())));
     assert!(matches!(ask(ui.press("n\x1b")), Ask::JobFiles(_)));
     assert!(ui.m.over.is_some());
-    ui.press("c");
+    ui.press("x");
     ui.answer(Answer::TorrentChoice(Err(anyhow!("no peers"))));
     ui.shows("Couldn’t list the files: no peers");
 }
@@ -1643,10 +1660,10 @@ fn a_long_file_list_scrolls_to_its_end_and_no_further() {
             ui.answer(many(live));
             ui.shows("file000");
             ui.press(&"f".repeat(100));
-            assert_eq!(ui.find("file099").1, ui.find("▶").1);
+            assert_eq!(ui.find("file099").1, ui.current().0);
             ui.shows("esc back");
             ui.press(&"k".repeat(99));
-            assert_eq!(ui.find("file000").1, ui.find("▶").1);
+            assert_eq!(ui.find("file000").1, ui.current().0);
         }
     }
 }
@@ -1751,7 +1768,7 @@ fn the_download_folder_is_gone_through_to() {
     assert_eq!(looked(&mut ui, e, &[]), "/d/godl/films");
     let e = ui.press("h");
     assert_eq!(looked(&mut ui, e, &["films", "locked"]), "/d/godl");
-    assert_eq!(ui.find("films/").1, ui.find("▶").1, "back on the one it was in");
+    assert_eq!(ui.find("films/").1, ui.current().0, "back on the one it was in");
     let e = ui.press("j\n");
     looked(&mut ui, e, &[]);
     assert!(ui.press("\n").is_none());
@@ -1795,7 +1812,7 @@ fn a_folder_for_one_download_or_to_share() {
     look_at(&mut ui, "https://example.com/a.iso");
     // To "Save to", which can be typed in as well.
     ui.press("\n");
-    while ui.find("Save to").1 != ui.find("▶").1 {
+    while ui.find("Save to").1 != ui.current().0 {
         ui.press("k");
     }
     let e = ui.press("f");
@@ -1804,14 +1821,14 @@ fn a_folder_for_one_download_or_to_share() {
     let within = crate::jobreq::into_folder("/d/godl".as_ref());
     ui.shows(&within);
     ui.press("G");
-    while ui.find("Save to").1 != ui.find("▶").1 {
+    while ui.find("Save to").1 != ui.current().0 {
         ui.press("k");
     }
-    ui.press("jj");
+    ui.press("jjj");
     assert_eq!(added(ui.press("\n")).output, within);
 
     let mut ui = Ui::many(1);
-    assert!(matches!(ask(ui.press("3")), Ask::Downloads));
+    assert!(matches!(ask(ui.press("5h")), Ask::Downloads));
     ui.answer(Answer::Downloads(Ok("/d/godl".into())));
     ui.shows("/d/godl");
     let e = ui.press("f");
@@ -1847,7 +1864,7 @@ async fn sharing_everything_is_asked_about() {
     serve(&mut ui, e).await;
     let e = ui.press("y");
     serve(&mut ui, e).await;
-    ui.shows("is open on this computer only.");
+    ui.shows("on this computer only");
 
     // While it's open, another folder can take its place.
     let line = |ui: &Ui| ui.screen().lines().find(|l| l.contains("Address")).unwrap().to_string();
@@ -1869,3 +1886,5 @@ async fn sharing_everything_is_asked_about() {
     ui.press("y");
     assert_eq!((ui.m.sharing_at(), line(&ui)), (home, at));
 }
+
+mod sections;

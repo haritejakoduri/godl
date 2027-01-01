@@ -249,7 +249,7 @@ impl Model {
             };
             cells.push(Cell::from(c.bar.0, if new { Span::from(said).style(bold("").style.fg(color)) } else { colored(color, said) }));
         }
-        let room = c.end - c.bar.0 - if c.percent.is_some() { 13 } else { 3 };
+        let room = c.end.saturating_sub(c.bar.0 + if c.percent.is_some() { 13 } else { 3 });
         cells.push(Cell::to(c.end, dim(cut(&words::came(v, Local::now()), room))));
         let strong = here || j.options.fresh;
         let mut left = vec![if strong { bold(j.name()) } else { j.name().into() }];
@@ -287,7 +287,7 @@ pub fn color(j: &Job) -> Color {
 
 /// What it's called, and what that is.
 pub fn fact(name: &str, value: impl Into<String>) -> Line<'static> {
-    vec![dim(format!("{name:10}")), Span::from(value.into())].into()
+    vec![dim(format!("{name:9} ")), Span::from(value.into())].into()
 }
 
 fn about(v: &JobView, wide: bool) -> Vec<Line<'static>> {

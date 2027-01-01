@@ -94,8 +94,12 @@ async fn the_settings_page() {
 
     // A page from before there was a choice doesn't undo it.
     s["follow_hours"] = 6.into();
+    s["follow_auto"] = false.into();
     assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.1["follow_hours"], 6);
-    s.as_object_mut().unwrap().remove("follow_hours");
+    for k in ["follow_hours", "follow_auto"] {
+        s.as_object_mut().unwrap().remove(k);
+    }
+    assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.1["follow_auto"], false, "a page from before leaves it");
     assert_eq!(b.call("PUT", "/api/settings", s.clone()).await.1["follow_hours"], 6);
 
     (s["site_gentle"], s["site_gap"]) = (true.into(), 45.into());

@@ -243,7 +243,7 @@ impl Action {
             Self::Add(a) => {
                 let output = if a.output.is_empty() { a.output } else { paths::resolve_output(&a.output)? };
                 let options = JobOptions { cookies_from_browser: a.cookies_from_browser, ..Default::default() };
-                let (format, auto, tell) = (a.quality.selector()?, !a.list_only, !a.quiet);
+                let (format, auto, tell) = (a.quality.selector()?, a.list_only.then_some(false), !a.quiet);
                 let add = follow::Add { link: a.link, auto, format, keep: a.keep, tell, output, options, with: a.with, without: a.without };
                 for f in call(Ask::Add(Box::new(add))).await? {
                     println!("Following {}. godl looks for new videos by itself; those from before are left alone.", f.name);

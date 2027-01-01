@@ -326,6 +326,7 @@
   </div>
   <div id="watch-follow" hidden>
     <div class="gl card" id="follow-paused" hidden><div class="line"><b><span></span><small></small></b><button type="button" class="chip">Resume</button></div></div>
+    <button type="button" class="cta" id="follow-get" hidden></button>
     <section class="gl card" id="follow-videos" aria-label="New videos" hidden><ul class="rows"></ul></section>
     <section class="gl card" id="follow-set" aria-label="What’s done with new videos" hidden>
       <label class="line"><b>Download new videos<small></small></b><input type="checkbox" id="follow-auto"><i class="sw"></i></label>
@@ -513,8 +514,9 @@
     </div>
   </section>
 
-  <section class="gl card set" aria-labelledby="h-follow">
-    <h2 id="h-follow">Channels you follow</h2>
+  <section class="gl card set" aria-labelledby="h-channels">
+    <h2 id="h-channels">Channels you follow</h2>
+    <label class="line"><b>Download new videos<small id="s-auto-says"></small></b><input type="checkbox" id="s-auto"><i class="sw"></i></label>
     <div class="line slide"><label for="s-follow"><b>Look for new videos</b><em id="s-follow-says"></em></label><div class="tube"><i id="s-follow-fill"></i><input type="range" id="s-follow" min="1" max="24" step="1"></div></div>
   </section>
 

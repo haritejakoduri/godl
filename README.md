@@ -477,7 +477,10 @@ godl follow import takeout.zip --only "Slow Trains"      # follow that channel; 
 
 The daemon looks for new videos every hour, or less often if you say so
 in the settings, and downloads them as ordinary jobs; what was there
-before you followed is left alone.
+before you followed is left alone. With *Download new videos* off in the
+settings, godl only lists them and tells you, and you choose which to
+download, or all of them at once. That's for every channel and playlist;
+each can then be set otherwise, and podcasts are always set one by one.
 Streams and premieres come once they can be watched. `--keep` only
 deletes what godl downloaded for that channel: never a video you've
 moved, taken off the list, or are half-way through.
@@ -777,7 +780,8 @@ work out of sight, and go on while you're elsewhere; `y` shows the lyrics
 as they're sung, `s` shuffles an album and `R` repeats it.
 
 **Following** (`3`): `a` follows a channel, a playlist or a podcast, and
-what's new comes by itself. `i` imports those you're subscribed to at
+what's new comes by itself, or waits until you say so: `enter` on one, `D`
+for all. `i` imports those you're subscribed to at
 YouTube, from a file that Google Takeout gives you.
 
 **TV** (`4`): `a` adds the list or login from your TV provider. `enter`

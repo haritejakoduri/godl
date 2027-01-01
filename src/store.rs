@@ -494,6 +494,9 @@ pub struct Settings {
     pub sort_folders: BTreeMap<String, String>,
     /// How many hours apart followed channels are looked at, 1 to 24.
     pub follow_hours: i64,
+    /// Whether new videos of channels and playlists are downloaded by
+    /// themselves. Otherwise they're listed, for the user to choose.
+    pub follow_auto: bool,
     /// Where downloads go unless told otherwise. Empty means the usual
     /// folder, see `paths::usual_downloads_dir`.
     pub download_dir: String,
@@ -568,6 +571,7 @@ impl Default for Settings {
             sort: false,
             sort_folders: BTreeMap::new(),
             follow_hours: 1,
+            follow_auto: true,
             download_dir: String::new(),
             sign_in_with: String::new(),
             save_lyrics: true,
@@ -644,7 +648,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 47] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 48] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -672,6 +676,7 @@ impl Settings {
             ("sort", &mut self.sort),
             ("sort_folders", &mut self.sort_folders),
             ("follow_hours", &mut self.follow_hours),
+            ("follow_auto", &mut self.follow_auto),
             ("download_dir", &mut self.download_dir),
             ("sign_in_with", &mut self.sign_in_with),
             ("save_lyrics", &mut self.save_lyrics),
@@ -1234,6 +1239,7 @@ mod tests {
             show_tray: false,
             sort_folders: [("film".into(), "/films".into())].into(),
             follow_hours: 6,
+            follow_auto: false,
             site_gentle: false,
             site_gap: 30,
             slow_on: true,

@@ -107,6 +107,7 @@ function renderFollowPage() {
   }
   for (const [id, on] of [['follow-paused', one && f.paused], ['follow-videos', one && f.videos.length], ['follow-set', one], ['follow-all', !one && F.all.length], ['follow-none', !one && !F.all.length], ['follow-import', !one]]) $(id).hidden = !on;
   if (one) return renderFollowed(f);
+  $('follow-get').hidden = true;
   $('follow-note').textContent = !F.all.length ? '' : F.looking ? 'Looking for new videos' + (F.looking.of > 1 ? ', ' + F.looking.at + ' of ' + F.looking.of : '') + '…'
     : !going().length ? 'While they’re paused, godl doesn’t look for new videos.'
     : 'godl looks for new videos ' + everyHours(state.info.settings.follow_hours) + (onIphone() ? ', while it’s open' : '') + '. What was there before you followed is left alone.';
@@ -126,6 +127,10 @@ function renderFollowed(f) {
     $('follow-paused').querySelector('span').textContent = pausedSince(f);
     $('follow-paused').querySelector('small').textContent = f.rss ? 'godl doesn’t look for what’s new.' : 'godl doesn’t look for new videos.';
   }
+  // Those that wait for the user's word.
+  const wait = f.auto ? 0 : f.videos.filter((v) => v.new && !state.jobs.has(v.job)).length;
+  $('follow-get').hidden = !wait;
+  $('follow-get').textContent = wait === 1 ? 'Download the new one' : 'Download all ' + wait + ' new';
   $('follow-auto').checked = f.auto;
   $('follow-auto').parentNode.querySelector('b').firstChild.data = f.rss ? 'Download what’s new' : 'Download new videos';
   $('follow-auto').parentNode.querySelector('small').textContent = f.auto ? '' : 'They’re only listed here.';
@@ -269,6 +274,7 @@ async function unfollow(f) {
 }
 
 const setFollow = (to) => followDo(Object.assign({ do: 'change', id: F.shown }, to));
+$('follow-get').addEventListener('click', () => followDo({ do: 'download', id: F.shown }));
 $('follow-auto').addEventListener('change', (e) => setFollow({ auto: e.target.checked }));
 $('follow-tell').addEventListener('change', (e) => setFollow({ tell: e.target.checked }));
 $('follow-quality').addEventListener('click', (e) => {

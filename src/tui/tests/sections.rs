@@ -475,3 +475,37 @@ fn every_section_fits_any_window() {
         }
     }
 }
+
+// Following.
+
+#[track_caller]
+fn of_follow(e: Option<Effect>) -> crate::follow::Ask {
+    match e {
+        Some(Effect::Call(req, _)) => req.follow.expect("not about those that are followed"),
+        _ => panic!("nothing was asked"),
+    }
+}
+
+#[test]
+fn what_is_new_waits_for_the_user() {
+    use crate::follow::{Ask, View};
+    let mut ui = section("3");
+    let v = View { id: "k".into(), name: "Kitchen Diaries".into(), auto: false, new: 2, ..Default::default() };
+    ui.m.following.heard(Ok(vec![v]));
+    ui.press("\n");
+    assert_eq!(of_follow(ui.press("D")), Ask::Download { id: "k".into(), video: String::new() });
+
+    // A new one goes by the settings, unless it's said.
+    let mut ui = section("3");
+    ui.press("ahttps://youtu.be/a\n");
+    ui.shows("As in the settings");
+    while !ui.current().1.contains("New videos") {
+        ui.press("k");
+    }
+    ui.press("ll");
+    while !ui.current().1.contains(" Follow ") {
+        ui.press("j");
+    }
+    let Ask::Add(a) = of_follow(ui.press("\n")) else { panic!("not followed") };
+    assert_eq!(a.auto, Some(false));
+}

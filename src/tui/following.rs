@@ -48,6 +48,7 @@ const LIST_KEYS: &[Key] = &[
 
 const ONE_KEYS: &[Key] = &[
     ("enter", "Download it, or open the download"),
+    ("D", "Download all that’s new"),
     ("o", "Play it"),
     ("+", "Keep it when older ones are deleted"),
     ("c", "Copy its link"),
@@ -455,6 +456,9 @@ impl Following {
             (KeyCode::Esc | KeyCode::Left | KeyCode::Backspace, _) => self.open = None,
             (KeyCode::Char('r'), _) => return Next::Run("Looking…".into(), ask(Ask::Check { id }, "Looked just now")),
             (KeyCode::Char('u'), _) => return Next::run(ask(Ask::Seen { id }, "")),
+            (KeyCode::Char('D'), _) => {
+                return Next::Run("Starting…".into(), ask(Ask::Download { id, video: String::new() }, "All that’s new is on its way"));
+            }
             (KeyCode::Char('e'), _) => self.change(),
             (KeyCode::Char(' ' | 'p'), _) => return Self::pause(v),
             (KeyCode::Enter, Some(w)) => {
@@ -744,9 +748,15 @@ impl Filled {
         }
         let text = |f: fn(&View) -> &String| v.map(f).cloned().unwrap_or_default();
         let feed = v.is_none_or(|v| v.rss);
+        // One that's followed already has its answer.
+        let mut new: Vec<String> = ["Download", "Only list"].map(String::from).into();
+        if v.is_none() {
+            new.insert(0, "As in the settings".into());
+        }
         let mut form = Form::new(vec![
             Field::text("Link", "").help("To a channel, a playlist or a podcast, or to any video of a channel."),
-            Field::new("Download new videos", form::Value::Toggle(v.is_none_or(|v| v.auto))).help("Otherwise they’re only listed here."),
+            Field::new("New videos", form::Value::Choice(new, v.map_or(0, |v| usize::from(!v.auto))))
+                .help("Listed means that godl tells you, and you choose what to download."),
             Field::new("Quality", form::Value::Choice(qualities, picked)),
             Field::new("Keep the newest", form::Value::Choice(names, kept))
                 .help("Older ones are deleted by themselves, but for those you keep with +."),
@@ -813,14 +823,19 @@ impl Filled {
 
     fn start(&mut self) -> Result<Effect> {
         let f = &self.form;
-        let (auto, tell, keep) = (f.on(AUTO), f.on(TELL), *self.keep.get(f.picked(KEPT)).context("that isn’t a number to keep")?);
+        let auto = match (&self.id, f.picked(AUTO)) {
+            (None, 0) => None,
+            (None, n) => Some(n == 1),
+            (_, n) => Some(n == 0),
+        };
+        let (tell, keep) = (f.on(TELL), *self.keep.get(f.picked(KEPT)).context("that isn’t a number to keep")?);
         let [link, with, without] = [LINK, WITH, WITHOUT].map(|i| f.text(i).trim().to_string());
         let (format, output) = (self.format(), self.output());
         let (ask, said) = match &self.id {
             Some(id) => {
                 let words = |s: String| f.fields[WITH].shown.then_some(s);
                 let to = follow::Change {
-                    auto: Some(auto),
+                    auto,
                     format: Some(format),
                     keep: Some(keep),
                     tell: Some(tell),
@@ -961,6 +976,9 @@ impl Screen for Following {
             items.push(Item::press(KeyCode::Enter, "Open it"));
         }
         items.push(Item::press(key('r'), "Look for new videos now"));
+        if self.open.is_some() && !v.auto && v.new > 0 {
+            items.push(Item::press(key('D'), "Download all that’s new"));
+        }
         if v.new > 0 {
             items.push(Item::press(key('u'), "I’ve seen what’s new"));
         }

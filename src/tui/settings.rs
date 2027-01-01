@@ -263,6 +263,13 @@ pub const ALL: &[Setting] = &[
     Setting {
         heading: "Channels you follow",
         ..setting(
+            "Download new videos",
+            "By themselves, of all channels and playlists you follow. Off, godl tells you when there’s one, and you choose what to download. It can still be changed for each in Following.",
+            Edit::Toggle(|s| &mut s.follow_auto),
+        )
+    },
+    Setting {
+        ..setting(
             "Look for new videos",
             "Every so many hours: 1 for every hour, 24 for once a day.",
             Edit::Text(|s| s.follow_hours.to_string(), |s, v| whole(v, 1, 24, "a whole number from 1 to 24").map(|n| s.follow_hours = n)),

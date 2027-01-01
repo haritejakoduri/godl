@@ -62,9 +62,11 @@ pub enum Ask {
     Seen {
         id: String,
     },
-    /// Downloads one that's only listed.
+    /// Downloads one that's only listed, or without a video's ID all that are
+    /// new.
     Download {
         id: String,
+        #[serde(default)]
         video: String,
     },
     /// Keeps one from being deleted to make room, or no longer.
@@ -80,7 +82,8 @@ pub enum Ask {
 pub struct Add {
     /// To the channel, the playlist, or a video of the channel's.
     pub link: String,
-    pub auto: bool,
+    /// Without an answer it goes by the settings.
+    pub auto: Option<bool>,
     pub format: String,
     pub keep: i64,
     pub tell: bool,
@@ -131,7 +134,7 @@ impl Default for Add {
     fn default() -> Self {
         let none = String::new;
         let (options, with, without) = Default::default();
-        Self { link: none(), auto: true, format: none(), keep: 0, tell: true, output: none(), options, with, without }
+        Self { link: none(), auto: None, format: none(), keep: 0, tell: true, output: none(), options, with, without }
     }
 }
 

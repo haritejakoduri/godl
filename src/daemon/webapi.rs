@@ -154,6 +154,7 @@ pub(super) struct WebSettings {
     sort_folders: BTreeMap<String, String>,
     /// Unset by a page from before there was a choice.
     follow_hours: Option<i64>,
+    follow_auto: Option<bool>,
     download_dir: Option<String>,
     sign_in_with: Option<String>,
     site_gentle: Option<bool>,
@@ -217,6 +218,7 @@ impl From<Settings> for WebSettings {
             sort: s.sort,
             sort_folders: s.sort_folders,
             follow_hours: Some(s.follow_hours),
+            follow_auto: Some(s.follow_auto),
             download_dir: Some(s.download_dir),
             sign_in_with: Some(s.sign_in_with),
             site_gentle: Some(s.site_gentle),
@@ -274,6 +276,7 @@ impl WebSettings {
         s.sort = self.sort;
         s.sort_folders = self.sort_folders;
         s.follow_hours = self.follow_hours.unwrap_or(s.follow_hours);
+        s.follow_auto = self.follow_auto.unwrap_or(s.follow_auto);
         s.download_dir = self.download_dir.unwrap_or(s.download_dir);
         s.sign_in_with = self.sign_in_with.unwrap_or(s.sign_in_with);
         s.site_gentle = self.site_gentle.unwrap_or(s.site_gentle);

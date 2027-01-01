@@ -101,7 +101,11 @@ impl Daemon {
         let peers = self.torrents.peers();
         let opens = !s.archive_passwords.is_empty() && s.archive_passwords != self.settings.read().unwrap().archive_passwords;
         let signed_in = !s.sign_in_with.is_empty() && s.sign_in_with != self.settings.read().unwrap().sign_in_with;
+        let auto = (s.follow_auto != self.settings().follow_auto).then_some(s.follow_auto);
         self.adopt_settings(s.clone());
+        if let Some(auto) = auto {
+            self.follow_all_so(auto)?;
+        }
         if opens {
             self.unlock_all();
         }

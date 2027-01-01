@@ -13,6 +13,7 @@ mod drives;
 mod files;
 mod find;
 mod follow;
+mod followpause;
 #[cfg(test)]
 mod formtests;
 mod hold;
@@ -27,13 +28,18 @@ mod queue;
 mod room;
 mod run;
 mod settings;
+mod songs;
+#[cfg(all(test, unix))]
+mod songtests;
 mod sources;
 #[cfg(all(test, unix))]
 mod sourcetests;
+mod sponsors;
 mod stream;
 #[cfg(test)]
 mod tests;
 mod torbox;
+mod torboxonly;
 mod tv;
 mod update;
 mod usage;
@@ -139,6 +145,7 @@ pub struct Daemon {
     /// Archives that are being opened with a password.
     unlocking: Mutex<std::collections::HashSet<String>>,
     library: library::Library,
+    lyrics: crate::lyrics::Service,
     room: room::Room,
     usage: usage::Usage,
     /// Has [`Daemon::keep_hours`] look at what waits.
@@ -149,6 +156,7 @@ pub struct Daemon {
     web: web::Web,
     tv: tv::Tv,
     shown: sources::Shown,
+    sponsors: sponsors::Sponsors,
     pub(crate) follower: follow::Follower,
     backups: backup::Backups,
     updates: update::Updates,
@@ -202,6 +210,7 @@ impl Daemon {
             torrents,
             tv: tv::Tv::new(&data_dir),
             library: library::Library::new(&data_dir),
+            lyrics: Default::default(),
             keys: Arc::new(remote::Keys::at(data_dir.join("logins.json"))),
             when_done: Default::default(),
             data_dir,
@@ -222,6 +231,7 @@ impl Daemon {
             stream_server: OnceCell::new(),
             web: Default::default(),
             shown: Default::default(),
+            sponsors: Default::default(),
             follower: Default::default(),
             backups: Default::default(),
             updates: Default::default(),
@@ -292,6 +302,7 @@ impl Daemon {
                 // The download itself is done; seeding doesn't outlive
                 // the daemon.
                 JobStatus::Seeding => JobStatus::Completed,
+                JobStatus::Active | JobStatus::Queued if self.is_held(&j) => JobStatus::Paused,
                 JobStatus::Active => JobStatus::Queued,
                 _ => continue,
             };
@@ -390,8 +401,8 @@ impl Daemon {
                 Response::ok()
             }
             Cmd::ResumeAll => {
-                self.resume_all()?;
-                Response::ok()
+                let note = self.resume_all()?;
+                Response { note, ..Response::ok() }
             }
             Cmd::RetryRefused => {
                 let jobs = self.retry_refused()?.into_iter().map(|j| self.view(j)).collect();
@@ -400,7 +411,8 @@ impl Daemon {
             Cmd::Seen => done(self.seen(&id)?),
             Cmd::Retry => done(self.retry(&id).await?),
             Cmd::Cancel => done(self.cancel(&id).await?),
-            Cmd::Remove => done(self.remove_if(&id, req.purge, req.sure).await?),
+            Cmd::Remove => done(self.remove_if(&id, req.purge, req.sure, req.from_torbox).await?),
+            Cmd::DownloadHere => done(self.download_here(&id, &req.options.torrent_files).await?),
             Cmd::Rename => done(self.rename(&id, &req.source)?),
             Cmd::Move => done(self.put_before(&id, Some(req.source.as_str()).filter(|s| *s != "first"))?),
             Cmd::NewLink => done(self.new_link(&id, &req.source, req.sure).await?),

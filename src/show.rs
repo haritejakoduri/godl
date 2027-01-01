@@ -19,6 +19,9 @@ pub fn possible() -> bool {
 /// Shows what a job downloaded, or the folder it goes in while there's
 /// nothing of it.
 pub fn job(job: &Job) -> Result<()> {
+    if job.options.torbox_only {
+        bail!("it's only in your TorBox account, not on this device");
+    }
     path(&place(job)?)
 }
 

@@ -253,7 +253,7 @@ async fn send(State(d): This, At(id): At<String>, Input(s): Input<ToSend>) -> Re
     let all = || {
         for j in &s.jobs {
             let job = d.job(j)?;
-            if job.status.finished() {
+            if job.status.finished() && !job.options.torbox_only {
                 for root in roots(&job) {
                     d.devices.send(&id, &root, None)?;
                 }

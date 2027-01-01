@@ -377,6 +377,16 @@ the page, which links to YouTube Music start out with, or `-p audio`. It's
 the best sound the site has, kept as it is and not converted. With YouTube
 Music Premium, signing in with a browser gets its higher quality.
 
+An album goes in a folder of its own, `Artist - Album`, with its songs
+numbered, and a playlist in one that's called like it. In there is also a
+playlist file (`.m3u8`) with the songs in their order, for other players. If
+some of the songs couldn't be had, the download says which and why, and
+**Try these again** asks for only those. Lyrics are saved with songs where
+there are any: in the song itself, and with their times in an `.lrc` file
+beside it. For that, the title and artist of each song are sent to
+[LRCLIB](https://lrclib.net), a free service; **Save lyrics with songs** in
+Settings turns it off.
+
 **Only a part, or a post's pictures:**
 
 ```sh
@@ -393,6 +403,19 @@ such as ARM Linux, an installed one is used.
 
 The terminal (`a` in `godl status`) and the web interface offer the same
 qualities, with the size of each, once they've had a look at the link.
+
+**Sponsor parts.** godl can skip them in YouTube videos, or cut them out,
+along with the channel's own ads and "please subscribe". Choose under
+*Sponsor parts in YouTube videos* in the settings; it's off until you do.
+Volunteers mark them at [SponsorBlock](https://sponsor.ajay.app), which is
+free and learns something about which videos you download or watch.
+*Skip them* marks them as chapters in the file, and the web player and mpv
+jump over them; VLC doesn't. *Cut them out* can't be undone, and can be a
+little rough at the edges. For one download:
+
+```sh
+godl social <link> --sponsors cut   # or skip, or off
+```
 
 **Just watch it.** `godl play <link>` streams the link straight in
 [mpv](https://mpv.io) (or [VLC](https://www.videolan.org/vlc/) if mpv
@@ -443,6 +466,9 @@ godl follow list                                         # who you follow, and w
 godl follow check                                        # look now
 godl follow set <name> --download no                     # only list what's new
 godl follow set <name> -o ~/Videos/Diaries               # save its videos there from now on
+godl follow pause <name>                                 # for a while; all of them without a name
+godl follow resume <name>                                # catches up on what came out meanwhile
+godl follow resume <name> --from-now                     # leaves that out
 godl follow remove <name>                                # its videos stay
 godl follow add <feed> --with desktop --without beta     # a podcast, or a feed of torrents
 godl follow import takeout.zip --list                    # what's in an export from Google Takeout
@@ -461,6 +487,13 @@ asks the site itself when there's something new, or once a week. The looks
 are spread evenly over the time between, also with hundreds of them. godl
 remembers what it has downloaded and doesn't fetch it a second time by
 itself; asked to by hand it says so, and does.
+
+While one is paused, godl doesn't look at it and its downloads are paused
+with it, also over a restart; "Resume all" on the Downloads page leaves
+those to their channel. Once it's resumed, half-finished downloads go on
+from where they were. What came out during the pause is then downloaded as
+well, or with `--from-now` only listed. What you had paused yourself before
+stays paused.
 
 RSS and Atom feeds are followed the same way, or a page that names one:
 podcasts, and feeds of torrents. `--with` and `--without` go by the words
@@ -515,6 +548,7 @@ status`, or the web interface), then choose per torrent:
 ```sh
 godl torrent <magnet> --torbox
 godl torrent <magnet> --p2p       # past TorBox, when it's the default
+godl torrent <magnet> --torbox-only   # into your TorBox account, and nowhere else
 ```
 
 Once a key is saved, the terminal and the web interface let you choose
@@ -527,8 +561,18 @@ same place godl's own client would put them. `--files` works the same
 way, and so does changing the choice later. Pause/resume
 picks up the same TorBox torrent and keeps finished files. Once the
 files are here godl deletes the torrent from your TorBox account to
-free the slot, unless "Keep them in my TorBox account" is on. TorBox torrents
-aren't seeded or streamed from godl.
+free the slot, unless "Keep them in my TorBox account" is on. One that was
+in the account before stays, and so does one where TorBox can't say. TorBox
+torrents aren't seeded or streamed from godl.
+
+With "Only store it in TorBox" (`--torbox-only`) nothing comes to this
+device: godl adds the torrent, shows how far TorBox is, and is done once
+it's in your account. It takes no download slot and no room here. godl
+never deletes such a torrent from the account by itself, not even when you
+take the job off the list; `godl remove <job-id> --from-torbox` does both.
+"Download here" (`godl download-here <job-id>`, with `--files` for only
+some of it) fetches it later, and adds it to the account again should it be
+gone by then.
 
 **Stream while downloading.** `godl stream <job-id>` (or `o` in `godl
 status`) plays a running torrent in mpv/VLC before it's finished. godl
@@ -684,6 +728,10 @@ paused. `GODL_NO_ANIMATION=1` keeps everything still, and so does
 | `A` | Try all again that a video site refused |
 | `/` | Search by name, link or folder |
 | `t` `T` | Sort by something else, the other way round |
+| `F` | Show only some: what's on its way, ready, not opened yet, or failed |
+
+The order and what's shown are kept for the next time, here and in a
+server's folders. Changing them goes to the top of the list.
 
 **Adding.** Give it a link, and it looks what's behind it: a file's name
 and size, a video's title, length and size in the quality you choose, or
@@ -717,8 +765,10 @@ name, username and password, as `godl connection add` does, and `d`
 removes one. In a server's folder `enter` opens a folder, `←` goes back
 up, `space` chooses files and folders, and `d` downloads what's chosen,
 or the one you're at; `D` downloads the whole folder. `o` plays a file
-straight from the server. `/` searches the folder and `t` sorts it by
-name, size or date. Each file or folder becomes a download of its own; a
+straight from the server. `/` searches the folder, `t` sorts it by
+name, size, date or type, and `F` shows only its videos, only its music
+and so on. `V` chooses all that's shown, and `r` looks again at what's in
+the folder. Each file or folder becomes a download of its own; a
 folder keeps its name and what's in it.
 
 **Share** (`3`, or `S`) is `godl serve` with a form: the folder, who can
@@ -753,6 +803,8 @@ change them:
 - **Show godl beside the clock**: the [tray icon](#the-system-tray-icon).
 - **Sign in to video sites with**: the browser whose sign-in videos are
   downloaded with, see [`godl social`](#godl-social--yt-dlp-supported-sites).
+- **Sponsor parts in YouTube videos**: leave them, skip them or cut them
+  out, as said there too.
 - **Go easy on video sites**: so that they don't take godl for a bot. From
   each site, 2 videos at once, about 10 seconds between them, and 200 in an
   hour, unless you choose otherwise; of long lists one at a time. What
@@ -821,7 +873,11 @@ fills up as it comes in.
   there as soon as it's ready, while the page is open. It's each browser's
   own choice, and off until you turn it on.
 - **What's new.** A dot marks what has arrived and hasn't been opened yet.
+  *Mark all as seen*, in the list's menu, takes them all off.
 - **Films** go on where you stopped, on whichever device you open them.
+- **Speed.** Films play at a quarter of their speed up to 4×, with voices at
+  their own pitch. The next episode goes on like that; songs don't.
+- **Shuffle and repeat** for the songs of an album or a folder.
 - **On the TV.** The player hands what it plays to a smart TV or a
   Chromecast on the same network, and is its remote then. What the TV
   can't play is converted by ffmpeg on the way (in the Android app only
@@ -850,7 +906,7 @@ fills up as it comes in.
 - **Sharing.** A shared folder comes with a code: another phone only has to
   point its camera at it (see [`godl serve`](#godl-serve--share-a-local-folder-over-httpswebdav)).
 - **Keys.** `/` searches, and the player takes the usual ones (space,
-  arrows, `f`, `m`).
+  arrows, `f`, `m`, and `<` `>` for the speed).
 
 ```sh
 godl web                                  # turn it on if needed, and open its window
@@ -1147,7 +1203,8 @@ src/
   devices/         sending to one's other devices, and the browser button
   follow           channels and playlists that are followed
   feed takeout     RSS and Atom feeds, and exports from Google Takeout
-  song             what's written into the file of a song
+  song lyrics      what's written into the file of a song, and its lyrics
+  songs            an album's or playlist's folder and its playlist file
   backup           a backup's format and its lock; what goes in one is in
                    daemon/backup/sections.rs
   tailscale        whether Tailscale runs here, and what it calls this
@@ -1167,6 +1224,8 @@ src/
   selfupdate ghrelease   `godl update`
   remote           FTP, FTPS and SFTP links, and their logins
   series           links with a range in them
+  sponsor          sponsor parts in YouTube videos: SponsorBlock, and the
+                   script that has mpv skip them
   bin_it           deleting into the Recycle Bin or Trash
   openwith show    magnet links opening in godl, and "Show in folder"
   format social urlname paths limiter mpv notify …

@@ -97,7 +97,9 @@ impl Details {
             }
             Answer::TorrentChoice(Ok(files)) => {
                 (self.files, self.choosing) = (Some(Files::new(files)), Some(Choosing::Offline));
-                self.note = if self.view(cx).is_some_and(|j| j.job.status.finished()) {
+                self.note = if self.view(cx).is_some_and(|j| j.job.options.torbox_only) {
+                    "What you leave ticked is downloaded here. It all stays in your TorBox account.".into()
+                } else if self.view(cx).is_some_and(|j| j.job.status.finished()) {
                     "This torrent is finished. It starts again to fetch what you add; files already here aren’t downloaded twice.".into()
                 } else {
                     "What’s already here of the files you leave out is kept.".into()
@@ -200,7 +202,9 @@ impl Details {
         };
         let by_torbox = if j.options.torbox() { " · by way of TorBox" } else { "" };
         fact(if j.kind == JobType::WebDav { "Server" } else { "From" }, j.source.clone(), by_torbox);
-        fact("Saved to", words::saved_to(j), "");
+        if !j.options.torbox_only {
+            fact("Saved to", words::saved_to(j), "");
+        }
         fact("Added", words::ago(j.created_at, Local::now()), "");
         if j.status == JobStatus::Failed {
             page.gap();

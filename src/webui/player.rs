@@ -48,6 +48,7 @@ use crate::{
     httpserve::{self, Hangup, random_token, text},
     httpx::{self, Transfer},
     jsruntime, paths, process, proxy, refusal,
+    sponsor::{self, Part, Segment},
     store::nullable,
     ytdlp,
 };
@@ -67,6 +68,8 @@ const SEEK_TIMEOUT: Duration = Duration::from_secs(20);
 const MEASURE_TIMEOUT: Duration = Duration::from_secs(5);
 /// What a site is asked for at a time that doesn't say.
 const RELAY_CHUNK: u64 = 10 << 20;
+/// Finding out what a link leads to takes longer.
+const MARKS_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SUBS: u64 = 16 << 20;
 
 /// What to play. The page can't name a path, only things godl knows, so
@@ -107,11 +110,20 @@ type Resolve = Box<dyn Fn(OpenRequest) -> BoxFuture<'static, Result<Source>> + S
 /// Keeps where a job's file was left, of how many seconds.
 type Leave = Box<dyn Fn(&Place, f64, f64) + Send + Sync>;
 
+/// What's known of sponsor parts beyond what a file itself says.
+pub trait Marks: Send + Sync {
+    /// Whether they're skipped at all.
+    fn on(&self) -> bool;
+    fn kept(&self, p: &Place) -> Vec<Part>;
+    fn of_link(&self, link: &str) -> BoxFuture<'static, Vec<Segment>>;
+}
+
 pub struct Player {
     resolve: Resolve,
     leave: Leave,
     /// The browser whose sign-in a link gets that says none, or "".
     sign_in: Box<dyn Fn() -> String + Send + Sync>,
+    marks: Option<Box<dyn Marks>>,
     /// Holds ffmpeg and ffprobe; unset, they're found or fetched.
     tools: Option<PathBuf>,
     /// The Android app: its yt-dlp is only for downloads, and what its
@@ -228,6 +240,7 @@ impl Player {
             resolve: Box::new(move |r| Box::pin(resolve(r))),
             leave: Box::new(leave),
             sign_in: Box::new(String::new),
+            marks: None,
             tools: None,
             app: paths::on_phone(),
             bare: paths::on_iphone(),
@@ -244,6 +257,21 @@ impl Player {
     /// Whose sign-in to use, by the settings.
     pub fn sign_in(&mut self, with: impl Fn() -> String + Send + Sync + 'static) {
         self.sign_in = Box::new(with);
+    }
+
+    /// Has the page skip sponsor parts.
+    pub fn marks(&mut self, by: impl Marks + 'static) {
+        self.marks = Some(Box::new(by));
+    }
+
+    fn skips(&self) -> Option<&dyn Marks> {
+        self.marks.as_deref().filter(|m| m.on())
+    }
+
+    /// Where a link's are, if that's known soon.
+    async fn marked(&self, link: &str) -> Vec<Segment> {
+        let Some(m) = self.skips() else { return vec![] };
+        timeout(MARKS_TIMEOUT, m.of_link(link)).await.unwrap_or_default()
     }
 
     /// The player's API, and the links under [`super::LINK_PREFIX`],
@@ -466,7 +494,8 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
     // A channel that's played as it is needs none.
     let ffprobe = if p.bare || req.kind == "channel" { Default::default() } else { p.tool("ffprobe").await? };
     let hls = req.hls;
-    let (src, info) = if req.kind == "link" {
+    let mut marked = vec![];
+    let (src, mut info) = if req.kind == "link" {
         process::possible().or_status(StatusCode::NOT_IMPLEMENTED)?;
         if p.app {
             return Err(anyhow!("the app can't play from other sites")).or_status(StatusCode::NOT_IMPLEMENTED);
@@ -485,7 +514,9 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
         if !cookies.is_empty() {
             extra.extend(["--cookies-from-browser".into(), cookies]);
         }
-        let found = timeout(PROBE_TIMEOUT, link::resolve(&exe, &ffprobe, url, req.quality, extra)).await;
+        let found = timeout(PROBE_TIMEOUT, link::resolve(&exe, &ffprobe, url, req.quality, extra));
+        let (found, parts) = tokio::join!(found, p.marked(url));
+        marked = parts;
         found.map(|r| r.map_err(|e| refusal::words(&e.to_string(), url).map_or(e, |words| anyhow!("{words}"))))
     } else {
         let find = async {
@@ -508,6 +539,14 @@ async fn open(State(p): This, Json(req): Json<OpenRequest>) -> Reply {
     .context("timed out finding out what's in it")
     .and_then(|r| r)
     .or_status(StatusCode::BAD_GATEWAY)?;
+    info.skip = match p.skips() {
+        None => vec![],
+        Some(_) if !marked.is_empty() => sponsor::fitting(&marked, info.duration),
+        Some(m) => match src.place.as_ref().map(|at| m.kept(at)) {
+            Some(kept) if !kept.is_empty() => kept,
+            _ => info.skip,
+        },
+    };
 
     let path = match &src.input {
         Input::File(f) if p.bare => paths::to_string(f),

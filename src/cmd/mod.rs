@@ -93,6 +93,8 @@ enum Command {
     /// Rename a download and its file or folder
     #[command(long_about = help::RENAME)]
     Rename(jobs::Rename),
+    /// Download a torrent that's only stored in TorBox to this device
+    DownloadHere(jobs::DownloadHere),
     /// Have a waiting job start before the other ones
     Next(jobs::Id),
     /// Have a download that stopped part way go on from a fresh link
@@ -304,6 +306,7 @@ async fn dispatch(c: Command) -> Result<()> {
         Command::Cancel(j) => j.run(Cmd::Cancel, "canceled").await,
         Command::Remove(a) => a.run().await,
         Command::Rename(a) => a.run().await,
+        Command::DownloadHere(a) => a.run().await,
         Command::Next(j) => j.next().await,
         Command::NewLink(a) => a.run().await,
         Command::Trust(j) => j.run(Cmd::TrustServer, "goes on").await,

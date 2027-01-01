@@ -105,7 +105,7 @@ async function saveReady() {
     for (const id of toSave()) {
       const j = state.jobs.get(id);
       // Out of sight there's no news, so it's asked for by itself.
-      if (!document.hidden && j && !ready(j)) continue;
+      if (!document.hidden && j && !isHere(j)) continue;
       let r;
       try { r = await api('GET', 'api/jobs/' + encodeURIComponent(id) + '/saves'); } catch { if (!document.hidden && !j) leaveOut(id); continue; }
       if (!r.ready || !(await claim(id))) continue;
@@ -159,7 +159,7 @@ onFeed.push(() => {
       toSave().filter((id) => { const j = state.jobs.get(id); return !j || ready(j); }).forEach(leaveOut);
     }
   }
-  if (S.on && toSave().some((id) => { const j = state.jobs.get(id); return !j || ready(j); })) saveReady();
+  if (S.on && toSave().some((id) => { const j = state.jobs.get(id); return !j || isHere(j); })) saveReady();
 });
 document.addEventListener('visibilitychange', () => {
   clearInterval(S.timer);

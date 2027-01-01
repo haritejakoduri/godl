@@ -17,11 +17,12 @@ use super::{
     effects::{Answer, Ask, Effect},
     folders::{self, Chooser, Chosen, Use},
     input::Search,
+    kept::{Downloads, Kept},
     page::{Key, Page, SECTIONS, Sea, Sheet, moved},
     paint::{BAD, SOFT, Terminal},
     settings::SettingsTab,
     share::Sharing,
-    sort::{self, JobSort},
+    sort::{self, EntrySort, JobSort},
     words::{self, count},
 };
 use crate::{
@@ -123,6 +124,8 @@ enum Question {
         ids: Vec<String>,
         what: String,
         purge: bool,
+        /// None of it is here, only in the TorBox account.
+        torbox: bool,
     },
     /// There's no bin for these.
     ForGood {
@@ -150,7 +153,12 @@ impl Question {
         };
         let cancel = ("esc", "Cancel");
         let (title, line, keys) = match self {
-            Self::Remove { ids, what, purge: false } => (
+            Self::Remove { ids, what, torbox: true, .. } => (
+                format!("Remove {what}?"),
+                format!("Taking {} off the list leaves {0} in your TorBox account.", if ids.len() == 1 { "it" } else { "them" }),
+                vec![("y", "Remove from the list"), cancel],
+            ),
+            Self::Remove { ids, what, purge: false, .. } => (
                 format!("Remove {what}?"),
                 format!("Taking {} off the list leaves the files where they are. {to_bin}", if ids.len() == 1 { "it" } else { "them" }),
                 vec![("y", "Remove from the list"), ("D", "Remove and delete the files"), cancel],
@@ -194,8 +202,7 @@ pub struct Model {
     /// The daemon's last snapshot, oldest job first, and as shown.
     pub snapshot: Vec<JobView>,
     pub jobs: Vec<JobView>,
-    pub sort: JobSort,
-    pub reversed: bool,
+    pub order: Downloads,
     pub search: Search,
     pub cursor: usize,
     /// Ticked jobs, by ID. An action applies to these if there are any,
@@ -211,7 +218,7 @@ pub struct Model {
     sorting: bool,
     help: bool,
     pub section: Section,
-    servers: Browse,
+    pub servers: Browse,
     pub sharing: Sharing,
     pub over: Option<Over>,
     /// On top of any of these.
@@ -232,11 +239,9 @@ pub fn plain(k: KeyEvent) -> KeyCode {
 impl Model {
     pub fn new(book: Book) -> Self {
         Self {
-            book,
             snapshot: vec![],
             jobs: vec![],
-            sort: JobSort::Newest,
-            reversed: false,
+            order: Kept::read(&book).downloads,
             search: Search::default(),
             cursor: 0,
             selected: HashSet::new(),
@@ -255,6 +260,7 @@ impl Model {
             opened: 0,
             size: (80, 24),
             quit: false,
+            book,
         }
     }
 
@@ -392,7 +398,8 @@ impl Model {
     /// under it whenever another one starts.
     pub fn arrange(&mut self) {
         let on = self.current().map(|j| j.job.id.clone());
-        self.jobs = sort::placed(&self.snapshot, self.sort, self.reversed);
+        self.jobs = sort::placed(&self.snapshot, self.order.sort, self.order.reversed);
+        self.jobs.retain(|v| self.order.show.has(v));
         if !self.search.query.is_empty() {
             self.jobs.retain(|v| self.search.finds(&format!("{} {} {}", v.job.name(), v.job.source, v.job.output)));
         }
@@ -521,7 +528,13 @@ impl Model {
             (Some(Over::Add(o)), _) => o.key(k, &cx),
             (Some(Over::Details(o)), _) => o.key(k, &cx),
             (Some(Over::Settings(o)), _) => o.key(k),
-            (None, Section::Servers) => self.servers.key(k, &cx),
+            (None, Section::Servers) => {
+                let was = self.servers.sorted();
+                let next = self.servers.key(k, &cx);
+                let now = self.servers.sorted();
+                self.sorting = was.is_some() && now.is_some() && was != now;
+                next
+            }
             (None, Section::Share) => self.sharing.key(k),
             (None, _) => return self.list_key(k),
         };
@@ -571,8 +584,8 @@ impl Model {
     /// Carries out what was asked about, if that was a yes.
     fn decide(&mut self, q: Question, code: KeyCode) -> Option<Effect> {
         match (q, code) {
-            (Question::Remove { ids, what, purge: false }, KeyCode::Char('D')) => {
-                self.question = Some(Question::Remove { ids, what, purge: true });
+            (Question::Remove { ids, what, purge: false, torbox: false }, KeyCode::Char('D')) => {
+                self.question = Some(Question::Remove { ids, what, purge: true, torbox: false });
                 None
             }
             (q, KeyCode::Char('y' | 'Y')) => match q {
@@ -605,8 +618,12 @@ impl Model {
 
     /// The keys that only move about the list, or lead away from it.
     fn list_key(&mut self, k: KeyEvent) -> Option<Effect> {
+        let was = self.search.query.clone();
         if self.search.key(k) {
             self.arrange();
+            if self.search.query != was {
+                self.cursor = 0;
+            }
             return None;
         }
         let half = usize::from(self.size.1) / 4;
@@ -620,14 +637,17 @@ impl Model {
                 return self.open(Over::Details(Details::new(id.clone())), Some(Ask::Open(id)));
             }
             KeyCode::Char('/') => self.search.begin(),
-            KeyCode::Char(c @ ('t' | 'T')) => {
-                if c == 't' {
-                    self.sort = self.sort.next();
-                } else {
-                    self.reversed = !self.reversed;
+            KeyCode::Char(c @ ('t' | 'T' | 'F')) => {
+                match c {
+                    't' => self.order.sort = self.order.sort.next(),
+                    'T' => self.order.reversed = !self.order.reversed,
+                    _ => self.order.show = self.order.show.next(),
                 }
-                self.sorting = true;
+                self.sorting = c != 'F';
+                let order = self.order;
+                Kept::change(&self.book, |k| k.downloads = order);
                 self.arrange();
+                self.cursor = 0;
             }
             KeyCode::Char('v') => {
                 let id = self.current()?.job.id.clone();
@@ -675,7 +695,8 @@ impl Model {
             [one] => format!("“{}”", one.job.name()),
             many => count(many.len(), "download"),
         };
-        let here = views.iter().any(|v| v.job.status == JobStatus::Completed);
+        let here = views.iter().any(|v| v.job.status == JobStatus::Completed && !v.job.options.torbox_only);
+        let torbox = views.iter().all(|v| v.job.options.torbox_only);
         let cmd = match code {
             KeyCode::Char(' ') => {
                 let (cmd, _, ids) = self.step()?;
@@ -688,7 +709,7 @@ impl Model {
                 return Some(play);
             }
             KeyCode::Char(c @ ('d' | 'D')) => {
-                self.question = Some(Question::Remove { ids, what, purge: c == 'D' });
+                self.question = Some(Question::Remove { ids, what, purge: c == 'D' && !torbox, torbox });
                 return None;
             }
             KeyCode::Char('R') if here => {
@@ -763,8 +784,12 @@ impl Model {
     }
 
     fn orders(&self) -> Sheet {
-        let lines = JobSort::ALL.iter().map(|(by, name)| Line::from(format!("{} {name}", if *by == self.sort { "▶" } else { " " })));
-        let way = if self.reversed { "The usual way round" } else { "The other way round" };
-        Sheet { title: "Sort by".into(), lines: lines.collect(), keys: vec![("t", "The next one"), ("T", way)] }
+        let line = |on: bool, name: &str| Line::from(format!("{} {name}", if on { "▶" } else { " " }));
+        let (lines, reversed): (Vec<_>, _) = match self.servers.sorted().filter(|_| self.section == Section::Servers) {
+            Some((sort, reversed)) => (EntrySort::ALL.iter().map(|(by, name)| line(*by == sort, name)).collect(), reversed),
+            None => (JobSort::ALL.iter().map(|(by, name)| line(*by == self.order.sort, name)).collect(), self.order.reversed),
+        };
+        let way = if reversed { "The usual way round" } else { "The other way round" };
+        Sheet { title: "Sort by".into(), lines, keys: vec![("t", "The next one"), ("T", way)] }
     }
 }

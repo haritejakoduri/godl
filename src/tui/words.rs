@@ -90,6 +90,7 @@ pub fn size(j: &Job) -> String {
 /// The site, server or network it's from.
 pub fn from(j: &Job) -> String {
     match j.kind {
+        JobType::Torrent if j.options.torbox_only && j.status.finished() => "In your TorBox account".into(),
         JobType::Torrent => if j.options.torbox() { "TorBox" } else { "Torrent" }.into(),
         JobType::WebDav => j.source.split(':').next().unwrap_or_default().into(),
         _ => url::Url::parse(&j.source)
@@ -200,6 +201,7 @@ pub fn beside(v: &JobView, now: DateTime<Local>) -> Beside {
             joined([size(j), up])
         }
         JobStatus::Canceled => Some(so_far(j)).filter(|s| !s.is_empty()).unwrap_or_else(|| from(j)),
+        JobStatus::Completed if j.options.torbox_only => joined([from(j), size(j)]),
         JobStatus::Completed => unseen(j).unwrap_or_else(|| {
             let size = size(j);
             let ago = if j.options.fresh || size.is_empty() { ago(ended(j), now) } else { String::new() };
@@ -212,6 +214,7 @@ pub fn beside(v: &JobView, now: DateTime<Local>) -> Beside {
 pub fn progress(v: &JobView, now: DateTime<Local>) -> String {
     let j = &v.job;
     let here = match (j.bytes_done, j.bytes_total) {
+        _ if j.options.torbox_only => String::new(),
         (done @ 1.., 1..) => format!("{} here", format::bytes(done)),
         (1.., _) => "So far".into(),
         _ => String::new(),
@@ -228,6 +231,7 @@ pub fn progress(v: &JobView, now: DateTime<Local>) -> String {
         JobStatus::Paused => joined([here, "Paused".into()]),
         JobStatus::Failed => joined([here, "Failed".into()]),
         JobStatus::Canceled => "Canceled".into(),
+        JobStatus::Completed if j.options.torbox_only => joined([from(j), ago(ended(j), now)]),
         JobStatus::Completed => unseen(j).unwrap_or_else(|| format!("It’s here · {}", ago(ended(j), now))),
         JobStatus::Seeding => {
             joined(["It’s here".into(), format!("uploading {}", rate(v.upload_bps)).trim().into(), format!("ratio {:.2}", v.ratio)])
@@ -250,6 +254,7 @@ pub fn step(v: &JobView) -> Option<(Cmd, &'static str)> {
             (if goes_on { Cmd::Resume } else { Cmd::Retry }, if v.retry_in > 0 { "try now" } else { "try again" })
         }
         JobStatus::Canceled => (Cmd::Retry, "download again"),
+        JobStatus::Completed if j.options.torbox_only => (Cmd::DownloadHere, "download here"),
         JobStatus::Completed => return None,
     })
 }
@@ -258,7 +263,7 @@ pub fn step(v: &JobView) -> Option<(Cmd, &'static str)> {
 pub fn play(j: &Job) -> Option<&'static str> {
     let name = j.name();
     let media = is_media(&name) || j.kind == JobType::Social || (j.kind == JobType::Torrent && !j.status.finished());
-    media.then(|| if is_sound(&name) { "listen" } else { "watch" })
+    (media && !j.options.torbox_only).then(|| if is_sound(&name) || j.format == crate::social::AUDIO { "listen" } else { "watch" })
 }
 
 /// Where a job's files went.

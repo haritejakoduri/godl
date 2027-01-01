@@ -4,10 +4,11 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
 
-use super::{Daemon, client, web};
+use super::{Daemon, client, torboxonly, web};
 use crate::{
     browsers, disk, folders, kinds, limiter, paths,
     proxy::Proxy,
+    sponsor,
     store::{EVERY_DAY, JobOptions, Settings, VIA_P2P, VIA_TORBOX},
     torbox,
 };
@@ -80,6 +81,9 @@ impl Daemon {
         s.sign_in_with = s.sign_in_with.trim().into();
         if !s.sign_in_with.is_empty() && browsers::name(&s.sign_in_with).is_none() {
             bail!("godl can’t use the sign-in of {:?}", s.sign_in_with);
+        }
+        if !["", sponsor::SKIP, sponsor::CUT].contains(&s.sponsors.as_str()) {
+            bail!("sponsor parts can be skipped or cut out, and not {:?}", s.sponsors);
         }
         self.check_folders(&mut s)?;
         web::validate(&s)?;
@@ -161,6 +165,7 @@ impl Daemon {
     /// stored with the job, so a later settings change doesn't switch it
     /// half way through.
     pub(super) fn resolve_via(&self, o: &mut JobOptions) -> Result<()> {
+        torboxonly::settle(o)?;
         let s = self.settings.read().unwrap();
         match o.via.as_str() {
             VIA_TORBOX if !s.torbox_ready() => bail!("TorBox isn't set up — add your TorBox API key in Settings first"),

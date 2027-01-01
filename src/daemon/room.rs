@@ -92,7 +92,8 @@ impl Daemon {
     fn with_seen<T>(&self, f: impl FnOnce(&mut Seen) -> T) -> T {
         disk::wait(|| {
             // Before the other lock is taken: whoever has this one may want it.
-            let running: Vec<_> = self.running.lock().unwrap().iter().map(|(id, rt)| (id.clone(), rt.clone())).collect();
+            let running: Vec<_> =
+                self.running.lock().unwrap().iter().filter(|(_, rt)| !rt.elsewhere).map(|(id, rt)| (id.clone(), rt.clone())).collect();
             let mut seen = self.room.0.lock().unwrap();
             if seen.at.is_none_or(|at| at.elapsed() > FRESH) {
                 let mut disks = HashMap::new();
@@ -118,7 +119,7 @@ impl Daemon {
     pub(super) fn short_of_room(&self, j: &Job) -> Option<i64> {
         let min = self.settings.read().unwrap().min_free;
         // One that's only being unpacked is here.
-        if min <= 0 || j.options.unpacking {
+        if min <= 0 || j.options.unpacking || j.options.torbox_only {
             return None;
         }
         self.with_seen(|seen| {

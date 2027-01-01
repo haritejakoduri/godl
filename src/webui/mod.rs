@@ -30,7 +30,7 @@ pub use self::{
     media::command as tool,
     media::run as run_tool,
     media::{Info, Pack, Place, Source},
-    player::{OpenRequest, Player, Showing},
+    player::{Marks, OpenRequest, Player, Showing},
     preview::{Preview, fetch as fetch_picture, fetch_data, fetch_jpeg, preview},
 };
 use crate::{
@@ -206,11 +206,17 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "sources.js": "text/javascript; charset=utf-8",
     "sources.css": "text/css; charset=utf-8",
     "library.js": "text/javascript; charset=utf-8",
+    "motion.js": "text/javascript; charset=utf-8",
+    "order.js": "text/javascript; charset=utf-8",
     "library.css": "text/css; charset=utf-8",
     "room.js": "text/javascript; charset=utf-8",
     "room.css": "text/css; charset=utf-8",
     "move.js": "text/javascript; charset=utf-8",
     "move.css": "text/css; charset=utf-8",
+    "songs.js": "text/javascript; charset=utf-8",
+    "songs.css": "text/css; charset=utf-8",
+    "skip.js": "text/javascript; charset=utf-8",
+    "skip.css": "text/css; charset=utf-8",
     // With "nosniff", a browser ignores one served as anything else.
     "manifest.webmanifest": "application/manifest+json",
     "font.woff2": "font/woff2",

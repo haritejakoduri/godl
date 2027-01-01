@@ -49,6 +49,8 @@ pub enum Cmd {
     /// Every file of a torrent job, marked with whether it's chosen.
     TorrentChoice,
     SelectFiles,
+    /// Downloads what's only stored in TorBox, or those of its files.
+    DownloadHere,
     /// Gives a job's files the name in `source`.
     Rename,
     /// Puts a waiting job before the one whose ID is in `source`, or first
@@ -102,6 +104,9 @@ pub struct Request {
     /// remove: delete the downloaded files too.
     #[serde(skip_serializing_if = "unset")]
     pub purge: bool,
+    /// remove: delete it from the TorBox account too.
+    #[serde(skip_serializing_if = "unset")]
+    pub from_torbox: bool,
     /// The user was asked, and wants it all the same: see
     /// [`Response::ask`].
     #[serde(skip_serializing_if = "unset")]

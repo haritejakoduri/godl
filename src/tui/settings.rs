@@ -12,7 +12,7 @@ use super::{
     paint::BAD,
 };
 use crate::{
-    browsers, limiter, paths,
+    browsers, limiter, paths, sponsor,
     store::{DEFAULT_WEBUI_PORT, Settings},
 };
 
@@ -119,6 +119,10 @@ fn rate(v: &str) -> Result<String> {
 fn browsers() -> Vec<(String, String)> {
     let none = (String::new(), "Off".to_string());
     std::iter::once(none).chain(browsers::found().iter().map(|b| (b.id.to_string(), b.name.to_string()))).collect()
+}
+
+fn sponsors() -> Vec<(String, String)> {
+    [("", "Off"), (sponsor::SKIP, "Skip them"), (sponsor::CUT, "Cut them out")].map(|(v, n)| (v.into(), n.into())).into()
 }
 
 const HELP_DAYS: &str = "The days they begin on, such as Mon, Tue, or Every day. 11 PM to 7 AM on Fri goes on into Saturday.";
@@ -318,6 +322,14 @@ pub const ALL: &[Setting] = &[
         )
     },
     Setting {
+        heading: "Sponsors",
+        ..setting(
+            "Sponsor parts in YouTube videos",
+            "Skipped while playing in godl’s page and in mpv, or cut out of what’s downloaded, which can’t be undone and can be a little rough at the edges. Where they are, the free SponsorBlock service says, made by volunteers. It learns something about which videos you download or watch.",
+            Edit::Choice(sponsors, |s| &mut s.sponsors),
+        )
+    },
+    Setting {
         heading: "Library",
         ..setting(
             "Look up names online",
@@ -325,6 +337,11 @@ pub const ALL: &[Setting] = &[
             Edit::Toggle(|s| &mut s.look_up_names),
         )
     },
+    setting(
+        "Save lyrics with songs",
+        "Where there are any. The title, artist, album and length of each song are sent to LRCLIB, a free service.",
+        Edit::Toggle(|s| &mut s.save_lyrics),
+    ),
     Setting {
         shown: |s| s.look_up_names,
         ..setting(

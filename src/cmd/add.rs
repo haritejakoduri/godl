@@ -115,7 +115,8 @@ async fn start(reqs: Vec<Request>) -> Result<()> {
     let total = reqs.len();
     let mut failed = 0;
     for req in reqs {
-        let (source, output) = (remote::shown(&req.source), req.output.clone());
+        let to = if req.options.torbox_only { "your TorBox account".into() } else { req.output.clone() };
+        let (source, output) = (remote::shown(&req.source), to);
         match (start_one(req).await, total) {
             (Ok((id, note)), 1) => {
                 if !note.is_empty() {
@@ -345,6 +346,9 @@ pub struct Social {
     /// Download the pictures of a post instead of its video: all, or those with these numbers
     #[arg(long, value_name = "1,3,…", num_args = 0..=1, default_missing_value = "", conflicts_with_all = ["from", "to"])]
     photos: Option<String>,
+    /// What to do about sponsor parts in YouTube videos (default: as in the settings)
+    #[arg(long, value_name = "WHAT", value_parser = ["off", "skip", "cut"])]
+    sponsors: Option<String>,
     /// Stay attached and stream yt-dlp's output live instead of returning immediately
     #[arg(short, long)]
     wait: bool,
@@ -385,6 +389,7 @@ impl Social {
         let options = JobOptions {
             cookies_from_browser: self.cookies_from_browser,
             part,
+            sponsors: self.sponsors.unwrap_or_default(),
             pictures: self.photos.is_some(),
             chosen,
             single: part.is_some() || self.photos.is_some(),
@@ -477,6 +482,9 @@ pub struct Torrent {
     /// Download it through TorBox (needs your TorBox API key in Settings)
     #[arg(long)]
     torbox: bool,
+    /// Only store it in your TorBox account, without downloading it here
+    #[arg(long)]
+    torbox_only: bool,
     /// Download it straight from peers, even with "Fetch torrents through TorBox" on
     #[arg(long)]
     p2p: bool,
@@ -523,8 +531,8 @@ impl Torrent {
         if self.seed_ratio < 0.0 {
             bail!("--seed-ratio and --seed-time can't be negative");
         }
-        let via = match (self.torbox, self.p2p) {
-            (true, true) => bail!("pick one of --torbox and --p2p"),
+        let via = match (self.torbox || self.torbox_only, self.p2p) {
+            (true, true) => bail!("pick one of --torbox{} and --p2p", if self.torbox_only { "-only" } else { "" }),
             (true, false) if self.seed_ratio > 0.0 || !self.seed_time.is_zero() => {
                 bail!("a torrent sent through TorBox isn't seeded from here; drop --seed-ratio/--seed-time")
             }
@@ -532,12 +540,16 @@ impl Torrent {
             (false, true) => VIA_P2P,
             (false, false) => "",
         };
+        if self.torbox_only && !self.files.is_empty() {
+            bail!("TorBox stores the whole torrent; drop --files");
+        }
         let output = jobreq::output_path(&save_to(self.output).await?, "")?;
         let options = JobOptions {
             torrent_files: self.files,
             seed_ratio: self.seed_ratio,
             seed_time_sec: self.seed_time.as_secs() as i64,
             via: via.into(),
+            torbox_only: self.torbox_only,
             ..Default::default()
         };
         let reqs = all.into_iter().map(|source| Request {

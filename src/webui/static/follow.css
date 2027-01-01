@@ -11,6 +11,7 @@
 #follow-videos .rb.kept { color: var(--go); }
 .follow-again[aria-busy="true"] .i { animation: turn 1.1s linear infinite; }
 #watch-follow > .card { margin: 0 0 12px; }
+#follow-paused .chip { flex: none; margin-left: 12px; }
 #follow-none { padding: 26px 20px; text-align: center; }
 #follow-none p { margin: 0 0 16px; }
 

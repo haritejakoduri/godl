@@ -99,6 +99,7 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .merge(super::clean::routes(d.clone()))
         .merge(super::find::routes(d.clone()))
         .merge(super::usage::routes(d.clone()))
+        .merge(super::sponsors::routes(d.clone()))
         .merge(super::update::routes(d.clone()))
         .route("/api/proxy/try", post(try_proxy))
         .route("/api/jobs/{id}/unlock", post(unlock))
@@ -170,6 +171,8 @@ pub(super) struct WebSettings {
     clean_on: Option<bool>,
     clean_days: Option<i64>,
     look_up_names: Option<bool>,
+    save_lyrics: Option<bool>,
+    sponsors: Option<String>,
     /// These may hold a login: the page learns whether there is one, and
     /// sends another to change it, or "" to be rid of it.
     #[serde(skip_serializing)]
@@ -231,6 +234,8 @@ impl From<Settings> for WebSettings {
             clean_on: Some(s.clean_on),
             clean_days: Some(s.clean_days),
             look_up_names: Some(s.look_up_names),
+            save_lyrics: Some(s.save_lyrics),
+            sponsors: Some(s.sponsors),
             archive_passwords_set: !s.archive_passwords.is_empty(),
             archive_passwords_count: super::arrive::passwords(&s.archive_passwords).len(),
             film_key_set: !s.film_key.is_empty(),
@@ -288,6 +293,8 @@ impl WebSettings {
         s.clean_on = self.clean_on.unwrap_or(s.clean_on);
         s.clean_days = self.clean_days.unwrap_or(s.clean_days);
         s.look_up_names = self.look_up_names.unwrap_or(s.look_up_names);
+        s.save_lyrics = self.save_lyrics.unwrap_or(s.save_lyrics);
+        s.sponsors = self.sponsors.unwrap_or(s.sponsors);
         s.film_key = self.film_key.unwrap_or(s.film_key);
         if self.torbox_key_clear {
             s.torbox_api_key.clear();
@@ -419,6 +426,8 @@ pub(super) struct AddForm {
     pub seed_time: String,
     /// "torbox", "p2p", or "" for whichever the settings say.
     pub via: String,
+    /// TorBox is to have it, and nothing of it comes here.
+    pub torbox_only: bool,
     /// When to start: a time, only over Wi-Fi, or whatever the settings say.
     pub start_at: i64,
     pub wifi: bool,
@@ -594,6 +603,7 @@ impl AddForm {
                     seed_ratio: self.seed_ratio,
                     seed_time_sec: seconds(self.seed_time.trim())?,
                     via: self.via,
+                    torbox_only: self.torbox_only,
                     ..Default::default()
                 };
                 let outputs = vec![jobreq::output_path(output, "")?; links.len()];
@@ -740,6 +750,8 @@ struct Action {
     ids: Vec<String>,
     action: String,
     purge: bool,
+    /// Which of them to delete from the TorBox account too.
+    from_torbox: Vec<String>,
     /// The user was asked about what an earlier try answered with.
     sure: bool,
     /// The new name, the new link, or which one to go before.
@@ -753,6 +765,7 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
         "retry" => Cmd::Retry,
         "cancel" => Cmd::Cancel,
         "remove" => Cmd::Remove,
+        "download-here" => Cmd::DownloadHere,
         "seen" => Cmd::Seen,
         "rename" => Cmd::Rename,
         "move" => Cmd::Move,
@@ -762,16 +775,35 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
             let r = w.ask(Request::new(Cmd::RetryRefused)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
             return Ok(json(json!({ "ok": r.jobs.len(), "failed": [] })));
         }
+        "seen-all" => {
+            let n = w.d.seen_all().or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
+            return Ok(json(json!({ "ok": n, "failed": [] })));
+        }
         "pause-all" | "resume-all" => {
             let cmd = if a.action == "pause-all" { Cmd::PauseAll } else { Cmd::ResumeAll };
-            w.ask(Request::new(cmd)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
-            return Ok(json(json!({ "ok": 0, "failed": [] })));
+            let r = w.ask(Request::new(cmd)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
+            return Ok(json(json!({ "ok": 0, "failed": [], "note": r.note })));
+        }
+        "retry-missing" => {
+            let mut failed = vec![];
+            for id in &a.ids {
+                if let Err(e) = w.d.retry_missing(id) {
+                    failed.push(json!({ "source": id, "error": e.to_string() }));
+                }
+            }
+            return Ok(json(json!({ "ok": a.ids.len() - failed.len(), "failed": failed })));
         }
         other => return Err(anyhow!("unknown action {other:?}")).or_status(BAD_REQUEST),
     };
     let (mut ok, mut failed) = (0, vec![]);
     for id in a.ids {
-        let req = Request { purge: a.purge && cmd == Cmd::Remove, sure: a.sure, source: a.to.clone(), ..Request::job(cmd, &id) };
+        let req = Request {
+            purge: a.purge && cmd == Cmd::Remove,
+            from_torbox: a.from_torbox.contains(&id),
+            sure: a.sure,
+            source: a.to.clone(),
+            ..Request::job(cmd, &id)
+        };
         match w.d.handle(req).await {
             r if r.ok => ok += 1,
             r => failed.push(json!({ "source": id, "error": r.error, "ask": r.ask })),
@@ -852,13 +884,20 @@ async fn kept_torrent(State(w): This, Query(q): Params) -> Reply {
 
 /// A file of a job that the player can be pointed at.
 #[derive(Clone, Serialize)]
-struct Playable {
+pub(super) struct Playable {
     /// What the page sends back to play it: the same while a torrent is
     /// being downloaded and once it has finished.
-    name: String,
+    pub(super) name: String,
     size: i64,
     #[serde(skip)]
     from: Origin,
+}
+
+impl Playable {
+    /// Where it is, if it's all here.
+    pub(super) fn path(&self) -> Option<&std::path::Path> {
+        if let Origin::Disk(p) = &self.from { Some(p) } else { None }
+    }
 }
 
 #[derive(Clone)]
@@ -883,8 +922,11 @@ impl Daemon {
     /// What a job has to play: the files of a running torrent, which come
     /// through the stream server so that the pieces wanted are fetched
     /// first, or what a finished job left on disk.
-    async fn playable(self: &Arc<Self>, id: &str) -> Result<Vec<Playable>> {
+    pub(super) async fn playable(self: &Arc<Self>, id: &str) -> Result<Vec<Playable>> {
         let job = self.job(id)?;
+        if job.options.torbox_only {
+            bail!("it's only in your TorBox account; download it here first");
+        }
         if !job.status.finished() {
             if job.kind != JobType::Torrent {
                 bail!("this download hasn't finished yet — it can be played once it has");
@@ -901,15 +943,18 @@ impl Daemon {
         for root in files::roots(&job) {
             let mut inside = vec![];
             files::walk(&root, &mut inside);
-            found.extend(inside.into_iter().map(|(path, size)| {
-                let rel = root.parent().and_then(|dir| path.strip_prefix(dir).ok()).unwrap_or(&path);
-                Playable { name: files::slashed(rel), size, from: Origin::Disk(path) }
+            found.extend(inside.into_iter().map(|(path, size)| Playable {
+                name: files::name_in(&job, &root, &path),
+                size,
+                from: Origin::Disk(path),
             }));
         }
         if found.is_empty() {
             bail!("the downloaded file is no longer where godl saved it");
         }
-        Ok(by_name(found))
+        // A playlist's songs are in its order already.
+        let listed = job.options.folder.as_ref().is_some_and(|f| f.digits == 0);
+        Ok(if listed { found } else { by_name(found) })
     }
 
     /// What the player's "this job" or "that file on this server" means.
@@ -922,7 +967,10 @@ impl Daemon {
                 let last = || files.iter().find(|f| options.watched.last().is_some_and(|w| w.file == f.name)).cloned();
                 let file = match req.file.as_str() {
                     // The one last watched, or else the main one: the
-                    // first of the largest.
+                    // first of the largest, or of an album.
+                    "" if options.folder.is_some() => {
+                        last().or_else(|| media(files).into_iter().next()).context("that job has no files")?
+                    }
                     "" => last().or_else(|| media(files).into_iter().rev().max_by_key(|f| f.size)).context("that job has no files")?,
                     name => files.into_iter().find(|f| f.name == name).with_context(|| format!("that job has no file {name:?}"))?,
                 };
@@ -947,7 +995,9 @@ impl Daemon {
 
 async fn playable_files(State(w): This, Path(id): Path<String>) -> Reply {
     let files = w.d.playable(&id).await.or_status(StatusCode::CONFLICT)?;
-    Ok(json(json!({ "files": media(files) })))
+    let listed = w.d.job(&id).is_ok_and(|j| j.options.folder.is_some());
+    let files = json!({ "files": media(files) });
+    Ok(json(if listed { json!({ "files": files["files"], "listed": true }) } else { files }))
 }
 
 /// What a browser that started a download saves of it: an archive as it is
@@ -964,7 +1014,8 @@ async fn saves(d: &Arc<Daemon>, id: &str) -> Result<Vec<Playable>> {
 }
 
 async fn save_list(State(w): This, Path(id): Path<String>) -> Reply {
-    let ready = w.d.job(&id).or_status(NOT_FOUND)?.status.finished();
+    let job = w.d.job(&id).or_status(NOT_FOUND)?;
+    let ready = job.status.finished() && !job.options.torbox_only;
     // Moved away or deleted since, there's nothing to save.
     let files = saves(&w.d, &id).await.unwrap_or_default();
     let all: Vec<_> = files.iter().take(MOST_SAVED).collect();

@@ -4,8 +4,10 @@
 
 use std::cmp::{Ordering, Reverse};
 
+use serde::{Deserialize, Serialize};
+
 use super::words::Place;
-use crate::{daemon::protocol::JobView, format, store::JobStatus, webdav::Entry};
+use crate::{daemon::protocol::JobView, format, kinds, store::JobStatus, webdav::Entry};
 
 /// Whatever the case, and with 2 before 10.
 pub fn by_name(a: &str, b: &str) -> Ordering {
@@ -29,8 +31,9 @@ pub fn by_name(a: &str, b: &str) -> Ordering {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum JobSort {
+    #[default]
     Newest,
     Name,
     Status,
@@ -54,6 +57,55 @@ impl JobSort {
     pub fn next(self) -> Self {
         Self::ALL[(self as usize + 1) % Self::ALL.len()].0
     }
+}
+
+/// Which of the downloads are shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Show {
+    #[default]
+    All,
+    OnTheWay,
+    Ready,
+    Unopened,
+    Failed,
+}
+
+impl Show {
+    const ALL: [Self; 5] = [Self::All, Self::OnTheWay, Self::Ready, Self::Unopened, Self::Failed];
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    /// What comes after "only".
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::All => "",
+            Self::OnTheWay => "what’s on its way",
+            Self::Ready => "what’s ready to open",
+            Self::Unopened => "what you haven’t opened yet",
+            Self::Failed => "what failed",
+        }
+    }
+
+    pub fn has(self, v: &JobView) -> bool {
+        match self {
+            Self::All => true,
+            Self::OnTheWay => Place::of(v.job.status) == Place::OnTheWay && v.job.status != JobStatus::Failed,
+            Self::Ready => Place::of(v.job.status) == Place::Ready,
+            Self::Unopened => v.job.options.fresh,
+            Self::Failed => v.job.status == JobStatus::Failed,
+        }
+    }
+}
+
+/// How a list is narrowed down and sorted, if it's not as usual.
+pub fn said(only: &str, by: Option<&str>, reversed: bool) -> Option<String> {
+    let only = (!only.is_empty()).then(|| format!("only {only}"));
+    let by = by.map(|by| format!("by {by}"));
+    let way = reversed.then(|| "the other way round".to_string());
+    let all: Vec<String> = [only, by, way].into_iter().flatten().collect();
+    (!all.is_empty()).then(|| all.join(", "))
 }
 
 /// What needs attention or is moving first, finished last.
@@ -112,30 +164,44 @@ pub fn placed(all: &[JobView], by: JobSort, reverse: bool) -> Vec<JobView> {
     out
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum EntrySort {
     #[default]
     Name,
     Size,
     Modified,
+    Type,
 }
 
 impl EntrySort {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Name => Self::Size,
-            Self::Size => Self::Modified,
-            Self::Modified => Self::Name,
-        }
-    }
+    pub const ALL: [(Self, &str); 4] = [(Self::Name, "Name"), (Self::Size, "Size"), (Self::Modified, "Date"), (Self::Type, "Type")];
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Name => "name",
-            Self::Size => "size",
-            Self::Modified => "modified",
-        }
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()].0
     }
+}
+
+/// The kinds of files that can be shown by themselves, and what they're
+/// called.
+const KINDS: [(&str, &str); 7] = [
+    ("film", "videos"),
+    ("note", "music"),
+    ("picture", "pictures"),
+    ("doc", "documents"),
+    ("zip", "archives"),
+    ("disc", "disk images"),
+    ("app", "apps"),
+];
+
+pub fn kind_name(kind: &str) -> &'static str {
+    KINDS.iter().find(|(k, _)| *k == kind).map_or("", |(_, name)| name)
+}
+
+/// The next kind that there's any of among these, or "" for all.
+pub fn next_kind(entries: &[Entry], now: &str) -> &'static str {
+    let from = KINDS.iter().position(|(k, _)| *k == now).map_or(0, |i| i + 1);
+    let any = |kind: &str| entries.iter().any(|e| !e.is_dir && kinds::type_of(e.name()) == Some(kind));
+    KINDS[from..].iter().map(|(k, _)| *k).find(|k| any(k)).unwrap_or("")
 }
 
 /// Folders stay ahead of files whatever the order.
@@ -145,6 +211,7 @@ pub fn entries(entries: &mut [Entry], by: EntrySort, reverse: bool) {
         match by {
             EntrySort::Name => name(),
             EntrySort::Size => b.size.cmp(&a.size).then_with(name),
+            EntrySort::Type => kinds::extension(a.name()).cmp(&kinds::extension(b.name())).then_with(name),
             EntrySort::Modified => b.modified.cmp(&a.modified).then_with(name),
         }
     };

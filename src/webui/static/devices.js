@@ -1,7 +1,7 @@
 // One’s other devices, and the browser button. What's in app.js is known here.
 'use strict';
 
-const mine = { on: false, name: '', port: 0, list: [], found: [], pairing: null, moves: [], buttons: [], ask: null };
+const mine = { known: false, on: false, name: '', port: 0, list: [], found: [], pairing: null, moves: [], buttons: [], ask: null };
 const mineLast = { last: {} };
 let mineTo = null, mineAsked = '';
 
@@ -16,7 +16,7 @@ const deviceRow = (pic, title, text, ...more) => el('li', { class: 'row' }, pic,
 onFeed.push(({ devices }) => {
   if (!devices) return;
   const was = mine.pairing;
-  Object.assign(mine, devices);
+  Object.assign(mine, devices, { known: true });
   if (here.view === 'devices') drawMine();
   if (here.view === 'downloads' && D.id) renderDetail();
   if (mine.pairing && mine.pairing.stage === 'done' && !(was && was.stage === 'done')) pairedNow();
@@ -243,7 +243,7 @@ async function sendFiles(to, all) {
 }
 
 const sendTo = (id, what) => api('POST', 'api/devices/' + id + '/send', what);
-const sendable = (j) => ready(j) || /^(https?|magnet):/i.test(j.source);
+const sendable = (j) => isHere(j) || /^(https?|magnet):/i.test(j.source);
 
 function chooseToSend(by, to) {
   const jobs = [...state.jobs.values()].filter(sendable).sort((a, b) => (b.ended || b.created) - (a.ended || a.created)).slice(0, 50);
@@ -271,6 +271,7 @@ function sendJob(j) {
 }
 
 addPage('devices', 'to', {
+  up: '#devices', bare: '',
   title: ([id]) => { const d = deviceOf(id); return d ? 'To ' + d.name : 'Send'; },
   tools: ([id]) => [round('More', 'more', (e) => openMenu(e.currentTarget, [
     { text: 'Clear what’s done', icon: 'check', do: () => mine.moves.filter((m) => m.device === id && ['done', 'stopped', 'failed'].includes(m.state)).forEach((m) => quietly(api('DELETE', 'api/moves/' + m.id))) },
@@ -290,7 +291,7 @@ const aim = { says: el('p', { class: 'aim-says', role: 'status' }), list: el('ul
 function drawTo() {
   const id = here.at[1], d = deviceOf(id);
   if (!d) {
-    if (state.loaded && mineLast.last.to) go('#devices', true);
+    if (mine.known) go('#devices', true);
     return;
   }
   const all = mine.moves.filter((m) => m.out && m.device === id);

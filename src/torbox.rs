@@ -43,8 +43,16 @@ pub struct Torrent {
     pub progress: f64,
     #[serde(deserialize_with = "nullable")]
     pub download_speed: f64,
+    /// Seconds left, as TorBox reckons.
+    #[serde(deserialize_with = "nullable")]
+    pub eta: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub size: f64,
     #[serde(deserialize_with = "nullable")]
     pub seeds: i64,
+    /// It takes up one of the plan's slots.
+    #[serde(deserialize_with = "nullable")]
+    pub active: bool,
     /// TorBox has the whole torrent.
     #[serde(deserialize_with = "nullable")]
     pub download_finished: bool,
@@ -78,6 +86,12 @@ impl Torrent {
 
     pub fn ready(&self) -> bool {
         self.download_finished && self.download_present
+    }
+
+    /// In bytes, 0 as long as nobody knows.
+    pub fn whole_size(&self) -> i64 {
+        let files: i64 = self.files.iter().map(|f| f.size).sum();
+        if files > 0 { files } else { self.size.max(0.0) as i64 }
     }
 }
 
@@ -128,7 +142,23 @@ pub struct Created {
     pub torrent_id: i64,
     #[serde(deserialize_with = "nullable")]
     pub hash: String,
+    /// Its ID in the queue, if that's where it went.
+    #[serde(deserialize_with = "nullable")]
+    pub queued_id: i64,
 }
+
+/// A torrent that waits for a slot.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Queued {
+    #[serde(deserialize_with = "nullable")]
+    pub id: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub hash: String,
+}
+
+/// As many as TorBox lists at once.
+const LISTED: usize = 1000;
 
 impl Client {
     pub fn new(key: &str) -> Result<Self> {
@@ -190,10 +220,24 @@ impl Client {
         }
     }
 
+    async fn list<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
+        Ok(self.call(self.request(Method::GET, path)).await?.unwrap_or_default())
+    }
+
     /// How a queued torrent is found once it starts.
     pub async fn find_by_hash(&self, hash: &str) -> Result<Option<Torrent>> {
-        let list: Option<Vec<Torrent>> = self.call(self.request(Method::GET, "/torrents/mylist?bypass_cache=true")).await?;
-        Ok(list.unwrap_or_default().into_iter().find(|t| t.hash.eq_ignore_ascii_case(hash)))
+        let list: Vec<Torrent> = self.list("/torrents/mylist?bypass_cache=true").await?;
+        Ok(list.into_iter().find(|t| t.hash.eq_ignore_ascii_case(hash)))
+    }
+
+    /// Every torrent in the account, those waiting for a slot aside.
+    pub async fn torrents(&self) -> Result<Vec<Torrent>> {
+        whole(self.list("/torrents/mylist?bypass_cache=true").await?)
+    }
+
+    /// Those waiting for a slot.
+    pub async fn queued(&self) -> Result<Vec<Queued>> {
+        whole(self.list("/queued/getqueued?type=torrent&bypass_cache=true").await?)
     }
 
     /// A direct link to one file, good for a few hours and any number of
@@ -209,6 +253,13 @@ impl Client {
     pub async fn delete(&self, id: i64) -> Result<()> {
         let body = serde_json::json!({"torrent_id": id, "operation": "delete"});
         self.call::<Value>(self.request(Method::POST, "/torrents/controltorrent").json(&body)).await?;
+        Ok(())
+    }
+
+    /// The same for one that waits for a slot.
+    pub async fn delete_queued(&self, id: i64) -> Result<()> {
+        let body = serde_json::json!({"queued_id": id, "operation": "delete"});
+        self.call::<Value>(self.request(Method::POST, "/queued/controlqueued").json(&body)).await?;
         Ok(())
     }
 
@@ -229,6 +280,14 @@ impl Client {
     pub fn at(key: &str, base: &str) -> Self {
         Self { base: base.into(), ..Self::new(key).unwrap() }
     }
+}
+
+/// A list, if nothing can be missing from it.
+fn whole<T>(list: Vec<T>) -> Result<Vec<T>> {
+    if list.len() >= LISTED {
+        bail!("TorBox: too many torrents to list");
+    }
+    Ok(list)
 }
 
 #[cfg(test)]

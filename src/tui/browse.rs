@@ -12,6 +12,7 @@ use super::{
     effects::{Ask, Effect},
     form::{Field, Form, Pressed, Value},
     input::Search,
+    kept::{Folders, Kept},
     model::{Context, Next, Section, plain},
     page::{Glass, Key, Page, Row, bold, moved, soft, tick},
     paint::{BAD, SOFT},
@@ -19,7 +20,7 @@ use super::{
 };
 use crate::{
     connections::{Book, Connection, Kind},
-    format,
+    format, kinds,
     webdav::{Client, Entry},
 };
 
@@ -40,6 +41,9 @@ const FOLDER_KEYS: &[Key] = &[
     ("o", "Watch it without downloading"),
     ("/", "Search"),
     ("t  T", "Sort by something else, the other way round"),
+    ("F", "Show only videos, only music…"),
+    ("V", "Choose all, or none"),
+    ("r", "Look again at what’s in this folder"),
     ("esc", "Back to the servers"),
 ];
 
@@ -75,6 +79,11 @@ impl Browse {
     /// before anything else.
     pub fn adding(&self, section: Section) -> bool {
         section == Section::Servers && self.folder.is_none() && self.form.is_some()
+    }
+
+    /// How an open folder is sorted.
+    pub fn sorted(&self) -> Option<(EntrySort, bool)> {
+        self.folder.as_ref().map(|f| (f.order.sort, f.order.reversed))
     }
 
     pub fn help(&self) -> &'static [Key] {
@@ -127,7 +136,7 @@ impl Browse {
             }
             KeyCode::Enter => {
                 let Some(conn) = current else { return Next::Stay };
-                match Folder::open(conn.clone()) {
+                match Folder::open(conn.clone(), Kept::read(cx.book).folders) {
                     Ok(mut f) => {
                         let ask = f.go("/".into());
                         self.folder = Some(f);
@@ -235,8 +244,9 @@ pub struct Folder {
     err: String,
     /// What it's narrowed down to, until another folder is opened.
     search: Search,
-    sort: EntrySort,
-    reversed: bool,
+    order: Folders,
+    /// What the cursor goes to once the next folder is listed.
+    back: String,
 }
 
 /// Room for "1023.9 MiB".
@@ -245,7 +255,7 @@ const SIZE_WIDTH: usize = 10;
 const DATES_FROM: usize = 60;
 
 impl Folder {
-    pub fn open(conn: Connection) -> Result<Self> {
+    pub fn open(conn: Connection, order: Folders) -> Result<Self> {
         Ok(Self {
             client: Client::connect(&conn)?,
             conn,
@@ -258,14 +268,16 @@ impl Folder {
             loading: None,
             err: String::new(),
             search: Search::default(),
-            sort: EntrySort::default(),
-            reversed: false,
+            order,
+            back: String::new(),
         })
     }
 
     pub fn arrange(&mut self) {
-        self.shown = self.entries.iter().filter(|e| self.search.finds(e.name())).cloned().collect();
-        sort::entries(&mut self.shown, self.sort, self.reversed);
+        let only = &self.order.only[..];
+        let fits = |e: &&Entry| e.is_dir || only.is_empty() || kinds::type_of(e.name()) == Some(only);
+        self.shown = self.entries.iter().filter(fits).filter(|e| self.search.finds(e.name())).cloned().collect();
+        sort::entries(&mut self.shown, self.order.sort, self.order.reversed);
     }
 
     fn current(&self) -> Option<&Entry> {
@@ -273,8 +285,10 @@ impl Folder {
     }
 
     fn show(&mut self, dir: String, entries: Vec<Entry>) {
-        (self.path, self.entries, self.cursor) = (dir, entries, 0);
+        (self.path, self.entries) = (dir, entries);
         self.arrange();
+        let back = std::mem::take(&mut self.back);
+        self.cursor = self.shown.iter().position(|e| e.path == back).unwrap_or(0);
     }
 
     fn go(&mut self, dir: String) -> Next {
@@ -300,6 +314,7 @@ impl Folder {
             Err(e) => {
                 // Still in the folder it was opened from, to try again.
                 self.err = format!("{e:#}");
+                self.back.clear();
                 self.arrange();
             }
         }
@@ -307,23 +322,42 @@ impl Folder {
 
     /// `None` leads back to the servers.
     fn key(&mut self, k: KeyEvent, cx: &Context) -> Option<Next> {
+        let was = self.search.query.clone();
         if self.search.key(k) {
-            self.cursor = 0;
             self.arrange();
+            if self.search.query != was {
+                self.cursor = 0;
+            }
             return Some(Next::Stay);
         }
         let page = usize::from(cx.size.1) / 2;
         match plain(k) {
             KeyCode::Esc => return None,
-            code @ KeyCode::Char('t' | 'T') => {
-                if code == KeyCode::Char('t') {
-                    self.sort = self.sort.next();
-                } else {
-                    self.reversed = !self.reversed;
+            KeyCode::Char(c @ ('t' | 'T' | 'F')) => {
+                match c {
+                    't' => self.order.sort = self.order.sort.next(),
+                    'T' => self.order.reversed = !self.order.reversed,
+                    _ => self.order.only = sort::next_kind(&self.entries, &self.order.only).into(),
                 }
-                let on = self.current().map(|e| e.path.clone());
+                Kept::change(cx.book, |k| k.folders = self.order.clone());
                 self.arrange();
-                self.cursor = self.shown.iter().position(|e| Some(&e.path) == on.as_ref()).unwrap_or(0);
+                self.cursor = 0;
+            }
+            KeyCode::Char('V') if self.loading.is_none() => {
+                let all = || self.shown.iter().map(|e| &e.path);
+                if all().all(|p| self.selected.contains(p)) {
+                    all().for_each(|p| _ = self.selected.remove(p));
+                } else {
+                    self.selected.extend(all().cloned());
+                }
+            }
+            KeyCode::Char('r') if self.loading.is_none() => {
+                self.back = self.current().map(|e| e.path.clone()).unwrap_or_default();
+                self.seen.remove(&self.path);
+                let search = std::mem::take(&mut self.search);
+                let ask = self.go(self.path.clone());
+                self.search = search;
+                return Some(ask);
             }
             KeyCode::Char('/') if self.loading.is_none() => self.search.begin(),
             KeyCode::Left | KeyCode::Backspace | KeyCode::Char('h') if self.loading.is_none() => {
@@ -332,6 +366,7 @@ impl Folder {
                 }
                 let up = self.path.trim_end_matches('/');
                 let up = up[..=up.rfind('/').unwrap_or(0)].to_string();
+                self.back = self.path.clone();
                 return Some(self.go(up));
             }
             KeyCode::Enter | KeyCode::Right => {
@@ -373,8 +408,10 @@ impl Folder {
 
     pub fn draw(&self, page: &mut Page) {
         let mut place = vec![bold(format!("{}:{}", self.conn.name, self.path))];
-        if self.sort != EntrySort::Name || self.reversed {
-            place.push(soft(format!("  by {}{}", self.sort.name(), if self.reversed { ", the other way round" } else { "" })));
+        let by = EntrySort::ALL[self.order.sort as usize].1.to_lowercase();
+        let by = (self.order.sort != EntrySort::Name).then_some(&by[..]);
+        if let Some(said) = sort::said(sort::kind_name(&self.order.only), by, self.order.reversed) {
+            place.push(soft(format!("  {said}")));
         }
         page.text(place);
         page.keys(&match self.selected.len() {
@@ -397,6 +434,7 @@ impl Folder {
         }
         if self.shown.is_empty() {
             return page.text(match (&self.search.query[..], &self.err[..]) {
+                ("", "") if !self.entries.is_empty() => "There are none of those here. F shows others.",
                 ("", "") => "This folder is empty.",
                 ("", _) => "",
                 _ => "Nothing in this folder matches.",

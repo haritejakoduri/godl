@@ -100,8 +100,8 @@ impl Add {
             Field::choice("It’s a", &["File", "Video", "Torrent"]),
             Field::choice("Quality", &QUALITIES),
             Field::choice("It’s in a list", &["Only this video", "The whole list"]),
-            Field::choice("Download with", &["TorBox", "Directly"])
-                .help("TorBox fetches it on its servers first, and sends it here over a fast direct connection."),
+            Field::choice("Download with", &["TorBox", "Directly", "TorBox only"])
+                .help("TorBox fetches it on its servers first, and sends it here over a fast direct connection. With “TorBox only” it stays there, and nothing comes here."),
             Field::new("Files", Value::More(String::new())),
             Field::text("Save to", "")
                 .empty("Your download folder")
@@ -133,6 +133,11 @@ impl Add {
         KINDS[self.form.picked(KIND)]
     }
 
+    /// Nothing of it is to come here.
+    fn only_torbox(&self) -> bool {
+        self.torbox && self.kind() == Kind::Torrent && self.form.picked(VIA) == 2
+    }
+
     fn single(&self) -> bool {
         self.form.fields[WHOLE].shown && self.form.picked(WHOLE) == 0
     }
@@ -157,7 +162,7 @@ impl Add {
             (QUALITY, kind == Kind::Video),
             (WHOLE, kind == Kind::Video && link.as_ref().is_some_and(social::in_list)),
             (VIA, kind == Kind::Torrent && self.torbox),
-            (FILES, several.is_some()),
+            (FILES, several.is_some() && !self.only_torbox()),
             (WATCH, kind == Kind::Video && !list),
         ] {
             self.form.fields[field].shown = shown;
@@ -341,14 +346,15 @@ impl Add {
                 }
             }
             Kind::Torrent => {
-                if let Some(files) = &self.files {
+                if let Some(files) = self.files.as_ref().filter(|_| !self.only_torbox()) {
                     if !files.any() {
                         bail!("Tick at least one file.");
                     }
                     req.options.torrent_files = files.spec();
                 }
                 if self.torbox {
-                    req.options.via = if f.picked(VIA) == 0 { VIA_TORBOX } else { VIA_P2P }.into();
+                    req.options.via = if f.picked(VIA) == 1 { VIA_P2P } else { VIA_TORBOX }.into();
+                    req.options.torbox_only = self.only_torbox();
                 }
             }
         }

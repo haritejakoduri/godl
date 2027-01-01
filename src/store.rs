@@ -6,7 +6,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fmt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
 
@@ -15,7 +15,7 @@ use chrono::{DateTime, Local, TimeZone};
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Type as SqlType};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::paths;
+use crate::{paths, social};
 
 pub mod follow;
 pub mod had;
@@ -108,6 +108,17 @@ pub struct JobOptions {
     /// The torrent's ID in the TorBox account, so a resume finds it.
     #[serde(skip_serializing_if = "is_zero")]
     pub torbox_id: i64,
+    /// TorBox is to have it, and nothing of it comes here.
+    #[serde(skip_serializing_if = "is_false")]
+    pub torbox_only: bool,
+    /// godl added it to the account, where it wasn't before. Only then may
+    /// godl take it out again; not set if that couldn't be told.
+    #[serde(skip_serializing_if = "is_false")]
+    pub torbox_own: bool,
+    /// The user put it in the account to have it there, so that godl never
+    /// takes it out by itself, not even once it has been downloaded.
+    #[serde(skip_serializing_if = "is_false")]
+    pub torbox_stays: bool,
     /// What a video is called, which is known well before it has a file.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub title: String,
@@ -141,6 +152,9 @@ pub struct JobOptions {
     pub follow: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub from: String,
+    /// It was paused along with its channel, and goes on along with it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub held: bool,
     /// Not before this, in Unix time.
     #[serde(skip_serializing_if = "is_zero")]
     pub start_at: i64,
@@ -188,6 +202,17 @@ pub struct JobOptions {
     /// What's written into the file (social, url).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub song: Option<Song>,
+    /// The folder below its output that the songs of a list go in (social).
+    /// None for what was begun before there were any, which stays in its
+    /// place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<SongFolder>,
+    /// Those of a list that couldn't be had, and whether only they are tried
+    /// again (social).
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
+    pub missing: Vec<Missing>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub only_missing: bool,
     /// Its place among those that wait, the lowest first. One nobody moved
     /// has 0, and goes by its age.
     #[serde(skip_serializing_if = "is_zero")]
@@ -201,6 +226,44 @@ pub struct JobOptions {
     /// The server's own mark of the file's version (url).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub etag: String,
+    /// What's done about a video's sponsor parts, "off", "skip" or "cut",
+    /// where that isn't what the settings say (social).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sponsors: String,
+    /// Where they are, found once the video was here: by its ID, from and to
+    /// in seconds.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "nullable")]
+    pub sponsor_parts: BTreeMap<String, Vec<[f64; 2]>>,
+}
+
+/// Where an album's or a playlist's songs are kept together.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SongFolder {
+    /// Empty if they're in the output folder itself, which has that name.
+    pub name: String,
+    /// The playlist file in it.
+    pub file: String,
+    /// How many digits an album's songs are numbered with. 0 is no album.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub digits: i64,
+    /// Which list it's of, as another one may have the same name.
+    pub of: String,
+}
+
+/// One of a list that couldn't be downloaded, and why.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Missing {
+    pub id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    pub why: String,
+    /// Its place in the list, counted from 1, or 0 if that isn't known.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub at: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub link: String,
 }
 
 /// What a music app shows of a file. Empty is whatever the site says.
@@ -331,6 +394,19 @@ impl Job {
         }
     }
 
+    /// Whether yt-dlp fetches one video after another for it.
+    pub fn is_list(&self) -> bool {
+        self.kind == JobType::Social && (self.options.listed > 0 || (!self.options.single && social::is_list(&self.source)))
+    }
+
+    /// Where its songs go: a folder of their own, or its output.
+    pub fn folder(&self) -> PathBuf {
+        match &self.options.folder {
+            Some(f) if !f.name.is_empty() => Path::new(&self.output).join(&f.name),
+            _ => PathBuf::from(&self.output),
+        }
+    }
+
     /// What to call it: its file, or the folder or title it goes by.
     pub fn name(&self) -> String {
         let of_source = || {
@@ -340,7 +416,8 @@ impl Job {
         match self.kind {
             JobType::Url if !self.output.is_empty() => paths::base_name(&self.output),
             JobType::Torrent | JobType::Social => match self.resolved_paths.first() {
-                Some(p) if self.options.listed == 0 => paths::base_name(p),
+                // A list isn't called like the first one of it.
+                Some(p) if !(self.is_list() && !self.options.title.is_empty()) => paths::base_name(p),
                 _ if !self.options.title.is_empty() => self.options.title.clone(),
                 // A magnet link has its name in it, and is nothing to read.
                 _ => magnet_name(&self.source).unwrap_or_else(of_source),
@@ -423,6 +500,8 @@ pub struct Settings {
     /// The browser whose sign-in video sites get, as yt-dlp's
     /// --cookies-from-browser takes it. Empty means none.
     pub sign_in_with: String,
+    /// Look up the lyrics of songs at LRCLIB, and save them with those.
+    pub save_lyrics: bool,
     /// Go easy on video sites: so many at once from each, so many seconds
     /// between them, and so many in an hour, 0 being no limit.
     pub site_gentle: bool,
@@ -453,6 +532,10 @@ pub struct Settings {
     pub look_up_names: bool,
     /// The user's own key for films (TMDB).
     pub film_key: String,
+    /// Sponsor parts in YouTube videos: "skip", "cut" or, to do nothing about
+    /// them, "". A service on the internet says where they are, which learns
+    /// something about what's watched.
+    pub sponsors: String,
 }
 
 impl Default for Settings {
@@ -487,6 +570,7 @@ impl Default for Settings {
             follow_hours: 1,
             download_dir: String::new(),
             sign_in_with: String::new(),
+            save_lyrics: true,
             site_gentle: true,
             site_at_once: 2,
             site_gap: 10,
@@ -505,6 +589,7 @@ impl Default for Settings {
             clean_days: 7,
             look_up_names: false,
             film_key: String::new(),
+            sponsors: String::new(),
         }
     }
 }
@@ -559,7 +644,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 45] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 47] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -589,6 +674,7 @@ impl Settings {
             ("follow_hours", &mut self.follow_hours),
             ("download_dir", &mut self.download_dir),
             ("sign_in_with", &mut self.sign_in_with),
+            ("save_lyrics", &mut self.save_lyrics),
             ("site_gentle", &mut self.site_gentle),
             ("site_at_once", &mut self.site_at_once),
             ("site_gap", &mut self.site_gap),
@@ -607,6 +693,7 @@ impl Settings {
             ("clean_days", &mut self.clean_days),
             ("look_up_names", &mut self.look_up_names),
             ("film_key", &mut self.film_key),
+            ("sponsors", &mut self.sponsors),
         ]
     }
 }
@@ -686,6 +773,25 @@ impl Store {
         f(&mut j);
         write_job(&db, &mut j)?;
         Ok(j)
+    }
+
+    /// Notes that the user knows of all that has finished, in one go.
+    pub fn seen_all(&self) -> Result<usize> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let ids: Vec<String> = tx
+            .prepare(r#"SELECT id FROM jobs WHERE options LIKE '%"fresh":true%'"#)?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut n = 0;
+        for id in ids {
+            let Some(mut j) = get(&tx, &id)?.filter(|j| j.options.fresh && j.status.finished()) else { continue };
+            j.options.fresh = false;
+            write_job(&tx, &mut j)?;
+            n += 1;
+        }
+        tx.commit()?;
+        Ok(n)
     }
 
     pub fn update_job(&self, j: &mut Job) -> Result<()> {

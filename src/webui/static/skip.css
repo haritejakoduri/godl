@@ -1,0 +1,7 @@
+/* Said where a sponsor part was skipped, with the way back to it. */
+.p-skipped { position: absolute; left: 50%; bottom: 100px; bottom: calc(100px + var(--safe-b)); z-index: 2; display: flex; align-items: center; height: 46px; padding: 0 6px 0 18px; border-radius: 23px; color: #fff; white-space: nowrap; transform: translateX(-50%); }
+.p-skipped[hidden] { display: none; }
+.p-skipped button { height: 46px; margin-left: 4px; padding: 0 12px; font-weight: 680; }
+/* What comes next is in the corner there. */
+#p-next:not([hidden]) + .p-skipped { bottom: 156px; bottom: calc(156px + var(--safe-b)); }
+.player.small .p-skipped, .aside .p-skipped { display: none; }

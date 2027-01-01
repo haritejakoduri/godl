@@ -49,7 +49,7 @@ fn site_of(j: &Job) -> Option<String> {
 
 /// Whether yt-dlp fetches one video after another for it.
 pub(super) fn is_list(j: &Job) -> bool {
-    j.options.listed > 0 || (!j.options.single && social::is_list(&j.source))
+    j.is_list()
 }
 
 /// Between half as long and half as long again: a bot is more exact.
@@ -185,6 +185,12 @@ pub(super) fn waiting(link: &str, held: Hold, s: &Settings, now: DateTime<Local>
 pub(super) fn next_of_list(line: &str) -> bool {
     line.strip_prefix("[download] Downloading item ").is_some_and(|n| !n.starts_with("1 "))
 }
+
+/// Which one it's at then, counted from 1.
+pub(super) fn item_of_list(line: &str) -> Option<i64> {
+    line.strip_prefix("[download] Downloading item ")?.split_once(' ')?.0.parse().ok()
+}
+
 pub(super) fn a_break(line: &str) -> bool {
     line.starts_with("[download] Sleeping ")
 }

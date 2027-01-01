@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 
-use crate::{browsers, jsruntime, paths, process, progress::Emit, proxy, social, store::JobOptions, ytdlp};
+use crate::{browsers, jsruntime, paths, process, progress::Emit, proxy, social, sponsor, store::JobOptions, ytdlp};
 
 /// For the yt-dlp call VLC needs, which only fetches a page's metadata.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -71,10 +71,31 @@ pub fn name() -> Result<&'static str> {
 /// Credentials go in flags rather than the URL. Either way they show in
 /// the process list, but players also save the URLs they opened.
 pub fn play(target: &str, auth: Option<&Auth>) -> Result<()> {
+    play_past(target, auth, &[])
+}
+
+/// The same, with what's known of its sponsor parts beyond what the file
+/// itself says.
+pub fn play_past(target: &str, auth: Option<&Auth>, parts: &[sponsor::Segment]) -> Result<()> {
     let (exe, player) = find()?;
     let mut args = auth.map(|a| auth_args(player, a)).unwrap_or_default();
+    args.extend(skip_args(player, sponsor::chosen(), parts));
     args.push(target.into());
     launch(&exe, &args)
+}
+
+/// Has mpv skip sponsor parts, unless that's off. VLC has no way to.
+fn skip_args(player: Player, mode: sponsor::Mode, parts: &[sponsor::Segment]) -> Vec<String> {
+    if player != Player::Mpv || mode == sponsor::Mode::Off { vec![] } else { sponsor::mpv_args(parts) }
+}
+
+/// What's marked in the video at a link, if godl may ask and hears it soon.
+async fn marked(player: Player, link: &str) -> Vec<sponsor::Segment> {
+    let Some(id) = sponsor::video_of(link).filter(|_| player == Player::Mpv && sponsor::chosen() != sponsor::Mode::Off) else {
+        return vec![];
+    };
+    let found = tokio::time::timeout(sponsor::SOON, sponsor::Service::default().video(&id)).await;
+    found.ok().and_then(Result::ok).unwrap_or_default()
 }
 
 fn launch(exe: &Path, args: &[String]) -> Result<()> {
@@ -105,15 +126,20 @@ fn auth_args(player: Player, a: &Auth) -> Vec<String> {
 pub async fn play_link(link: &str, format: &str, emit: Emit<'_>) -> Result<()> {
     // First, since without a player there's nothing to fetch yt-dlp for.
     let (exe, player) = find()?;
-    let yt_dlp = ytdlp::ensure(emit).await.context("getting yt-dlp to resolve the link")?;
-    let js = jsruntime::args(emit).await;
+    let tools = async {
+        let yt_dlp = ytdlp::ensure(emit).await.context("getting yt-dlp to resolve the link")?;
+        anyhow::Ok((yt_dlp, jsruntime::args(emit).await))
+    };
+    let (tools, parts) = tokio::join!(tools, marked(player, link));
+    let (yt_dlp, js) = tools?;
     let sign_in = browsers::signed_in(&JobOptions::default(), &browsers::chosen()).cookies_from_browser;
-    let args = match player {
+    let mut args = skip_args(player, sponsor::chosen(), &parts);
+    args.extend(match player {
         Player::Mpv => mpv_signed_in(mpv_link_args(&yt_dlp, link, format, &js), &sign_in),
         Player::Vlc => {
             vlc_link_args(resolve(&yt_dlp, link, format, &vlc_signed_in(js, &sign_in)).await.context("resolving a stream URL for VLC")?)
         }
-    };
+    });
     launch(&exe, &args)
 }
 

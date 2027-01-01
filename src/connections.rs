@@ -55,6 +55,11 @@ impl Book {
         Self { path }
     }
 
+    /// Another file in the folder that this one is in.
+    pub fn beside(&self, name: &str) -> PathBuf {
+        self.path.with_file_name(name)
+    }
+
     pub fn list(&self) -> Result<Vec<Connection>> {
         let data = match fs::read(&self.path) {
             Ok(d) => d,

@@ -80,7 +80,10 @@ async fn smart_tv(State(t): State<Shared>, h: HeaderMap, body: Bytes) -> axum::r
         }
         "Pause" => t.lock().unwrap().state = "PAUSED_PLAYBACK",
         "Stop" => t.lock().unwrap().state = "STOPPED",
-        "Seek" => t.lock().unwrap().at = 83.0,
+        "Seek" => {
+            let to = between(&body, "Target");
+            t.lock().unwrap().at = to.split(':').fold(0.0, |all, n| all * 60.0 + n.parse::<f64>().unwrap()) + 1.0;
+        }
         "GetTransportInfo" => said = format!("<CurrentTransportState>{}</CurrentTransportState>", t.lock().unwrap().state),
         "GetPositionInfo" => {
             let mut t = t.lock().unwrap();
@@ -272,6 +275,18 @@ async fn a_smart_tv_plays_a_film_as_it_is() {
     assert!(h.left.lock().unwrap().last().is_some_and(|at| *at > 80.0), "its place is kept");
     assert_eq!(h.told().last().unwrap(), "Stop");
     assert!(c.get(&url).send().await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_smart_tv_skips_sponsor_parts() {
+    // Chapters go beside the streams.
+    let film = H264.to_string()
+        + r#"],"chapters":[{"start_time":"85.0","end_time":"120.0","tags":{"title":"[SponsorBlock]: Sponsor"}},{"start_time":"150.0","end_time":"160.0","tags":{"title":"The rest"}}],"others":[{}"#;
+    let h = home("a.mp4", &film, false, Told { sink: "http-get:*:video/mp4:*", ..Default::default() }).await;
+    assert_eq!(h.what.info().skip, [[85.0, 120.0]]);
+    h.play(Wish { at: 82.0, ..Default::default() }).await;
+    h.until("past it", |s| s.as_ref().is_some_and(|s| s.at >= 120.0)).await;
+    assert_eq!(h.told()[3..], ["Seek 0:01:22", "Seek 0:02:00"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

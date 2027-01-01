@@ -2,7 +2,7 @@
 //! and has them downloaded like any others.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -204,12 +204,13 @@ impl Daemon {
             Ask::Remove { id } => {
                 let was = self.follow_view(self.store.follow(&id)?)?;
                 self.store.delete_follow(&id)?;
+                self.unhold(&HashSet::from([&id[..]]), false)?;
                 self.follower.changed();
                 return Ok(vec![was]);
             }
             Ask::Check { id } if id.is_empty() => {
                 let (mut all, began) = (vec![], Local::now().timestamp_millis());
-                for f in self.store.follows()? {
+                for f in self.store.follows()?.into_iter().filter(|f| !f.pause.on()) {
                     // One refusal answers for all from that site.
                     let _ = self.look(&f.id, self.refused_since(&f, began), true).await;
                     // It may have been given up meanwhile.
@@ -218,9 +219,15 @@ impl Daemon {
                 return Ok(all);
             }
             Ask::Check { id } => {
+                let f = self.store.follow(&id)?;
+                if f.pause.on() {
+                    bail!("{} is paused; resume it first", f.name);
+                }
                 self.look(&id, false, false).await?;
                 id
             }
+            Ask::Pause { id } => return self.follow_pause(&id).await,
+            Ask::Resume { id, from_now } => return self.follow_resume(&id, from_now),
             Ask::Seen { id } => {
                 self.store.saw_videos(&id)?;
                 id
@@ -229,8 +236,10 @@ impl Daemon {
                 let f = self.store.follow(&id)?;
                 let all = self.store.follow_videos(&id, SHOWN)?;
                 let v = all.iter().find(|v| v.id == video).context("that video isn't in the list any more")?;
-                if v.job.is_empty() || self.store.job(&v.job).is_err() {
-                    self.download_video(&f, v).await?;
+                match self.store.job(&v.job) {
+                    Ok(j) if j.options.held && j.status == JobStatus::Paused => drop(self.resume(&j.id)?),
+                    Ok(_) => {}
+                    Err(_) => drop(self.download_video(&f, v).await?),
                 }
                 id
             }
@@ -284,6 +293,7 @@ impl Daemon {
             checked: f.checked,
             due: f.due,
             error: f.error,
+            paused: f.pause.since,
         })
     }
 
@@ -386,7 +396,9 @@ impl Daemon {
         {
             // Or one could start meanwhile.
             let _none_starts = self.starting.lock().unwrap();
-            for j in self.store.queued_jobs()? {
+            // Those that were paused along with it wait as well.
+            let held = |j: &Job| j.status == JobStatus::Paused && j.options.held;
+            for j in self.store.jobs()?.into_iter().filter(|j| j.status == JobStatus::Queued || held(j)) {
                 let begun = j.bytes_done > 0 || !j.options.begun.is_empty() || !j.resolved_paths.is_empty();
                 if j.options.follow == f.id && !begun && self.runtime(&j.id).is_none() {
                     self.store.modify_job(&j.id, |j| {
@@ -510,17 +522,20 @@ impl Daemon {
     async fn look(self: &Arc<Self>, id: &str, due: bool, light: bool) -> Result<()> {
         let _one = self.follower.looking.lock().await;
         let f = self.store.follow(id)?;
+        if f.pause.on() {
+            return Ok(());
+        }
         if due && !is_due(f.due, now(), self.follow_every()) {
             return Ok(());
         }
         if f.feed.rss {
             let done = self.look_at_feed(&f).await;
-            return self.looked(id, done, false);
+            return self.looked(&f, done, false);
         }
         let mut seen = None;
         if light && !f.feed.link.is_empty() {
             match self.ask_feed(&f).await? {
-                Light::Nothing(feed) => return self.looked(id, Ok(feed), false),
+                Light::Nothing(feed) => return self.looked(&f, Ok(Some(feed)), false),
                 Light::Look(found) => seen = found,
             }
         }
@@ -532,7 +547,12 @@ impl Daemon {
         let mut bot = false;
         let list = async {
             let exe = self.follower.ytdlp().await?;
-            let found = tokio::time::timeout(LOOK_TIMEOUT, follow::list(&exe, &f.link, &args)).await;
+            let found = if f.pause.behind {
+                let known = self.store.known_videos(id)?;
+                tokio::time::timeout(3 * LOOK_TIMEOUT, follow::list_back(&exe, &f.link, &args, &known)).await
+            } else {
+                tokio::time::timeout(LOOK_TIMEOUT, follow::list(&exe, &f.link, &args)).await
+            };
             found.context("the site didn't answer")?.map_err(|e| {
                 bot = refusal::of(&e.to_string()) == Some(Refused::Bot);
                 plain(e, &f.link)
@@ -541,19 +561,25 @@ impl Daemon {
         let done = match list.await {
             Ok(l) => {
                 let picture = if f.picture.is_empty() { picture(&l).await } else { String::new() };
+                // To a playlist one may be added long after it came out.
+                let items = seen.iter().filter(|_| !f.playlist).flat_map(|(_, items)| items);
+                let out = items.map(|i| (i.id.clone(), i.published)).collect();
                 let feed = after(&f, &l, seen);
-                self.found(id, l, picture).await.map(|()| feed)
+                self.found(id, l, picture, out).await.map(|all| all.then_some(feed))
             }
             Err(e) => Err(e),
         };
         if bot {
             self.site_refused(&f.link, "");
         }
-        self.looked(id, done, bot)
+        self.looked(&f, done, bot)
     }
 
-    /// Notes how a look went, and when the next is.
-    fn looked(&self, id: &str, done: Result<Feed>, bot: bool) -> Result<()> {
+    /// Notes how a look at one went, as it was then, and when the next is.
+    fn looked(&self, before: &Follow, done: Result<Option<Feed>>, bot: bool) -> Result<()> {
+        // It was paused meanwhile: what was found is found again.
+        let Some(done) = done.transpose() else { return Ok(()) };
+        let id = &before.id;
         let was = self.store.follow(id)?;
         let next = |fails| self.look_after(now(), fails, id);
         let (fine, failed) = (next(0), next(was.fails + i64::from(!bot)));
@@ -565,6 +591,9 @@ impl Daemon {
                     let (with, without) = (std::mem::take(&mut f.feed.with), std::mem::take(&mut f.feed.without));
                     f.feed = Feed { with, without, ..feed.clone() };
                     (f.fails, f.error, f.due) = (0, String::new(), fine);
+                    if f.pause == before.pause {
+                        f.pause = Default::default();
+                    }
                 }
                 Err(e) => {
                     // A site that takes godl for a bot is no fault of the channel's.
@@ -608,11 +637,11 @@ impl Daemon {
     }
 
     /// The same for one that has nothing but its feed.
-    async fn look_at_feed(self: &Arc<Self>, f: &Follow) -> Result<Feed> {
-        let Answer::New { contents, tag, modified } = feed::read(&f.feed).await? else { return Ok(f.feed.clone()) };
+    async fn look_at_feed(self: &Arc<Self>, f: &Follow) -> Result<Option<Feed>> {
+        let Answer::New { contents, tag, modified } = feed::read(&f.feed).await? else { return Ok(Some(f.feed.clone())) };
         let l = Listing { videos: contents.videos(), ..Default::default() };
-        self.found(&f.id, l, String::new()).await?;
-        Ok(Feed { tag, modified, full: now(), ..f.feed.clone() })
+        let all = self.found(&f.id, l, String::new(), HashMap::new()).await?;
+        Ok(all.then(|| Feed { tag, modified, full: now(), ..f.feed.clone() }))
     }
 
     /// Doesn't look at one before then.
@@ -625,20 +654,25 @@ impl Daemon {
 
     /// Those whose last look didn't work are due: it may now.
     pub(super) fn look_again_where_refused(&self) {
-        for f in self.store.follows().unwrap_or_default().iter().filter(|f| !f.error.is_empty()) {
+        for f in self.store.follows().unwrap_or_default().iter().filter(|f| !f.error.is_empty() && !f.pause.on()) {
             let _ = self.store.modify_follow(&f.id, |f| f.due = now());
         }
         self.follower.wake.notify_one();
     }
 
-    /// What there is now of one: downloads what's new, or tells of it.
-    async fn found(self: &Arc<Self>, id: &str, l: Listing, picture: String) -> Result<()> {
+    /// What there is now of one: downloads what's new, or tells of it. `out`
+    /// is when some came out, where the list doesn't say. Answers with whether
+    /// it got to the end before it was paused.
+    async fn found(self: &Arc<Self>, id: &str, l: Listing, picture: String, out: HashMap<String, i64>) -> Result<bool> {
         // It may have been changed since, or given up.
         let f = self.store.modify_follow(id, |f| {
             if !picture.is_empty() {
                 f.picture = picture;
             }
         })?;
+        if f.pause.on() {
+            return Ok(false);
+        }
         let known = self.store.known_videos(id)?;
         let mut found = follow::unseen(l, &known);
         if f.checked == 0 && known.is_empty() {
@@ -648,7 +682,7 @@ impl Daemon {
         for v in found.iter_mut().filter(|v| v.seen == Seen::New) {
             if f.feed.rss && !feed::wanted(&v.title, &f.feed.with, &f.feed.without) {
                 v.seen = Seen::Before;
-            } else if f.auto && self.has_had(v, &f.format)? {
+            } else if f.pause.skips(out.get(&v.id).copied().unwrap_or(v.about.published)) || f.auto && self.has_had(v, &f.format)? {
                 v.seen = Seen::Seen;
             }
         }
@@ -661,18 +695,30 @@ impl Daemon {
         found.retain(|v| v.seen == Seen::New);
         if f.auto {
             let mut failed = Ok(());
+            let mut all = true;
             for v in &found {
-                if let Err(e) = self.download_video(&f, v).await {
+                let paused = || self.store.follow(id).is_ok_and(|f| f.pause.on());
+                if paused() {
+                    // Nor is this one known yet.
+                    self.store.forget_video(id, &v.id)?;
+                    all = false;
+                } else if let Err(e) = self.download_video(&f, v).await {
                     // It's found again the next time.
                     self.store.forget_video(id, &v.id)?;
                     failed = Err(e);
+                } else if paused() {
+                    self.hold(&HashSet::from([id])).await?;
                 }
             }
             failed?;
+            if !all {
+                return Ok(false);
+            }
         } else if f.tell && !found.is_empty() {
             self.tell_of(&f, &found);
         }
-        self.make_room(id).await
+        self.make_room(id).await?;
+        Ok(true)
     }
 
     async fn download_video(self: &Arc<Self>, f: &Follow, v: &Video) -> Result<()> {
@@ -878,12 +924,15 @@ for link; do :; done
 echo "$*" >>"$dir/asked"
 if [ -e "$dir/down" ]; then echo 'ERROR: [site] K: The site is down; please report this issue on x' >&2; exit 1; fi
 if [ -e "$dir/bot" ]; then echo 'ERROR: [youtube:tab] K: Sign in to confirm you’re not a bot. Use --cookies' >&2; exit 1; fi
+most=$(echo "$*" | sed -n 's/.*-I :\([0-9]*\) .*/\1/p')
 printf '{"title": "K", "channel": "Kitchen Diaries", "entries": ['
 sep=
 while read -r id rest; do
     printf '%s{"id": "%s", "url": "https://x.example/%s", "title": "Video %s" %s}' "$sep" "$id" "$id" "$id" "$rest"
     sep=,
-done <"$dir/videos"
+done <<END
+$(head -n "$most" "$dir/videos")
+END
 echo ']}'
 "#;
 
@@ -1206,5 +1255,109 @@ echo ']}'
         assert_eq!(c.change(&f.id, Change { keep: Some(0), ..Default::default() }).await.output, new);
         assert_eq!(c.change(&f.id, to("")).await.output, "");
         assert_eq!(all()[1].output, usual);
+    }
+
+    fn state(c: &Channel, id: &str) -> (JobStatus, bool) {
+        let j = c.store.job(id).unwrap();
+        (j.status, j.options.held)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn paused_it_neither_looks_nor_downloads() {
+        let c = Channel::new().await;
+        c.has("1");
+        let f = c.start(|_| ()).await;
+        let other = c.start(|a| a.link = "http://localhost:9/playlist/L".into()).await;
+        c.has("4 3 2 1");
+        c.check(&f.id).await;
+        let jobs = c.store.queued_jobs().unwrap();
+        // The user paused one, one is part way, one waits to be tried again.
+        c.pause(&jobs[0].id).await.unwrap();
+        let running = c.store.jobs().unwrap().into_iter().find(|j| j.status == JobStatus::Active).unwrap();
+        c.store.modify_job(&running.id, |j| j.options.follow = f.id.clone()).unwrap();
+        c.store.modify_job(&jobs[1].id, |j| (j.status, j.options.again) = (JobStatus::Failed, true)).unwrap();
+
+        let v = c.follow(Ask::Pause { id: f.id.clone() }).await.unwrap();
+        assert!(v.len() == 1 && now() - v[0].paused < 9, "{v:?}");
+        assert_eq!(state(&c, &jobs[0].id), (JobStatus::Paused, false));
+        for id in [&jobs[1].id, &jobs[2].id, &running.id] {
+            assert_eq!(state(&c, id), (JobStatus::Paused, true));
+        }
+        // Downloads ask it too, and the other one's may begin: there's a place for them now.
+        let looks = |l: &&str| l.starts_with("-J");
+        let asked = || fs::read_to_string(c.dir.path().join("asked")).unwrap().lines().filter(looks).count();
+        let before = asked();
+        assert!(c.follow(Ask::Check { id: f.id.clone() }).await.unwrap_err().to_string().contains("is paused"));
+        c.store.modify_follow(&f.id, |f| (f.due, f.error) = (now() - 9, "refused".into())).unwrap();
+        c.look_again_where_refused();
+        c.follow_now().await;
+        assert_eq!(asked(), before);
+        c.follow(Ask::Check { id: String::new() }).await.unwrap();
+        assert_eq!(asked(), before + 1, "only the other one");
+
+        // Neither a restart nor resuming everything else changes that, but
+        // the one that the user had paused belongs to it from then on.
+        c.store.modify_job(&running.id, |j| j.status = JobStatus::Active).unwrap();
+        c.resume_interrupted();
+        assert_eq!(state(&c, &running.id), (JobStatus::Paused, true));
+        c.resume_all().unwrap();
+        for j in &jobs {
+            assert_eq!(state(&c, &j.id), (JobStatus::Paused, true));
+        }
+        // One that's asked for comes anyway.
+        c.follow(Ask::Download { id: f.id.clone(), video: "3".into() }).await.unwrap();
+        assert!(!state(&c, &jobs[1].id).1 && state(&c, &jobs[1].id).0 != JobStatus::Paused);
+
+        c.follow(Ask::Pause { id: String::new() }).await.unwrap();
+        assert!(c.follow(Ask::List).await.unwrap().iter().all(|f| f.paused > 0));
+        assert!(c.follow(Ask::Pause { id: other.id.clone() }).await.unwrap().is_empty(), "it is already");
+        // What's left of it stays as it is without the channel.
+        c.follow(Ask::Remove { id: f.id }).await.unwrap();
+        assert_eq!(state(&c, &jobs[2].id), (JobStatus::Paused, false));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn goes_on_from_where_it_was_paused() {
+        let c = Channel::new().await;
+        c.has("1");
+        let f = c.start(|a| a.link = "http://localhost:9/@k".into()).await;
+        c.has("2 1");
+        c.check(&f.id).await;
+        let j = c.store.queued_jobs().unwrap().remove(0);
+        c.store.modify_job(&j.id, |j| j.bytes_done = 7).unwrap();
+        c.follow(Ask::Pause { id: f.id.clone() }).await.unwrap();
+        // More than a look usually goes back.
+        let many: Vec<String> = (1..=40).rev().map(|v| v.to_string()).collect();
+        c.has(&many.join(" "));
+        c.follow(Ask::Resume { id: f.id.clone(), from_now: false }).await.unwrap();
+        c.follow_now().await;
+        let found = c.queued();
+        assert_eq!((found.len(), found[0].as_str(), found[38].as_str()), (39, "2", "40"));
+        let same = c.store.job(&j.id).unwrap();
+        assert_eq!((same.bytes_done, same.options.held), (7, false), "it isn't begun anew");
+        assert_eq!(c.store.follow(&f.id).unwrap().pause, Default::default());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn goes_on_from_now() {
+        let c = Channel::new().await;
+        c.has("1");
+        let f = c.start(|_| ()).await;
+        c.has("2 1");
+        c.check(&f.id).await;
+        c.follow(Ask::Pause { id: f.id.clone() }).await.unwrap();
+        c.has("4 3 2 1");
+        // It counts from then although the site can't be asked just now.
+        fs::write(c.dir.path().join("down"), "").unwrap();
+        c.follow(Ask::Resume { id: f.id.clone(), from_now: true }).await.unwrap();
+        c.follow_now().await;
+        fs::remove_file(c.dir.path().join("down")).unwrap();
+        let v = c.check(&f.id).await;
+        assert_eq!((v.error.as_str(), c.queued()), ("", vec!["2".to_string()]), "what it had begun");
+        let listed: Vec<_> = v.videos.iter().map(|v| (v.id.as_str(), v.new)).collect();
+        assert_eq!(listed, [("4", false), ("3", false), ("2", true)]);
+        c.follow(Ask::Download { id: f.id.clone(), video: "3".into() }).await.unwrap();
+        c.has("5 4 3 2 1");
+        assert_eq!((c.check(&f.id).await.new, c.queued()), (2, vec!["2".to_string(), "3".into(), "5".into()]));
     }
 }

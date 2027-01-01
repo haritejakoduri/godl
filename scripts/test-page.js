@@ -389,6 +389,78 @@ const tests = {
     await p.context().close();
   },
 
+  // Telegram itself is only made up here.
+  async 'Telegram is connected, and sent to'() {
+    const p = await open('#settings'), asked = [], look = async (name) => { if (process.env.LOOK) { await wait(400); await p.screenshot({ path: path.join(process.env.LOOK, name + '.png') }); } };
+    let now = { state: 'off' };
+    await p.route('**/api/telegram**', async (r) => {
+      const q = r.request(), to = q.method() + ' ' + new URL(q.url()).pathname.replace('/api/telegram', '');
+      if (q.method() !== 'GET') asked.push([to, q.postDataJSON()]);
+      if (to === 'POST /connect') now = { state: 'code', bot: 'my_godl_bot', code: '7K2M-QX4D' };
+      if (to === 'DELETE /code' || to === 'DELETE ') now = { state: 'off' };
+      await r.fulfill({ json: now });
+    });
+    const card = p.locator('section[aria-labelledby=h-telegram]');
+    await p.evaluate(() => askTelegram());
+    await p.click('#tg-form .cta');
+    assert.match(await p.textContent('#tg-msg'), /token/);
+    await card.scrollIntoViewIfNeeded();
+    await look('tg-form');
+    await p.fill('#tg-token', '123:abc'); await p.fill('#tg-id', '12345'); await p.fill('#tg-hash', 'abcdef');
+    await p.click('#tg-form .cta');
+    await p.waitForSelector('#tg-code output');
+    assert.deepStrictEqual(asked.pop(), ['POST /connect', { token: '123:abc', api_id: '12345', api_hash: 'abcdef' }]);
+    assert.deepStrictEqual(await p.evaluate(() => [$('tg-token').value, $('tg-hash').value, $('tg-form').hidden]), ['', '', true]);
+    await look('tg-code');
+    now = { state: 'on', bot: 'my_godl_bot', chat: 'My videos', waiting: 2, error: '' };
+    await p.waitForSelector('#tg-to');
+    assert.match(await card.innerText(), /@my_godl_bot posts in My videos/);
+    // What's sent, and what goes then, each in a menu.
+    for (const [id, key, says, is] of [['tg-which', 'telegram_send', 'Everything', 'all'], ['tg-delete', 'telegram_delete', 'Only from channels you follow', 'followed']]) {
+      await p.click('#' + id);
+      await p.locator('#menu button', { hasText: says }).click();
+      await p.waitForFunction(([k, v]) => state.info.settings[k] === v, [key, is]);
+      assert.match(await p.textContent('#' + id), new RegExp(says));
+    }
+    await look('tg-on');
+
+    await go(p, '#downloads');
+    await p.evaluate(() => { onFeed.push(() => { TG.on = true; page.classList.add('has-telegram'); }); onFeed[onFeed.length - 1](); });
+    await go(p, '#downloads/' + jobs.film);
+    await p.waitForSelector('#d-telegram .line');
+    await p.click('#d-telegram .line');
+    await wait(200);
+    assert.deepStrictEqual(asked.pop(), ['POST /send', { ids: [jobs.film] }]);
+    const says = await p.evaluate((id) => {
+      const j = state.jobs.get(id), all = [{ state: 'waiting' }, { state: 'sending', done: 43, total: 100, speed: 2.6 }, { state: 'sent' }, { state: 'failed', error: 'the bot can’t post there' }];
+      return all.map((telegram) => { const x = Object.assign({}, j, { telegram }); onDetail.forEach((hear) => hear(x)); return [jobLine(x), $('d-telegram').innerText]; });
+    }, jobs.film);
+    const want = [[/^Waits for Telegram$/, /Don’t send it/], [/^To Telegram 43% · 22 s left$/, /Don’t send it/], [/ · In Telegram$/, /Send to Telegram again/], [/^Not in Telegram$/, /The bot can’t post there\./]];
+    want.forEach((w, i) => w.forEach((re, k) => assert.match(says[i][k], re)));
+    await look('tg-detail');
+
+    // Several at once. What isn't here can't be sent.
+    await go(p, '#downloads');
+    await p.evaluate(() => [...state.jobs.keys()].forEach((id) => selectJob(id, true)));
+    await look('tg-bulk');
+    await p.setViewportSize({ width: 360, height: 800 });
+    assert(await p.evaluate(() => [...$('bulk').querySelectorAll('button')].every((b) => b.scrollWidth <= b.clientWidth)), 'the words fit');
+    await look('tg-phone');
+    await p.setViewportSize({ width: 1600, height: 1000 });
+    await p.click('#bulk [data-action=telegram]');
+    await wait(200);
+    const [, { ids }] = asked.pop();
+    assert(ids.includes(jobs.film) && ids.length < await p.evaluate(() => state.jobs.size));
+
+    await go(p, '#settings');
+    await p.click('#tg-off');
+    await p.click('.ask .cta, .ask-acts .cta');
+    await p.waitForSelector('#tg-form');
+    assert.strictEqual(asked.pop()[0], 'DELETE ');
+    await p.evaluate(() => save({ telegram_send: '', telegram_delete: '' }));
+    await p.context().close();
+  },
+
   async 'speed of an old film that’s decoded in the page'() {
     const p = await open(), dir = path.join(root, 'src/webui/libav');
     await p.route('**/libav/1/*', (r) => r.fulfill({

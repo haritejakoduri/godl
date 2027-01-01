@@ -107,6 +107,7 @@ function renderFollowPage() {
   }
   for (const [id, on] of [['follow-paused', one && f.paused], ['follow-videos', one && f.videos.length], ['follow-set', one], ['follow-all', !one && F.all.length], ['follow-none', !one && !F.all.length], ['follow-import', !one]]) $(id).hidden = !on;
   if (one) return renderFollowed(f);
+  $('follow-get').hidden = true;
   $('follow-note').textContent = !F.all.length ? '' : F.looking ? 'Looking for new videos' + (F.looking.of > 1 ? ', ' + F.looking.at + ' of ' + F.looking.of : '') + '…'
     : !going().length ? 'While they’re paused, godl doesn’t look for new videos.'
     : 'godl looks for new videos ' + everyHours(state.info.settings.follow_hours) + (onIphone() ? ', while it’s open' : '') + '. What was there before you followed is left alone.';
@@ -126,10 +127,16 @@ function renderFollowed(f) {
     $('follow-paused').querySelector('span').textContent = pausedSince(f);
     $('follow-paused').querySelector('small').textContent = f.rss ? 'godl doesn’t look for what’s new.' : 'godl doesn’t look for new videos.';
   }
+  // Those that wait for the user's word.
+  const wait = unchosen(f);
+  $('follow-get').hidden = !wait;
+  $('follow-get').textContent = wait === 1 ? 'Download the new one' : 'Download all ' + wait + ' new';
   $('follow-auto').checked = f.auto;
   $('follow-auto').parentNode.querySelector('b').firstChild.data = f.rss ? 'Download what’s new' : 'Download new videos';
   $('follow-auto').parentNode.querySelector('small').textContent = f.auto ? '' : 'They’re only listed here.';
   $('follow-tell').checked = f.tell;
+  $('follow-telegram').checked = f.telegram;
+  $('follow-telegram').parentNode.querySelector('small').textContent = state.info.settings.telegram_send === 'none' ? 'The settings say that nothing is sent by itself.' : '';
   $('follow-quality').hidden = f.rss;
   $('follow-quality').querySelector('em').textContent = qualityOf(f);
   for (const [id, is] of [['follow-with', f.with], ['follow-without', f.without]]) { $(id).hidden = !f.rss; $(id).querySelector('em').textContent = is || (id === 'follow-with' ? 'Any' : 'None'); }
@@ -161,11 +168,15 @@ function renderFollowed(f) {
   if (had >= 0 && list.children[had]) (list.children[had].querySelector('.rb') || list.children[had].querySelector('.x')).focus({ preventScroll: true });
 }
 
-// Those seen once on its page aren't new the next time.
+// How many are only listed, and new.
+const unchosen = (f) => (f.auto ? 0 : f.videos.filter((v) => v.new && !state.jobs.has(v.job)).length);
+
+// Those seen once on its page aren't new the next time, unless they wait to be
+// chosen.
 function leaveFollowed() {
   const f = followOf(F.shown);
   F.shown = '';
-  if (f && f.new) followDo({ do: 'seen', id: f.id });
+  if (f && f.new && !unchosen(f)) followDo({ do: 'seen', id: f.id });
 }
 
 addPage('watch', 'follow', {
@@ -186,6 +197,7 @@ function followMenu(by, id) {
   openMenu(by, [
     f.paused ? { text: 'Resume', icon: 'play', do: () => resumeFollow([f]) } : { text: 'Look for new videos now', icon: 'retry', do: () => lookNow([f]) },
     !f.paused && { text: 'Pause', icon: 'pause', do: () => pauseFollow(f) },
+    unchosen(f) > 0 && { text: 'None of the new ones', icon: 'check', do: () => followDo({ do: 'seen', id }) },
     { text: 'Open its page', icon: 'open', now: true, do: () => window.open(f.link, '_blank', 'noopener') },
     null,
     { text: 'Stop following', icon: 'close', bad: true, do: () => unfollow(f) },
@@ -269,8 +281,10 @@ async function unfollow(f) {
 }
 
 const setFollow = (to) => followDo(Object.assign({ do: 'change', id: F.shown }, to));
+$('follow-get').addEventListener('click', () => followDo({ do: 'download', id: F.shown }));
 $('follow-auto').addEventListener('change', (e) => setFollow({ auto: e.target.checked }));
 $('follow-tell').addEventListener('change', (e) => setFollow({ tell: e.target.checked }));
+$('follow-telegram').addEventListener('change', (e) => setFollow({ telegram: e.target.checked }));
 $('follow-quality').addEventListener('click', (e) => {
   const f = followOf(F.shown);
   openMenu(e.currentTarget, state.info.presets.map((p) => ({ text: QUALITY[p.name] || p.name, on: p.name === f.quality, do: () => setFollow({ format: p.format }) })));

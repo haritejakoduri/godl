@@ -285,8 +285,13 @@ async fn a_followed_playlists_songs_go_with_the_rest() {
     let rig = singer().await;
     rig.lists("PL1", "Mix", &["a"]);
     rig.sings(MIX, |_| {}).await;
-    let add =
-        Add { link: MIX.into(), output: rig.out("").display().to_string(), format: social::AUDIO.into(), auto: true, ..Default::default() };
+    let add = Add {
+        link: MIX.into(),
+        output: rig.out("").display().to_string(),
+        format: social::AUDIO.into(),
+        auto: Some(true),
+        ..Default::default()
+    };
     let f = rig.follow(Ask::Add(Box::new(add))).await.unwrap().remove(0);
     assert!(f.playlist);
     rig.follow_now().await;

@@ -367,6 +367,19 @@ godl follow pause &lt;name&gt; <span class="c"># or all, without a name</span>
 godl follow resume &lt;name&gt; --from-now
 godl follow remove &lt;name&gt; <span class="c"># its videos stay</span></pre></div>
 <p>What you’ve had before isn’t downloaded again by itself. If you add it once more, godl says when that was, and does as you ask.</p>
+<h3 id="telegram">Watch them anywhere, in Telegram</h3>
+<p>A bot of your own can send finished downloads to a private channel of yours, or to your chat with it. Then you watch them wherever you have Telegram, up to 2 GB a file. You set it up once:</p>
+<ol>
+<li>In Telegram, send <code>/newbot</code> to <a href="https://t.me/BotFather">@BotFather</a>. It gives you the <b>Bot token</b>.</li>
+<li>Sign in at <a href="https://my.telegram.org">my.telegram.org</a> and open “API development tools”. It gives you an <b>API ID</b> and an <b>API hash</b>, for free.</li>
+<li>Make a private channel, and add your bot as an admin that may post messages.</li>
+<li>Type the three in under <b>Settings</b>, <b>Telegram</b>. godl shows a code: post it in the channel. Or send it to the bot, to have files in your chat with it.</li>
+</ol>
+<p><b>Send by itself</b> says what goes there without being asked: only what’s from channels you follow, everything, or nothing. A channel can be left out on its own page. Whatever is here already has <b>Send to Telegram</b> when you open it, and when you select several. <b>Delete here once it’s sent</b> can then make room: for what’s from channels you follow, or for all that was sent by itself. What you send by hand stays.</p>
+<p>Videos in H.264 up to 1080p play on about any phone; larger ones from YouTube not on every one. Telegram keeps what you send under its rules, without end-to-end encryption.</p>
+<div class="term"><pre>godl telegram connect
+godl telegram send &lt;job id&gt;
+godl follow set &lt;name&gt; --telegram no <span class="c"># leave one out</span></pre></div>
 <h3>Podcasts and other feeds</h3>
 <p>Paste the link of a podcast’s feed, or of a page that has one, and press <b>Follow</b>. New episodes then come like a channel’s videos, and a feed of torrents works the same. <b>Only names with</b> and <b>No names with</b> pick by words. This also works on an iPhone, while godl is open.</p>
 <h3>Bring your channels from YouTube</h3>
@@ -624,6 +637,7 @@ godl web --off</pre></div>
 <div><dt><kbd>a</kbd></dt><dd>Add a download. You can also just paste its link, or many at once.</dd></div>
 <div><dt><kbd>e</kbd> <kbd>l</kbd></dt><dd>Rename it, or give it a new link.</dd></div>
 <div><dt><kbd>K</kbd> <kbd>J</kbd></dt><dd>Up or down the queue.</dd></div>
+<div><dt><kbd>S</kbd></dt><dd>Send it to <a href="#telegram">Telegram</a>, or don’t after all.</dd></div>
 <div><dt><kbd>z</kbd></dt><dd>Sleep or shut down when everything is done.</dd></div>
 <div><dt><kbd>d</kbd> <kbd>D</kbd></dt><dd>Remove it, or its files too. Both ask first.</dd></div>
 <div><dt><kbd>x</kbd> <kbd>R</kbd></dt><dd>Cancel it, or start it over.</dd></div>
@@ -678,6 +692,8 @@ godl web --off</pre></div>
 <div><dt><b>How much was downloaded</b></dt><dd>By week and by month. It’s counted on your own device and sent to nobody.</dd></div>
 <div><dt><b>Unpack ZIP, RAR and 7z</b></dt><dd>Into a folder beside the archive. One that needs a password is tried with your <b>Archive passwords</b>. If none fits, open the download and type it there. With <b>Delete the archive afterwards</b> only what was in it stays.</dd></div>
 <div><dt><b>Sort into folders</b></dt><dd>Videos, music, pictures, documents, apps and archives each go in their own. <b>Choose the folders</b> says which. A folder you pick for a download goes before that.</dd></div>
+<div><dt><b>Download new videos</b></dt><dd>Of the channels and playlists you follow. Off, godl tells you when there’s a new one, and you choose what to download. It’s for all of them; each can then be set otherwise on its own page.</dd></div>
+<div><dt><b>Telegram</b></dt><dd>Your own bot sends downloads to your private channel: see <a href="#telegram">Watch them anywhere, in Telegram</a>. Off until you connect it.</dd></div>
 <div><dt><b>Look up names online</b></dt><dd>Posters and episode names for the <a href="#library">library</a>. The names of your films and series are sent to TVmaze, and to TMDB once you give godl your own free key from there. It’s off until you turn it on.</dd></div>
 <div><dt><b>Proxy</b></dt><dd>An HTTP or SOCKS5 proxy, such as <code>socks5://name:password@host:1080</code>, for everything or only for the sites you name. <b>Try it</b> says whether it works. What’s at home never goes through it. Torrents only go through SOCKS5; with another kind they wait.</dd></div>
 <div><dt><b>Go easy on video sites</b></dt><dd>So that YouTube and others don’t block you: a few videos at once from each, a short break between them, and only so many in an hour. The rest waits and goes on by itself. One you start by hand doesn’t wait.</dd></div>

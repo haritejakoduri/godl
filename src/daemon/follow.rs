@@ -235,6 +235,13 @@ impl Daemon {
             Ask::Download { id, video } => {
                 let f = self.store.follow(&id)?;
                 let all = self.store.follow_videos(&id, SHOWN)?;
+                if video.is_empty() {
+                    for v in all.iter().rev().filter(|v| v.seen == Seen::New && self.store.job(&v.job).is_err()) {
+                        self.download_video(&f, v).await?;
+                    }
+                    self.follower.changed();
+                    return Ok(vec![self.follow_view(f)?]);
+                }
                 let v = all.iter().find(|v| v.id == video).context("that video isn't in the list any more")?;
                 match self.store.job(&v.job) {
                     Ok(j) if j.options.held && j.status == JobStatus::Paused => drop(self.resume(&j.id)?),
@@ -289,6 +296,7 @@ impl Daemon {
             format: f.format,
             keep: f.keep,
             tell: f.tell,
+            telegram: f.telegram,
             output: f.output,
             checked: f.checked,
             due: f.due,
@@ -342,10 +350,11 @@ impl Daemon {
             link: l.link,
             name: l.name,
             playlist: l.playlist,
-            auto: a.auto,
+            auto: a.auto.unwrap_or_else(|| self.settings().follow_auto),
             format: a.format,
             keep: a.keep,
             tell: a.tell,
+            telegram: true,
             output,
             options: JobOptions { headers, cookies_file, cookies_from_browser, ..Default::default() },
             created: now(),
@@ -374,6 +383,7 @@ impl Daemon {
             f.auto = to.auto.unwrap_or(f.auto);
             f.keep = to.keep.unwrap_or(f.keep);
             f.tell = to.tell.unwrap_or(f.tell);
+            f.telegram = to.telegram.unwrap_or(f.telegram);
             if let Some(format) = to.format {
                 f.format = format;
             }
@@ -439,6 +449,16 @@ impl Daemon {
     /// In seconds, how often each is looked at.
     pub(super) fn follow_every(&self) -> i64 {
         self.settings.read().unwrap().follow_hours.clamp(1, 24) * HOUR
+    }
+
+    /// The setting was changed, which is for all channels and playlists. Each
+    /// can be set otherwise after that. Feeds are always set by themselves.
+    pub(super) fn follow_all_so(&self, auto: bool) -> Result<()> {
+        for f in self.store.follows()?.iter().filter(|f| !f.feed.rss && f.auto != auto) {
+            self.store.modify_follow(&f.id, |f| f.auto = auto)?;
+        }
+        self.follower.changed();
+        Ok(())
     }
 
     /// How often to look may have changed.
@@ -808,7 +828,7 @@ impl Daemon {
             let paths: HashSet<_> = files_of(j).into_iter().collect();
             let shared = all.iter().any(|o| o.id != j.id && files_of(o).iter().any(|p| paths.contains(p)));
             let moved = !disk::wait(|| paths.iter().any(|p| p.exists()));
-            if !(shared || moved || being_watched(j)) {
+            if !(shared || moved || being_watched(j) || super::telegram::is_to_go(j)) {
                 crate::log!("{}: deleting {} to keep {}", f.name, j.name(), f.keep);
                 self.remove(&j.id, true).await?;
             }
@@ -891,7 +911,7 @@ async fn add(State(d): This, Input(f): Input<Form>) -> Reply {
     let reqs = d.requests(form).await.or_status(StatusCode::BAD_REQUEST)?;
     let Some(r) = reqs.into_iter().next() else { return Err(anyhow!("paste a link")).or_status(StatusCode::BAD_REQUEST) };
     let output = if output.is_empty() { output } else { r.output };
-    let (auto, tell) = (f.auto.unwrap_or(true), f.tell.unwrap_or(true));
+    let (auto, tell) = (f.auto, f.tell.unwrap_or(true));
     let add =
         Add { link: r.source, auto, format: r.format, keep: f.keep, tell, output, options: r.options, with: f.with, without: f.without };
     answer(&d, Ask::Add(Box::new(add))).await
@@ -1057,7 +1077,7 @@ echo ']}'
     async fn only_listed_until_asked_for() {
         let c = Channel::new().await;
         c.has("1");
-        let f = c.start(|a| a.auto = false).await;
+        let f = c.start(|a| a.auto = Some(false)).await;
         c.has("3 2 1");
         assert_eq!((c.check(&f.id).await.new, c.queued().len()), (2, 0));
         let v = c.follow(Ask::Download { id: f.id.clone(), video: "2".into() }).await.unwrap().remove(0);
@@ -1066,6 +1086,32 @@ echo ']}'
         assert_eq!(c.queued().len(), 1, "twice");
         assert_eq!(c.follow(Ask::Seen { id: f.id.clone() }).await.unwrap()[0].new, 0);
         assert!(c.follow(Ask::Download { id: f.id, video: "1".into() }).await.is_ok(), "one from before");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_setting_is_for_all_until_one_is_changed() {
+        let c = Channel::new().await;
+        c.has("1");
+        let f = c.start(|_| ()).await;
+        let auto = async |on| c.apply_settings(Settings { follow_auto: on, ..c.settings() }).await.unwrap();
+        let is = || c.store.follow(&f.id).unwrap().auto;
+        assert!(is());
+        let feed = Follow { id: "p".into(), auto: true, feed: Feed { rss: true, ..Default::default() }, ..Default::default() };
+        c.store.save_follow(&feed).unwrap();
+        auto(false).await;
+        assert!(!is() && c.store.follow("p").unwrap().auto, "a podcast is set by itself");
+        c.has("3 2 1");
+        assert_eq!((c.check(&f.id).await.new, c.queued().len()), (2, 0));
+        // All of them at once, and no one twice.
+        for _ in 0..2 {
+            c.follow(Ask::Download { id: f.id.clone(), video: String::new() }).await.unwrap();
+            assert_eq!(c.queued(), ["2", "3"]);
+        }
+        c.change(&f.id, Change { auto: Some(true), ..Default::default() }).await;
+        c.apply_settings(Settings { follow_hours: 5, ..c.settings() }).await.unwrap();
+        assert!(is(), "another setting leaves it");
+        c.store.delete_follow(&f.id).unwrap();
+        assert!(!c.start(|_| ()).await.auto, "as the settings have it");
     }
 
     #[tokio::test(flavor = "multi_thread")]

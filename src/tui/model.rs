@@ -44,7 +44,7 @@ use crate::{
     },
     folders::Whole,
     format, jobreq, refusal,
-    store::{JobStatus, JobType},
+    store::{JobStatus, JobType, SendState},
     summary::Summary,
 };
 
@@ -931,6 +931,18 @@ impl Model {
                 let body = serde_json::json!({ "ids": [id], "action": "retry-missing" });
                 return Some(Web::post("/api/jobs/action", body, |m, r| m.acted(r, "Trying them again")));
             }
+            KeyCode::Char('S') => {
+                let waits = |v: &&JobView| v.job.options.telegram.as_ref().is_some_and(|s| s.state == SendState::Waiting);
+                if !self.also.telegram {
+                    self.say("Connect Telegram first: press 6, then choose Telegram.");
+                    return None;
+                }
+                let (path, said) = if views.iter().all(waits) { ("stop", "It isn’t sent") } else { ("send", "On its way to Telegram") };
+                let ids: Vec<&String> = views.iter().map(|v| &v.job.id).collect();
+                let body = serde_json::json!({ "ids": ids });
+                self.selected.clear();
+                return Some(Web::post(format!("/api/telegram/{path}"), body, move |m, r| m.done(r, said)));
+            }
             KeyCode::Char('C') => {
                 let v = one.filter(|v| words::play(&v.job).is_some() && v.job.status.finished())?;
                 return self.on_tv(v.job.id.clone(), None, v.job.name());
@@ -1030,6 +1042,7 @@ impl Model {
                 items.push(Item::press(key('r'), "Resume").beside(of(paused)));
             }
             items.extend([
+                Item::press(key('S'), "Send them to Telegram"),
                 Item::press(key('c'), "Copy their links"),
                 Item::press(key('d'), "Remove"),
                 Item::press(key('D'), "Remove with their files"),
@@ -1043,6 +1056,10 @@ impl Model {
         items.extend(words::play(j).map(|does| Item::press(key('o'), capital(does))));
         if here && words::play(j) == Some("watch") {
             items.push(Item::press(key('C'), "Play on a TV"));
+        }
+        if here {
+            let waits = j.options.telegram.as_ref().is_some_and(|s| s.state == SendState::Waiting);
+            items.push(Item::press(key('S'), if waits { "Don’t send it to Telegram" } else { "Send to Telegram" }));
         }
         if !j.options.missing.is_empty() {
             items.push(Item::press(key('M'), "Try what’s missing again"));

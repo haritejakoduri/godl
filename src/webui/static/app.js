@@ -913,6 +913,11 @@ function whyFailed(j, brief) {
 // What's said of one below its name: in one line on a phone, and beside the
 // columns on a computer.
 function jobLine(j, wide) {
+  const sent = inTelegram(j);
+  if (!sent || !isHere(j)) return ownLine(j, wide);
+  return j.telegram.state === 'sent' ? joined([ownLine(j, wide), sent]) : sent;
+}
+function ownLine(j, wide) {
   switch (j.status) {
     case 'active':
       if (busy(j)) return busy(j);
@@ -1291,6 +1296,7 @@ const FITS = {
   resume: (j) => j.status === 'paused' || j.status === 'failed',
   retry: (j) => j.status === 'failed' || j.status === 'canceled',
   cancel: (j) => !over(j),
+  telegram: (j) => isHere(j) && !(j.telegram && /^(waiting|sending)$/.test(j.telegram.state)),
   remove: () => true,
 };
 function fitting(action) {
@@ -1322,6 +1328,7 @@ $('bulk').addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   const jobs = fitting(b.dataset.action);
+  if (b.dataset.action === 'telegram') { if (await toTelegram(jobs.map((j) => j.id))) closeLayer(); return; }
   if (await jobAction(jobs.map((j) => j.id), b.dataset.action)) closeLayer();
 });
 
@@ -2842,6 +2849,8 @@ function fillSettings() {
   $('s-sort').checked = s.sort;
   $('to-folders').hidden = !s.sort;
   renderKinds();
+  $('s-auto').checked = s.follow_auto;
+  $('s-auto-says').textContent = s.follow_auto ? 'By themselves, of all you follow' : 'godl tells you, and you choose';
   $('s-follow').value = s.follow_hours;
   showHours();
   $('s-gentle').checked = s.site_gentle;
@@ -2894,7 +2903,7 @@ let saving = Promise.resolve();
 function save(change) {
   saving = saving.then(async () => {
     const s = state.info.settings, body = { webui_password: '', torbox_api_key: '', torbox_key_clear: false };
-    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'download_dir', 'sign_in_with', 'site_gentle', 'site_at_once', 'site_gap', 'site_hourly', 'hours_days', 'slow_on', 'slow_from', 'slow_to', 'slow_days', 'slow_rate', 'proxy_sites', 'min_free', 'clean_on', 'clean_days', 'look_up_names', 'save_lyrics', 'sponsors', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
+    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'follow_auto', 'download_dir', 'sign_in_with', 'site_gentle', 'site_at_once', 'site_gap', 'site_hourly', 'hours_days', 'slow_on', 'slow_from', 'slow_to', 'slow_days', 'slow_rate', 'proxy_sites', 'min_free', 'clean_on', 'clean_days', 'look_up_names', 'save_lyrics', 'sponsors', 'telegram_send', 'telegram_delete', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
     state.info.settings = await api('PUT', 'api/settings', Object.assign(body, change));
     if (change.download_dir !== undefined) await downloadsMoved();
   });
@@ -2931,6 +2940,7 @@ $('s-rate').max = LIMITS.length;
 $('s-rate').addEventListener('input', () => showLimit());
 $('s-rate').addEventListener('change', () => keep({ global_rate_limit: LIMITS[$('s-rate').value] || '' }));
 $('s-follow').addEventListener('input', showHours);
+$('s-auto').addEventListener('change', (e) => keep({ follow_auto: e.target.checked }));
 $('s-follow').addEventListener('change', () => keep({ follow_hours: +$('s-follow').value }));
 for (const g of GENTLE) {
   $(g.id).max = g.steps.length - 1;

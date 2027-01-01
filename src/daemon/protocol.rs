@@ -171,6 +171,9 @@ pub struct JobView {
     /// Wi-Fi and -2 once its drive is back. The phase says it in words.
     #[serde(default)]
     pub due: i64,
+    /// How much of a file of its is at Telegram, while it's sent there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sending: Option<super::telegram::Progress>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

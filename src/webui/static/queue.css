@@ -10,8 +10,8 @@
 @media (max-width: 359px) { .dl > .up { display: none; } }
 
 .lines { margin-top: 12px; }
-#d-does .line { min-height: 56px; }
-#d-does .line .i { flex: none; margin-left: 12px; color: var(--go); }
+#d-does .line, #d-telegram .line { min-height: 56px; }
+#d-does .line .i, #d-telegram .line .i { flex: none; margin-left: 12px; color: var(--go); }
 
 #when-done { padding: 14px 18px; }
 #when-done h2 { padding: 0 0 10px; }

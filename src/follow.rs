@@ -62,9 +62,11 @@ pub enum Ask {
     Seen {
         id: String,
     },
-    /// Downloads one that's only listed.
+    /// Downloads one that's only listed, or without a video's ID all that are
+    /// new.
     Download {
         id: String,
+        #[serde(default)]
         video: String,
     },
     /// Keeps one from being deleted to make room, or no longer.
@@ -80,7 +82,8 @@ pub enum Ask {
 pub struct Add {
     /// To the channel, the playlist, or a video of the channel's.
     pub link: String,
-    pub auto: bool,
+    /// Without an answer it goes by the settings.
+    pub auto: Option<bool>,
     pub format: String,
     pub keep: i64,
     pub tell: bool,
@@ -131,7 +134,7 @@ impl Default for Add {
     fn default() -> Self {
         let none = String::new;
         let (options, with, without) = Default::default();
-        Self { link: none(), auto: true, format: none(), keep: 0, tell: true, output: none(), options, with, without }
+        Self { link: none(), auto: None, format: none(), keep: 0, tell: true, output: none(), options, with, without }
     }
 }
 
@@ -150,6 +153,9 @@ pub struct Change {
     /// Where its videos go. Empty is where downloads go anyway.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// Whether they may go to the user's Telegram by themselves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub with: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -176,6 +182,8 @@ pub struct View {
     pub format: String,
     pub keep: i64,
     pub tell: bool,
+    /// Whether they may go to the user's Telegram by themselves.
+    pub telegram: bool,
     /// The folder its videos go to, or "" for where downloads go anyway.
     pub output: String,
     /// The last time it was looked at, and the next, in Unix time.

@@ -85,6 +85,12 @@ impl Daemon {
         if !["", sponsor::SKIP, sponsor::CUT].contains(&s.sponsors.as_str()) {
             bail!("sponsor parts can be skipped or cut out, and not {:?}", s.sponsors);
         }
+        if !["", "followed", "all"].contains(&s.telegram_delete.as_str()) {
+            bail!("what was sent to Telegram is deleted here if it's all, followed or nothing, and not {:?}", s.telegram_delete);
+        }
+        if !["", "all", "none"].contains(&s.telegram_send.as_str()) {
+            bail!("all downloads go to Telegram, none, or those of followed channels, and not {:?}", s.telegram_send);
+        }
         self.check_folders(&mut s)?;
         web::validate(&s)?;
         self.check_torbox_key(&mut s).await?;
@@ -101,7 +107,11 @@ impl Daemon {
         let peers = self.torrents.peers();
         let opens = !s.archive_passwords.is_empty() && s.archive_passwords != self.settings.read().unwrap().archive_passwords;
         let signed_in = !s.sign_in_with.is_empty() && s.sign_in_with != self.settings.read().unwrap().sign_in_with;
+        let auto = (s.follow_auto != self.settings().follow_auto).then_some(s.follow_auto);
         self.adopt_settings(s.clone());
+        if let Some(auto) = auto {
+            self.follow_all_so(auto)?;
+        }
         if opens {
             self.unlock_all();
         }

@@ -192,6 +192,7 @@ mod tests {
             phase: String::new(),
             retry_in,
             due: 0,
+            sending: None,
         }
     }
 

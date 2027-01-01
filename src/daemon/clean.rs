@@ -115,6 +115,7 @@ impl Daemon {
             || all.iter().any(|o| o.id != j.id && files::roots(o).iter().any(|r| own.iter().any(|p| r.starts_with(p) || p.starts_with(r))));
         own.is_empty()
             || being_watched(j)
+            || super::telegram::is_to_go(j)
             || on_tv
             || self.devices.busy()
             || disk::wait(|| own.iter().any(|p| !p.exists() || shared.as_ref().is_some_and(|s| folders::real(p).starts_with(s))))

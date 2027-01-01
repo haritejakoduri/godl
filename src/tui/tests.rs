@@ -38,7 +38,7 @@ use crate::{
 pub fn job(id: &str, status: JobStatus) -> JobView {
     let mut job = Job::new(id.into(), JobType::Url, format!("https://example.com/{id}"), format!("/d/{id}.bin"));
     job.status = status;
-    JobView { job, speed_bps: 0.0, eta_seconds: -1, upload_bps: 0.0, ratio: 0.0, phase: String::new(), retry_in: 0, due: 0 }
+    JobView { job, speed_bps: 0.0, eta_seconds: -1, upload_bps: 0.0, ratio: 0.0, phase: String::new(), retry_in: 0, due: 0, sending: None }
 }
 
 fn torrent(id: &str) -> JobView {

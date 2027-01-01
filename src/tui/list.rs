@@ -35,6 +35,7 @@ pub const KEYS: &[Key] = &[
     ("O  c", "Open its folder, copy its link"),
     ("K  J", "Up or down the queue"),
     ("x  R", "Cancel it, start it over"),
+    ("S", "Send it to Telegram, or don’t after all"),
     ("A", "Try all again that a video site refused"),
     ("z", "Sleep or shut down when everything is done"),
     ("/", "Show only those with this in their name"),
@@ -290,6 +291,16 @@ pub fn fact(name: &str, value: impl Into<String>) -> Line<'static> {
     vec![dim(format!("{name:9} ")), Span::from(value.into())].into()
 }
 
+/// How far it is on its way to Telegram, or why it isn't there.
+pub fn in_telegram(v: &JobView) -> Option<Line<'static>> {
+    let why = v.job.options.telegram.as_ref().map(|s| s.error.clone()).filter(|e| !e.is_empty());
+    let said = words::telegram(v)?;
+    Some(match why {
+        Some(why) => bad(format!("{}: {why}", words::capital(&said))).into(),
+        None => fact("telegram", said.trim_start_matches("↑ Telegram ").trim_start_matches("↑ ").trim_end_matches(" Telegram").to_string()),
+    })
+}
+
 fn about(v: &JobView, wide: bool) -> Vec<Line<'static>> {
     let j = &v.job;
     let mut lines = vec![bold(j.name()).into()];
@@ -307,6 +318,7 @@ fn about(v: &JobView, wide: bool) -> Vec<Line<'static>> {
     if !so_far.is_empty() {
         lines.push(fact(if j.status.finished() { "size" } else { "so far" }, so_far));
     }
+    lines.extend(in_telegram(v));
     match j.status {
         JobStatus::Failed => lines.push(bad(words::why(v, false)).into()),
         JobStatus::Queued => lines.push(soft(words::waiting(v)).into()),

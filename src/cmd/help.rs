@@ -328,6 +328,19 @@ Nothing is done without --all or --only. --all follows every channel;
 a playlist is only downloaded if --only names it. Of the channels only
 new videos are downloaded."#;
 
+pub const TELEGRAM: &str = r#"Sends what you download to your own Telegram, where you can watch it on
+any device. A bot of yours does that, and posts to a private channel of
+yours or to your chat with it. A file may have up to 2 GB.
+
+  godl telegram connect             # asks for the bot, and says what to do
+  godl telegram connect --again     # the same bot, another channel
+  godl telegram send 1a2b3c4d
+  godl telegram off
+
+Videos of the channels you follow are sent by themselves from then on. In
+the settings that can be everything you download, or nothing, and "godl
+follow set <name> --telegram no" leaves one channel out."#;
+
 pub const BACKUP: &str = r#"Saves godl's settings, the channels you follow, the list of downloads
 with where you left each film, and your saved servers and TV channels to
 one file, for another computer or in case this one breaks. The files you

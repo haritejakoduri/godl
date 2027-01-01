@@ -100,6 +100,7 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .merge(super::find::routes(d.clone()))
         .merge(super::usage::routes(d.clone()))
         .merge(super::sponsors::routes(d.clone()))
+        .merge(super::telegram::routes(d.clone()))
         .merge(super::update::routes(d.clone()))
         .route("/api/proxy/try", post(try_proxy))
         .route("/api/jobs/{id}/unlock", post(unlock))
@@ -154,6 +155,7 @@ pub(super) struct WebSettings {
     sort_folders: BTreeMap<String, String>,
     /// Unset by a page from before there was a choice.
     follow_hours: Option<i64>,
+    follow_auto: Option<bool>,
     download_dir: Option<String>,
     sign_in_with: Option<String>,
     site_gentle: Option<bool>,
@@ -173,6 +175,8 @@ pub(super) struct WebSettings {
     look_up_names: Option<bool>,
     save_lyrics: Option<bool>,
     sponsors: Option<String>,
+    telegram_send: Option<String>,
+    telegram_delete: Option<String>,
     /// These may hold a login: the page learns whether there is one, and
     /// sends another to change it, or "" to be rid of it.
     #[serde(skip_serializing)]
@@ -217,6 +221,7 @@ impl From<Settings> for WebSettings {
             sort: s.sort,
             sort_folders: s.sort_folders,
             follow_hours: Some(s.follow_hours),
+            follow_auto: Some(s.follow_auto),
             download_dir: Some(s.download_dir),
             sign_in_with: Some(s.sign_in_with),
             site_gentle: Some(s.site_gentle),
@@ -236,6 +241,8 @@ impl From<Settings> for WebSettings {
             look_up_names: Some(s.look_up_names),
             save_lyrics: Some(s.save_lyrics),
             sponsors: Some(s.sponsors),
+            telegram_send: Some(s.telegram_send),
+            telegram_delete: Some(s.telegram_delete),
             archive_passwords_set: !s.archive_passwords.is_empty(),
             archive_passwords_count: super::arrive::passwords(&s.archive_passwords).len(),
             film_key_set: !s.film_key.is_empty(),
@@ -274,6 +281,7 @@ impl WebSettings {
         s.sort = self.sort;
         s.sort_folders = self.sort_folders;
         s.follow_hours = self.follow_hours.unwrap_or(s.follow_hours);
+        s.follow_auto = self.follow_auto.unwrap_or(s.follow_auto);
         s.download_dir = self.download_dir.unwrap_or(s.download_dir);
         s.sign_in_with = self.sign_in_with.unwrap_or(s.sign_in_with);
         s.site_gentle = self.site_gentle.unwrap_or(s.site_gentle);
@@ -295,6 +303,8 @@ impl WebSettings {
         s.look_up_names = self.look_up_names.unwrap_or(s.look_up_names);
         s.save_lyrics = self.save_lyrics.unwrap_or(s.save_lyrics);
         s.sponsors = self.sponsors.unwrap_or(s.sponsors);
+        s.telegram_send = self.telegram_send.unwrap_or(s.telegram_send);
+        s.telegram_delete = self.telegram_delete.unwrap_or(s.telegram_delete);
         s.film_key = self.film_key.unwrap_or(s.film_key);
         if self.torbox_key_clear {
             s.torbox_api_key.clear();

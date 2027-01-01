@@ -79,6 +79,33 @@ fn is_false(b: &bool) -> bool {
 pub const VIA_TORBOX: &str = "torbox";
 pub const VIA_P2P: &str = "p2p";
 
+/// A download that goes to the user's Telegram.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sending {
+    pub state: SendState,
+    /// Why it failed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    /// The files that are there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<String>,
+    /// Nobody asked for it: it's sent as the settings say.
+    #[serde(skip_serializing_if = "is_false")]
+    pub auto: bool,
+    /// Since when it's in the queue, in Unix time.
+    pub since: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SendState {
+    #[default]
+    Waiting,
+    Sent,
+    Failed,
+}
+
 /// The less common per-job settings, stored as one JSON column.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -226,6 +253,9 @@ pub struct JobOptions {
     /// The server's own mark of the file's version (url).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub etag: String,
+    /// What became of sending it to the user's Telegram, if it's sent there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram: Option<Sending>,
     /// What's done about a video's sponsor parts, "off", "skip" or "cut",
     /// where that isn't what the settings say (social).
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -494,6 +524,9 @@ pub struct Settings {
     pub sort_folders: BTreeMap<String, String>,
     /// How many hours apart followed channels are looked at, 1 to 24.
     pub follow_hours: i64,
+    /// Whether new videos of channels and playlists are downloaded by
+    /// themselves. Otherwise they're listed, for the user to choose.
+    pub follow_auto: bool,
     /// Where downloads go unless told otherwise. Empty means the usual
     /// folder, see `paths::usual_downloads_dir`.
     pub download_dir: String,
@@ -536,6 +569,12 @@ pub struct Settings {
     /// them, "". A service on the internet says where they are, which learns
     /// something about what's watched.
     pub sponsors: String,
+    /// What goes to the user's Telegram by itself: "all", "none", or "" for
+    /// the videos of followed channels.
+    pub telegram_send: String,
+    /// Which of those are deleted here once they're there: "all", "followed"
+    /// for the videos of followed channels, or "" for none.
+    pub telegram_delete: String,
 }
 
 impl Default for Settings {
@@ -568,6 +607,7 @@ impl Default for Settings {
             sort: false,
             sort_folders: BTreeMap::new(),
             follow_hours: 1,
+            follow_auto: true,
             download_dir: String::new(),
             sign_in_with: String::new(),
             save_lyrics: true,
@@ -590,6 +630,8 @@ impl Default for Settings {
             look_up_names: false,
             film_key: String::new(),
             sponsors: String::new(),
+            telegram_send: String::new(),
+            telegram_delete: String::new(),
         }
     }
 }
@@ -644,7 +686,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 47] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 50] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -672,6 +714,7 @@ impl Settings {
             ("sort", &mut self.sort),
             ("sort_folders", &mut self.sort_folders),
             ("follow_hours", &mut self.follow_hours),
+            ("follow_auto", &mut self.follow_auto),
             ("download_dir", &mut self.download_dir),
             ("sign_in_with", &mut self.sign_in_with),
             ("save_lyrics", &mut self.save_lyrics),
@@ -694,6 +737,8 @@ impl Settings {
             ("look_up_names", &mut self.look_up_names),
             ("film_key", &mut self.film_key),
             ("sponsors", &mut self.sponsors),
+            ("telegram_send", &mut self.telegram_send),
+            ("telegram_delete", &mut self.telegram_delete),
         ]
     }
 }
@@ -1234,6 +1279,7 @@ mod tests {
             show_tray: false,
             sort_folders: [("film".into(), "/films".into())].into(),
             follow_hours: 6,
+            follow_auto: false,
             site_gentle: false,
             site_gap: 30,
             slow_on: true,

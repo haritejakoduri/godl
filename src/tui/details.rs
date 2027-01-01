@@ -26,6 +26,7 @@ pub const KEYS: &[Key] = &[
     ("O  c", "Open its folder, copy its link"),
     ("M", "Try those of a list again that are missing"),
     ("d  D", "Remove it, or its files too"),
+    ("S", "Send it to Telegram, or don’t after all"),
     ("R", "Start it over"),
     ("x", "Choose which files of a torrent to download"),
     ("a  n", "Tick all of them, or none"),
@@ -154,7 +155,7 @@ impl Details {
             }
             // What they do in the list, for this one.
             KeyCode::Char(c @ (' ' | 'x')) if !(asked || tickable && c == 'x') => return Next::Act(code),
-            KeyCode::Char('o' | 'd' | 'D' | 'r' | 'R' | 'e' | 'l' | 'c' | 'O' | 'M' | 'C') => return Next::Act(code),
+            KeyCode::Char('o' | 'd' | 'D' | 'r' | 'R' | 'e' | 'l' | 'c' | 'O' | 'M' | 'C' | 'S') => return Next::Act(code),
             _ => {
                 if let Some(f) = &mut self.files {
                     f.key(code, tickable, usize::from(cx.size.1) / 2);
@@ -224,6 +225,9 @@ impl Details {
                 )));
             }
             page.gap();
+        }
+        if let Some(line) = super::list::in_telegram(v) {
+            page.text(line);
         }
         let mut fact = |name: &str, value: String, more: &'static str| {
             // A magnet link goes on for a page.

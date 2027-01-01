@@ -109,6 +109,16 @@ fn sponsors() -> Vec<(String, String)> {
     [("", "Off"), (sponsor::SKIP, "Skip them"), (sponsor::CUT, "Cut them out")].map(|(v, n)| (v.into(), n.into())).into()
 }
 
+fn sent() -> Vec<(String, String)> {
+    [("all", "Everything"), ("", "Only from channels you follow"), ("none", "Nothing, I choose")].map(|(v, n)| (v.into(), n.into())).into()
+}
+
+fn gone() -> Vec<(String, String)> {
+    [("", "Nothing"), ("followed", "Only from channels you follow"), ("all", "Everything sent by itself")]
+        .map(|(v, n)| (v.into(), n.into()))
+        .into()
+}
+
 const HELP_DAYS: &str = "The days they begin on, such as Mon, Tue, or Every day. 11 PM to 7 AM on Fri goes on into Saturday.";
 const SECRET_HELP: &str = "Never shown. Type a new one, or - to remove it.";
 
@@ -263,6 +273,13 @@ pub const ALL: &[Setting] = &[
     Setting {
         heading: "Channels you follow",
         ..setting(
+            "Download new videos",
+            "By themselves, of all channels and playlists you follow. Off, godl tells you when there’s one, and you choose what to download. It can still be changed for each in Following.",
+            Edit::Toggle(|s| &mut s.follow_auto),
+        )
+    },
+    Setting {
+        ..setting(
             "Look for new videos",
             "Every so many hours: 1 for every hour, 24 for once a day.",
             Edit::Text(|s| s.follow_hours.to_string(), |s, v| whole(v, 1, 24, "a whole number from 1 to 24").map(|n| s.follow_hours = n)),
@@ -397,6 +414,25 @@ pub const ALL: &[Setting] = &[
             |s| if s.webui_port == 0 { DEFAULT_WEBUI_PORT } else { s.webui_port }.to_string(),
             |s, v| whole(v, 1, 65535, "a number from 1 to 65535").map(|n| s.webui_port = n),
         ),
+    ),
+    Setting {
+        heading: "Telegram",
+        empty: "",
+        ..setting(
+            "Telegram",
+            "Sends what you download to your own Telegram, so that you can watch it on any device.",
+            Edit::Open(Part::Telegram),
+        )
+    },
+    setting(
+        "Send by itself",
+        "Once Telegram is connected. Any channel you follow can be left out where you change what it’s followed with.",
+        Edit::Choice(sent, |s| &mut s.telegram_send),
+    ),
+    setting(
+        "Delete here once it’s sent",
+        "What was sent by itself, and only once all of it is there. What you send by hand stays.",
+        Edit::Choice(gone, |s| &mut s.telegram_delete),
     ),
     Setting {
         heading: "TorBox",

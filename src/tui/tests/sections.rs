@@ -475,3 +475,140 @@ fn every_section_fits_any_window() {
         }
     }
 }
+
+// Following.
+
+#[track_caller]
+fn of_follow(e: Option<Effect>) -> crate::follow::Ask {
+    match e {
+        Some(Effect::Call(req, _)) => req.follow.expect("not about those that are followed"),
+        _ => panic!("nothing was asked"),
+    }
+}
+
+#[test]
+fn what_is_new_waits_for_the_user() {
+    use crate::follow::{Ask, View};
+    let mut ui = section("3");
+    let v = View { id: "k".into(), name: "Kitchen Diaries".into(), auto: false, new: 2, ..Default::default() };
+    ui.m.following.heard(Ok(vec![v]));
+    ui.press("\n");
+    assert_eq!(of_follow(ui.press("D")), Ask::Download { id: "k".into(), video: String::new() });
+
+    // A new one goes by the settings, unless it's said.
+    let mut ui = section("3");
+    ui.press("ahttps://youtu.be/a\n");
+    ui.shows("As in the settings");
+    while !ui.current().1.contains("New videos") {
+        ui.press("k");
+    }
+    ui.press("ll");
+    while !ui.current().1.contains(" Follow ") {
+        ui.press("j");
+    }
+    let Ask::Add(a) = of_follow(ui.press("\n")) else { panic!("not followed") };
+    assert_eq!(a.auto, Some(false));
+}
+
+// Telegram.
+
+/// Everything that's asked gets the same answer.
+fn hears(ui: &mut Ui, e: Option<Effect>, v: Value) {
+    match e {
+        Some(Effect::All(all)) => all.into_iter().for_each(|e| hears(ui, Some(e), v.clone())),
+        Some(Effect::Web(w)) => {
+            ui.m.update(Msg::Web(w.then, Ok(v)));
+        }
+        e => {
+            ui.then(e);
+        }
+    }
+}
+
+#[test]
+fn sends_to_telegram_and_says_how_far_it_is() {
+    use crate::{
+        daemon::telegram::Progress,
+        store::{SendState, Sending},
+    };
+    let all = |state, sending| {
+        let mut v = with("film", JobStatus::Completed, 9, 9);
+        v.job.options.telegram = Some(Sending {
+            state,
+            error: if state == SendState::Failed { "the bot can’t post there".into() } else { String::new() },
+            ..Default::default()
+        });
+        v.sending = sending;
+        v
+    };
+    let mut ui = Ui::new(vec![with("film", JobStatus::Completed, 9, 9)]);
+    ui.resize(120, 40);
+    assert!(ui.press("S").is_none());
+    ui.shows("Connect Telegram first");
+    ui.m.also.telegram = true;
+    let (_, path, body) = one(ui.press("S"));
+    assert_eq!((&path[..], body), ("/api/telegram/send", json!({ "ids": ["film"] })));
+    ui.press("m");
+    ui.shows("Send to Telegram");
+    ui.press("\x1b");
+
+    let half = Progress { done: 430, total: 1000, speed: 26.0 };
+    for (state, sending, says) in [
+        (SendState::Waiting, None, "waits for Telegram"),
+        (SendState::Waiting, Some(half), "↑ Telegram 43%"),
+        (SendState::Sent, None, "in Telegram"),
+        (SendState::Failed, None, "Not in Telegram: the bot can’t post there"),
+    ] {
+        ui.m.update(Msg::Jobs(vec![all(state, sending)]));
+        ui.shows(says);
+    }
+    ui.m.update(Msg::Jobs(vec![all(SendState::Waiting, Some(half))]));
+    assert_eq!(one(ui.press("S")).1, "/api/telegram/stop");
+}
+
+#[test]
+fn a_bot_is_connected_in_the_terminal() {
+    let mut ui = settings(Settings::default());
+    ui.resize(120, 44);
+    ui.press("/Telegram\n");
+    ui.shows("Only from channels you follow");
+    while !ui.current().1.contains("Telegram  ") {
+        ui.press("k");
+    }
+    let code = ui.press("\n");
+    hears(&mut ui, code, json!({ "state": "off" }));
+    ui.shows("Bot token");
+    ui.press("\n123456789:AAF-abc");
+    ui.code(KeyCode::Tab);
+    ui.press("\n12345");
+    ui.code(KeyCode::Tab);
+    ui.press("\nabcdef");
+    ui.code(KeyCode::Tab);
+    ui.lacks("AAF-abc");
+    let e = ui.press("\n");
+    ui.shows("Signing your bot in…");
+    let w = asked(e).remove(0);
+    assert_eq!(w.ask.body, json!({ "token": "123456789:AAF-abc", "api_id": "12345", "api_hash": "abcdef" }));
+    ui.m.update(Msg::Web(w.then, Ok(json!({ "state": "code", "bot": "my_godl_bot", "code": "7K2M-QX4D" }))));
+    ui.shows("7K2M-QX4D");
+    let copied = ui.press("c");
+    assert!(matches!(ui.then(copied), Some(Effect::Copy(c)) if c == "7K2M-QX4D"));
+    assert_eq!(one(ui.press("n")).0, "DELETE");
+
+    let mut ui = settings(Settings::default());
+    ui.resize(120, 44);
+    ui.press("/Telegram\n");
+    while !ui.current().1.contains("Telegram  ") {
+        ui.press("k");
+    }
+    let e = ui.press("\n");
+    hears(&mut ui, e, json!({ "state": "on", "bot": "my_godl_bot", "chat": "My videos", "waiting": 2, "error": "it waits for Wi-Fi" }));
+    for want in ["@my_godl_bot", "My videos", "2 downloads to be sent", "It waits for Wi-Fi"] {
+        ui.shows(want);
+    }
+    println!("{}", ui.screen());
+    ui.press("d");
+    ui.shows("Disconnect Telegram?");
+    let (how, path, _) = one(ui.press("y"));
+    assert_eq!((&how[..], &path[..]), ("DELETE", "/api/telegram"));
+}

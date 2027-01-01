@@ -10,6 +10,7 @@ mod jobs;
 mod out;
 mod serve;
 mod system;
+mod telegram;
 mod update;
 pub(crate) mod web;
 
@@ -49,6 +50,12 @@ enum Command {
     Follow {
         #[command(subcommand)]
         action: follow::Action,
+    },
+    /// Send downloads to your own Telegram, through a bot of yours
+    #[command(long_about = help::TELEGRAM, arg_required_else_help = true)]
+    Telegram {
+        #[command(subcommand)]
+        action: telegram::Action,
     },
     /// Download via BitTorrent, from a magnet link or a .torrent file
     #[command(long_about = help::TORRENT)]
@@ -291,6 +298,7 @@ async fn dispatch(c: Command) -> Result<()> {
         Command::Url(a) => a.run().await,
         Command::Social(a) => a.run().await,
         Command::Follow { action } => action.run().await,
+        Command::Telegram { action } => action.run().await,
         Command::Torrent(a) => a.run().await,
         Command::Stream(a) => a.run().await,
         Command::Play(a) => a.run().await,

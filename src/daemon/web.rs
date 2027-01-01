@@ -16,7 +16,7 @@ use crate::{
     fileserver::{self, Share},
     guide, httpserve, paths,
     refusal::{self, Refused},
-    store::{DEFAULT_WEBUI_PORT, Job, JobStatus, JobType, Settings, Watched},
+    store::{DEFAULT_WEBUI_PORT, Job, JobStatus, JobType, SendState, Settings, Watched},
     webcert,
     webui::{self, Auth, Broadcaster, Player},
 };
@@ -180,6 +180,30 @@ struct WebJob {
     /// What it's to be called once it's here.
     #[serde(skip_serializing_if = "String::is_empty")]
     rename: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    telegram: Option<InTelegram>,
+}
+
+/// What becomes of one that goes to Telegram.
+#[derive(Serialize)]
+struct InTelegram {
+    /// "waiting", "sending", "sent" or "failed".
+    state: &'static str,
+    #[serde(flatten)]
+    at: super::telegram::Progress,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    error: String,
+}
+
+fn in_telegram(v: &mut super::JobView) -> Option<InTelegram> {
+    let s = v.job.options.telegram.take()?;
+    let state = match s.state {
+        SendState::Waiting if v.sending.is_some() => "sending",
+        SendState::Waiting => "waiting",
+        SendState::Sent => "sent",
+        SendState::Failed => "failed",
+    };
+    Some(InTelegram { state, at: v.sending.unwrap_or_default(), error: s.error })
 }
 
 fn no_turn(n: &i64) -> bool {
@@ -364,6 +388,7 @@ impl Daemon {
             refused: refusal::of_job(&v.job),
             refusal: refusal::of_job(&v.job).map(|r| refusal(&v.job, r)),
             sound: super::songs::is_song(&v.job),
+            telegram: in_telegram(&mut v),
             id: v.job.id,
             kind: v.job.kind,
             status: v.job.status,
@@ -401,6 +426,7 @@ impl Daemon {
             "jobs": jobs, "share": self.share_state(), "follow": self.follower.mark(), "cast": self.cast.showed(), "devices": self.devices.view(),
             "library": self.library.mark(),
             "when_done": self.when_done.view(),
+            "telegram": self.telegram_on(),
         })
         .to_string()
         .into()

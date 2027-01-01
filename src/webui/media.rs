@@ -44,7 +44,7 @@ pub struct Source {
 }
 
 /// Which file of which job something is, and where it was left.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Place {
     pub job: String,
     /// Its name among the job's files, as the page asks for it.

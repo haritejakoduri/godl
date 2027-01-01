@@ -93,7 +93,7 @@ async fn watch(attached: bool, restarting: &AtomicUsize, show: impl AsyncFn(Summ
     let mut updates = client::subscribe();
     while let Some(u) = updates.recv().await {
         match u {
-            Update::Jobs(jobs) => {
+            Update::Jobs(jobs, _) => {
                 seen = true;
                 show(Summary::of(&jobs)).await;
             }

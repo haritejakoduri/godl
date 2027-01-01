@@ -68,6 +68,8 @@ pub enum Cmd {
     Follow,
     /// See [`backup::Ask`].
     Backup,
+    /// What the page would ask: see [`super::inside::Ask`].
+    Web,
 }
 
 fn unset<T: Default + PartialEq>(v: &T) -> bool {
@@ -98,6 +100,8 @@ pub struct Request {
     pub follow: Option<follow::Ask>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<backup::Ask>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web: Option<super::inside::Ask>,
     /// stream_torrent: from 1; 0 picks the largest media file.
     #[serde(skip_serializing_if = "unset")]
     pub file_index: usize,
@@ -237,6 +241,12 @@ pub struct Response {
     pub when_done: Option<super::whendone::View>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<backup::Answer>,
+    /// web: what the page would be answered with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web: Option<serde_json::Value>,
+    /// snapshot: what else there is to see.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also: Option<super::inside::Also>,
 }
 
 impl Response {

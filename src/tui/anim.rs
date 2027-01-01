@@ -1,19 +1,20 @@
-//! Movement between the daemon's snapshots: the water rolls while
-//! something is on its way, and glides to where it's come to. Frames only
-//! tick while something moves, so an idle dashboard costs nothing.
+//! What happens between the daemon's snapshots: bars glide to where they've
+//! come to, and the speeds are kept for the graphs. Frames only tick while
+//! something moves, so an idle dashboard costs nothing.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ops::Range,
     time::{Duration, Instant},
 };
 
-use super::paint::Wave;
 use crate::{daemon::protocol::JobView, format, store::JobStatus, summary::Summary};
 
 pub const FPS: u32 = 8;
-/// How far the waves go in a second.
-const ROLL: f64 = 26.0;
+/// How often a graph has another dot.
+const SAMPLE: Duration = Duration::from_millis(500);
+/// Enough dots for the widest window.
+const KEPT: usize = 600;
 /// How long one that's just come in stands out.
 pub const FLASH: Duration = Duration::from_millis(2600);
 /// A number that changes more often can't be read.
@@ -51,9 +52,43 @@ impl Spring {
     }
 }
 
+/// The speeds there have been, the latest last.
+#[derive(Default)]
+struct Past {
+    speeds: VecDeque<f64>,
+    at: Option<Instant>,
+}
+
+impl Past {
+    /// Nothing is sent while nothing changes, and then it's been as it was.
+    fn add(&mut self, speed: f64, now: Instant) {
+        let since = self.at.map_or(SAMPLE, |t| now.saturating_duration_since(t));
+        let n = (since.as_millis() / SAMPLE.as_millis()).min(KEPT as u128) as u32;
+        if n == 0 {
+            return;
+        }
+        let before = self.speeds.back().copied().unwrap_or(0.0);
+        self.speeds.extend((1..n).map(|_| before));
+        self.speeds.push_back(speed);
+        self.at = Some(now);
+        self.speeds.drain(..self.speeds.len().saturating_sub(KEPT));
+    }
+
+    /// The last so many, next to the highest of them.
+    fn graph(&self, dots: usize) -> Vec<f64> {
+        let last = self.speeds.iter().skip(self.speeds.len().saturating_sub(dots));
+        let most = last.clone().copied().fold(1.0, f64::max);
+        let all: Vec<f64> = last.map(|v| v / most * 0.95).collect();
+        // Less jagged than what comes off a network.
+        let near = |i: usize| &all[i.saturating_sub(1)..(i + 2).min(all.len())];
+        (0..all.len()).map(|i| near(i).iter().sum::<f64>() / near(i).len() as f64).collect()
+    }
+}
+
 #[derive(Default)]
 struct JobAnim {
     part: Spring,
+    past: Past,
     status: Option<JobStatus>,
     flash_until: Option<Instant>,
     /// The snapshot it was last in.
@@ -64,17 +99,16 @@ struct JobAnim {
 pub struct Anim {
     jobs: HashMap<String, JobAnim>,
     snapshots: usize,
-    level: Spring,
-    swell: Spring,
-    /// The fastest it's been lately, which the water's height goes by.
-    peak: f64,
+    past: Past,
     /// Bytes a second, as last said, and when.
     speed: f64,
     said: Option<Instant>,
-    /// How far the waves have rolled.
-    at: f64,
-    /// Something is on its way, so they do.
-    rolling: bool,
+    /// Something is on its way.
+    busy: bool,
+    /// How many frames there have been.
+    frame: u32,
+    /// One of them has no size, and moves all the time.
+    drifting: bool,
     ticking: bool,
     /// Values snap and nothing moves.
     pub off: bool,
@@ -84,25 +118,7 @@ impl Anim {
     pub fn new() -> Self {
         let set = |k| std::env::var(k).unwrap_or_default();
         let off = !matches!(set("GODL_NO_ANIMATION").as_str(), "" | "0") || set("TERM") == "dumb";
-        let mut a = Self { at: 190.0, off, ..Default::default() };
-        a.flow(0.0, false);
-        a
-    }
-
-    /// Where the water should be at this speed.
-    fn flow(&mut self, speed: f64, busy: bool) {
-        self.peak = speed.max(self.peak * 0.98);
-        let part = if speed > 0.0 { speed / (self.peak * 1.25) } else { 0.0 };
-        self.level.target = 0.08 + 0.54 * part;
-        self.swell.target = match (speed > 0.0, busy) {
-            (true, _) => 1.0,
-            (_, true) => 0.5,
-            _ => 0.15,
-        };
-        if self.off || self.snapshots <= 1 {
-            self.level.settle();
-            self.swell.settle();
-        }
+        Self { off, ..Default::default() }
     }
 
     /// Takes in a new snapshot.
@@ -118,7 +134,7 @@ impl Anim {
             let a = self.jobs.entry(v.job.id.clone()).or_default();
             a.seen = self.snapshots;
             a.part.target = if status.finished() { 1.0 } else { format::fraction(v.job.bytes_done, v.job.bytes_total) };
-            // On first sight a glass is as full as it is, so opening the
+            // On first sight a bar is as full as it is, so opening the
             // dashboard doesn't fill them all from empty.
             if self.off || !known {
                 a.part.settle();
@@ -127,13 +143,17 @@ impl Anim {
                 a.flash_until = Some(now + FLASH);
             }
             a.status = Some(status);
+            if status == JobStatus::Active {
+                a.past.add(v.speed_bps, now);
+            }
         }
         self.jobs.retain(|_, a| a.seen == self.snapshots);
         let s = Summary::of(jobs);
         let up: f64 = jobs.iter().filter(|v| v.job.status == JobStatus::Seeding).map(|v| v.upload_bps).sum();
         let speed = if s.active > 0 { s.speed_bps } else { up };
-        self.rolling = s.active > 0 || speed > 0.0;
-        self.flow(speed, s.active > 0);
+        self.busy = s.active > 0 || speed > 0.0;
+        self.drifting = jobs.iter().any(|v| v.job.status == JobStatus::Active && v.job.bytes_total <= 0);
+        self.past.add(speed, now);
         if speed <= 0.0 || self.speed <= 0.0 || self.said.is_none_or(|t| now >= t + SPEED_EVERY) {
             (self.speed, self.said) = (speed, Some(now));
         }
@@ -142,15 +162,10 @@ impl Anim {
     /// Advances everything by a frame, reporting whether another should
     /// follow.
     pub fn step(&mut self, now: Instant) -> bool {
-        if self.rolling {
-            self.at += ROLL / f64::from(FPS);
-        }
+        self.frame = self.frame.wrapping_add(1);
         for a in self.jobs.values_mut().filter(|a| a.part.moving()) {
             a.part.step(9.0);
         }
-        // Water takes its time.
-        self.level.step(3.0);
-        self.swell.step(3.0);
         self.ticking = self.needs_frames(now);
         self.ticking
     }
@@ -164,7 +179,7 @@ impl Anim {
 
     fn needs_frames(&self, now: Instant) -> bool {
         let busy = |a: &JobAnim| a.part.moving() || a.flash_until.is_some_and(|t| now < t);
-        !self.off && (self.rolling || self.level.moving() || self.swell.moving() || self.jobs.values().any(busy))
+        !self.off && (self.drifting || self.jobs.values().any(busy))
     }
 
     /// How much of a job is here, if that's still changing.
@@ -181,23 +196,27 @@ impl Anim {
         self.speed
     }
 
-    pub fn wave(&self) -> Wave {
-        Wave { level: self.level.shown, swell: self.swell.shown, at: self.at }
+    /// Whether anything is on its way at all.
+    pub fn busy(&self) -> bool {
+        self.busy
     }
 
-    /// Which part of a glass is water when there's no telling how much of
-    /// it is here: some, going back and forth.
+    /// How it's been going, in so many dots: of one job, or all of them.
+    pub fn graph(&self, job: Option<&str>, dots: usize) -> Vec<f64> {
+        match job {
+            Some(id) => self.jobs.get(id).map(|a| a.past.graph(dots)).unwrap_or_default(),
+            None => self.past.graph(dots),
+        }
+    }
+
+    /// Which part of a bar is full when there's no telling how much of it is
+    /// here: some, going back and forth.
     pub fn adrift(&self) -> Range<f64> {
         const LONG: f64 = 0.2;
         // There and back in five seconds.
-        let turn = (self.at / ROLL / 5.0).fract();
+        let turn = (f64::from(self.frame) / f64::from(FPS) / 5.0).fract();
         let from = (1.0 - (2.0 * turn - 1.0).abs()) * (1.0 - LONG);
         from..from + LONG
-    }
-
-    /// How far the water in a glass leans over.
-    pub fn lean(&self) -> isize {
-        if self.off { 0 } else { ((self.at / 9.0).sin() * 1.4).round() as isize }
     }
 }
 
@@ -223,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn water_glides_to_its_level_then_rests() {
+    fn a_bar_glides_to_where_it_is_then_rests() {
         let (mut a, now) = (anim(), Instant::now());
         a.observe(&progress(0, JobStatus::Paused), now);
         a.observe(&progress(80, JobStatus::Paused), now);
@@ -272,30 +291,29 @@ mod tests {
     fn only_one_frame_loop_runs() {
         let (mut a, now) = (anim(), Instant::now());
         a.observe(&progress(10, JobStatus::Active), now);
+        assert!(!a.kick(now), "nothing moves yet");
+        a.observe(&progress(50, JobStatus::Active), now);
         assert!(a.kick(now));
         assert!(!a.kick(now));
         assert!(a.step(now));
     }
 
     #[test]
-    fn the_sea_goes_by_the_speed() {
+    fn a_graph_goes_by_the_clock() {
         let (mut a, now) = (anim(), Instant::now());
-        let calm = a.wave();
-        a.observe(&running(4000.0), now);
-        let full = a.wave();
-        assert!(full.level > calm.level + 0.3 && full.swell > calm.swell);
         a.observe(&running(1000.0), now);
-        for _ in 0..FPS * 5 {
-            a.step(now);
+        // Too soon for another dot, and then late for a few.
+        a.observe(&running(9000.0), now + SAMPLE / 2);
+        a.observe(&running(4000.0), now + SAMPLE * 3);
+        for g in [a.graph(None, 100), a.graph(Some("j"), 100)] {
+            assert_eq!(g.len(), 4);
+            assert!(g[0] < 0.3 && g[3] > 0.5 && g.iter().all(|v| *v <= 1.0), "{g:?}");
         }
-        let slow = a.wave();
-        assert!(slow.level > calm.level && slow.level < full.level);
-        assert!(slow.at > full.at, "it rolls");
-        a.observe(&progress(10, JobStatus::Paused), now);
-        for _ in 0..FPS * 5 {
-            a.step(now);
-        }
-        assert_eq!((a.wave().level, a.needs_frames(now)), (calm.level, false));
+        assert_eq!(a.graph(None, 2).len(), 2);
+        assert!(a.graph(Some("another"), 9).is_empty());
+        assert!(a.busy());
+        a.observe(&progress(10, JobStatus::Paused), now + SAMPLE * 9999);
+        assert!(!a.busy() && a.graph(None, 9999).len() == KEPT);
     }
 
     #[test]
@@ -311,12 +329,15 @@ mod tests {
     }
 
     #[test]
-    fn what_has_no_size_moves_within_its_glass() {
-        let mut a = anim();
-        a.rolling = true;
+    fn what_has_no_size_moves_within_its_bar() {
+        let (mut a, now) = (anim(), Instant::now());
+        let mut unknown = running(10.0);
+        unknown[0].job.bytes_total = 0;
+        a.observe(&unknown, now);
+        assert!(a.kick(now));
         let mut seen = vec![];
         for _ in 0..FPS * 10 {
-            a.step(Instant::now());
+            a.step(now);
             let Range { start, end } = a.adrift();
             assert!(start >= 0.0 && end <= 1.0 + 1e-9);
             seen.push(start);

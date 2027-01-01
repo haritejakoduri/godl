@@ -12,9 +12,12 @@ mod add;
 mod anim;
 mod browse;
 mod details;
+mod devices;
 mod effects;
 mod files;
+mod find;
 mod folders;
+mod following;
 mod form;
 mod input;
 mod kept;
@@ -22,9 +25,13 @@ mod list;
 mod model;
 mod page;
 mod paint;
+mod pop;
 mod settings;
 mod share;
 mod sort;
+mod sound;
+mod tv;
+mod watch;
 mod words;
 
 #[cfg(test)]
@@ -78,6 +85,7 @@ impl Drop for Restore {
 async fn drive(terminal: &mut DefaultTerminal, mut model: Model) -> Result<()> {
     let mut events = EventStream::new();
     let mut updates = client::subscribe();
+    let mut sounds = sound::listen();
     let mut tasks = JoinSet::new();
     let size = terminal.size()?;
     model.update(Msg::Resize(size.width, size.height));
@@ -92,18 +100,23 @@ async fn drive(terminal: &mut DefaultTerminal, mut model: Model) -> Result<()> {
                 Some(msg @ Msg::Key(_)) if cfg!(windows) => gather(msg, &mut events).await,
                 msg => msg.into_iter().collect(),
             },
-            Some(u) = updates.recv() => vec![match u {
-                Update::Jobs(jobs) => Msg::Jobs(jobs),
-                Update::Lost(e) => Msg::Lost(e),
-            }],
+            Some(u) = updates.recv() => match u {
+                Update::Jobs(jobs, also) => vec![Msg::Also(Box::new(also)), Msg::Jobs(jobs)],
+                Update::Lost(e) => vec![Msg::Lost(e)],
+            },
+            Some(now) = sounds.recv() => vec![Msg::Sound(now)],
             // Ends on a panic, there being no screen left to carry on with.
             Some(done) = tasks.join_next() => vec![done?],
-            _ = terminated() => return Ok(()),
+            _ = terminated() => break,
         };
         for effect in msgs.into_iter().filter_map(|msg| model.update(msg)) {
-            tasks.spawn(effect.run());
+            for effect in effect.each() {
+                tasks.spawn(effect.run());
+            }
         }
     }
+    // The song ends with what shows that there's one.
+    sound::stop();
     Ok(())
 }
 

@@ -16,7 +16,7 @@ use crate::{
     fileserver::{self, Share},
     guide, httpserve, paths,
     refusal::{self, Refused},
-    store::{DEFAULT_WEBUI_PORT, Job, JobOptions, JobStatus, JobType, Settings, Watched},
+    store::{DEFAULT_WEBUI_PORT, Job, JobStatus, JobType, Settings, Watched},
     webcert,
     webui::{self, Auth, Broadcaster, Player},
 };
@@ -29,6 +29,11 @@ const GRACE: Duration = Duration::from_secs(1);
 pub(super) struct Web {
     server: tokio::sync::Mutex<Option<WebServer>>,
     share: Mutex<Option<Share>>,
+    /// How much room there was on the disk, and when.
+    pub room: Mutex<Option<(std::time::Instant, i64, i64)>>,
+    /// What answers the terminal, once it has asked: see `inside`. It holds
+    /// on to the daemon, so it's let go of in the end.
+    pub inside: Mutex<Option<Router>>,
 }
 
 struct WebServer {
@@ -249,28 +254,7 @@ impl Daemon {
 
         let this = Arc::downgrade(self);
         let events = Broadcaster::new(SNAPSHOT_INTERVAL, move || this.upgrade().map(|d| d.web_payload()).unwrap_or_default().into());
-        let (this, keep) = (self.clone(), self.clone());
-        let mut player = Player::new(
-            move |req| {
-                let d = this.clone();
-                async move { d.resolve_media(req).await }
-            },
-            move |p, at, length| keep.left_at(&p.job, &p.file, at, length),
-        );
-        let this = self.clone();
-        player.sign_in(move || this.signed_in(&JobOptions::default()).cookies_from_browser);
-        player.marks(super::sponsors::ForPlayer(self.clone()));
-        let player = Arc::new(player);
-        let mut app: Router = webapi::routes(self.clone(), events, key.network)
-            .merge(super::tv::routes(self.clone()))
-            .merge(super::sources::routes(self.clone()))
-            .merge(super::songs::routes(self.clone()))
-            .merge(super::casting::routes(self.clone(), player.clone()))
-            .merge(super::devices::routes(self.clone()))
-            .merge(super::backup::routes(self.clone()))
-            .merge(super::away::routes(self.clone()))
-            .merge(player.routes())
-            .route("/guide", get(guide::page));
+        let mut app = self.page_routes(events, key.network, Arc::new(self.player())).route("/guide", get(guide::page));
 
         let mut open = webui::PUBLIC_PATHS.to_vec();
         open.push(webui::LINK_PREFIX);
@@ -295,6 +279,19 @@ impl Daemon {
         let app = webui::guard(auth, open, app.fallback(webui::static_files));
         crate::log!("web interface listening on {addr} ({})", if key.https { "https" } else { "http" });
         Ok(WebServer { key, server: httpserve::Server::start(listener, tls, app), button })
+    }
+
+    /// All that the page asks of godl.
+    pub(super) fn page_routes(self: &Arc<Self>, events: Arc<Broadcaster>, network: bool, player: Arc<Player>) -> Router {
+        webapi::routes(self.clone(), events, network)
+            .merge(super::tv::routes(self.clone()))
+            .merge(super::sources::routes(self.clone()))
+            .merge(super::songs::routes(self.clone()))
+            .merge(super::casting::routes(self.clone(), player.clone()))
+            .merge(super::devices::routes(self.clone()))
+            .merge(super::backup::routes(self.clone()))
+            .merge(super::away::routes(self.clone()))
+            .merge(player.routes())
     }
 
     /// Has all that listens do so again where the system has closed it. What
@@ -339,6 +336,7 @@ impl Daemon {
 
     pub(super) async fn close_web(&self) {
         self.web.server.lock().await.take();
+        self.web.inside.lock().unwrap().take();
         self.stop_share();
     }
 

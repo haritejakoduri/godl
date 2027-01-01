@@ -17,6 +17,7 @@ mod followpause;
 #[cfg(test)]
 mod formtests;
 mod hold;
+pub mod inside;
 mod ipc;
 mod jobs;
 mod library;
@@ -452,6 +453,7 @@ impl Daemon {
             }
             Cmd::Follow => Response { follows: self.follow(req.follow.context("what about them?")?).await?, ..Response::ok() },
             Cmd::Backup => Response { backup: Some(self.backup(req.backup.context("what about it?")?).await?), ..Response::ok() },
+            Cmd::Web => Response { web: Some(self.ask_inside(req.web.unwrap_or_default()).await?), ..Response::ok() },
             Cmd::Subscribe => bail!("subscribe needs a connection of its own"),
         })
     }
@@ -506,7 +508,7 @@ impl Daemon {
                 // Clients say nothing more; this is them hanging up.
                 _ = conn.read_u8() => return,
             }
-            let snapshot = Response { kind: Kind::Snapshot, jobs: self.snapshot(), ..Response::ok() };
+            let snapshot = Response { kind: Kind::Snapshot, jobs: self.snapshot(), also: Some(self.also()), ..Response::ok() };
             let Ok(data) = encode(&snapshot) else { return };
             if data != last {
                 if conn.get_mut().write_all(&data).await.is_err() {

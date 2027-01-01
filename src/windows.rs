@@ -101,12 +101,12 @@ pub fn recycle(path: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// How much more can be saved there.
-pub fn free_space(dir: &Path) -> Option<u64> {
-    let (dir, mut free) = (wide(dir), 0);
-    // SAFETY: a NUL-terminated string, a number to fill in, and two that
+/// How much more can be saved there, and how much that disk holds.
+pub fn disk_space(dir: &Path) -> Option<(u64, u64)> {
+    let (dir, mut free, mut all) = (wide(dir), 0, 0);
+    // SAFETY: a NUL-terminated string, two numbers to fill in, and one that
     // needn't be.
-    unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut free, ptr::null_mut(), ptr::null_mut()) != 0 }.then_some(free)
+    unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut free, &mut all, ptr::null_mut()) != 0 }.then_some((free, all))
 }
 
 /// The drives with something in them, named as in Explorer: "Films (D:)".

@@ -5,7 +5,7 @@ use chrono::{DateTime, Local, TimeZone};
 use crate::{
     daemon::protocol::{Cmd, JobView},
     format,
-    kinds::{is_media, is_sound},
+    kinds::{self, is_media, is_sound},
     paths, refusal,
     store::{Job, JobStatus, JobType},
 };
@@ -30,8 +30,8 @@ impl Place {
     pub fn heading(self) -> &'static str {
         match self {
             Self::OnTheWay => "",
-            Self::Ready => "Ready to open",
-            Self::Canceled => "Canceled",
+            Self::Ready => "ready to open",
+            Self::Canceled => "canceled",
         }
     }
 }
@@ -54,8 +54,137 @@ pub fn percent(done: i64, total: i64) -> String {
     format!("{}%", (format::fraction(done, total) * 100.0).floor())
 }
 
+pub fn uncapital(s: &str) -> String {
+    let mut c = s.chars();
+    let (first, second) = (c.next(), s.chars().nth(1));
+    // Not of something like "DNS".
+    if second.is_some_and(char::is_uppercase) {
+        return s.into();
+    }
+    first.map_or_else(String::new, |f| f.to_lowercase().chain(c).collect())
+}
+
+/// "1st", "2nd", for the place after so many others.
+pub fn nth(before: usize) -> String {
+    let n = before + 1;
+    let end = match (n % 100, n % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    format!("{n}{end}")
+}
+
+/// A speed as a number of MiB, for a column of them.
+pub fn mib(bps: f64) -> String {
+    match bps / f64::from(1 << 20) {
+        n if n >= 100.0 => format!("{n:.0}"),
+        n if n >= 0.095 => format!("{n:.1}"),
+        n => format!("{:.2}", n.max(0.01)),
+    }
+}
+
+pub fn speed(bps: f64) -> String {
+    if bps > 0.0 { format::speed(bps) } else { "0 MiB/s".into() }
+}
+
+/// What's still to come of it.
+pub fn to_come(v: &JobView) -> i64 {
+    (v.job.bytes_total - v.job.bytes_done).max(0)
+}
+
+/// A word for what it is.
+pub fn kind(j: &Job) -> &'static str {
+    match j.kind {
+        _ if j.options.channel != 0 => "TV",
+        JobType::Torrent => "torrent",
+        JobType::Social if j.format == crate::social::AUDIO => "music",
+        JobType::Social if kinds::type_of(&j.name()) != Some("picture") => "video",
+        _ => match kinds::type_of(&j.name()) {
+            Some("film") => "video",
+            Some("note") => "music",
+            Some("picture") => "picture",
+            _ => "file",
+        },
+    }
+}
+
+/// How long until it's here, or what it's busy with.
+pub fn left(v: &JobView) -> String {
+    match v.job.status {
+        JobStatus::Active if !busy(v).is_empty() => uncapital(&busy(v)),
+        JobStatus::Active if v.eta_seconds >= 0 => format::left(v.eta_seconds).trim_end_matches(" left").into(),
+        JobStatus::Active if v.job.bytes_done > 0 && v.job.bytes_total <= 0 => format::bytes(v.job.bytes_done),
+        JobStatus::Active if v.job.bytes_done > 0 => "–".into(),
+        JobStatus::Active => "starting".into(),
+        _ if v.phase.is_empty() => "waiting".into(),
+        _ => uncapital(&v.phase),
+    }
+}
+
+/// When it came, or what's still to be seen of it.
+pub fn came(v: &JobView, now: DateTime<Local>) -> String {
+    let j = &v.job;
+    match j.status {
+        JobStatus::Seeding => {
+            if v.upload_bps > 0.0 {
+                format!("uploading {}", format::speed(v.upload_bps))
+            } else {
+                "uploading".into()
+            }
+        }
+        JobStatus::Canceled => so_much(j),
+        _ => unseen(j).unwrap_or_else(|| when(ended(j), now)),
+    }
+}
+
+/// A time as anyone would look for it: today's by the clock.
+pub fn when(then: DateTime<Local>, now: DateTime<Local>) -> String {
+    let days = (now.date_naive() - then.date_naive()).num_days();
+    match days {
+        _ if (0..90).contains(&(now - then).num_seconds()) => "just now".into(),
+        0 => then.format("%H:%M").to_string(),
+        1 => "yesterday".into(),
+        2..7 => then.format("%A").to_string(),
+        _ => ago(then, now),
+    }
+}
+
+/// "3.5 of 5.9 GiB, 9 s left", or its size once it's here.
+pub fn so_far(v: &JobView) -> String {
+    let j = &v.job;
+    if j.status.finished() {
+        return size(j);
+    }
+    let left = if j.status == JobStatus::Active && v.eta_seconds >= 0 { format!(", {}", format::left(v.eta_seconds)) } else { String::new() };
+    match (j.bytes_done, j.bytes_total) {
+        (done @ 1.., total @ 1..) => {
+            let (done, all) = (format::bytes(done), format::bytes(total));
+            // The unit only once, if it's the same.
+            let same = done.split(' ').nth(1) == all.split(' ').nth(1);
+            format!("{} of {all}{left}", if same { done.split(' ').next().unwrap_or_default() } else { &done })
+        }
+        (done @ 1.., _) => format!("{} so far", format::bytes(done)),
+        _ => String::new(),
+    }
+}
+
+/// The folder it goes in.
+pub fn folder(j: &Job) -> String {
+    let at = match j.kind {
+        JobType::Torrent => return format::shorten_home(&j.output),
+        JobType::Social | JobType::WebDav => j.resolved_paths.first().cloned().unwrap_or_else(|| j.output.clone()),
+        _ => j.output.clone(),
+    };
+    let path = std::path::Path::new(&at);
+    let dir = if at.ends_with(['/', '\\']) || path.is_dir() { Some(path) } else { path.parent() };
+    format::shorten_home(&dir.map(paths::to_string).unwrap_or(at.clone()))
+}
+
 /// What one that waits is waiting for.
-fn waiting(v: &JobView) -> String {
+pub fn waiting(v: &JobView) -> String {
     if v.phase.is_empty() { "Starts when another one is done".into() } else { capital(&v.phase) }
 }
 
@@ -68,7 +197,7 @@ pub fn busy(v: &JobView) -> String {
     }
 }
 
-fn so_far(j: &Job) -> String {
+fn so_much(j: &Job) -> String {
     match (j.bytes_done, j.bytes_total) {
         (done, total @ 1..) => format!("{} of {}", percent(done, total), format::bytes(total)),
         (done @ 1.., _) => format!("{} so far", format::bytes(done)),
@@ -187,7 +316,7 @@ pub fn beside(v: &JobView, now: DateTime<Local>) -> Beside {
         JobStatus::Active => {
             let speed = if v.speed_bps > 0.0 { format::speed(v.speed_bps) } else { String::new() };
             let left = match v.eta_seconds {
-                _ if j.bytes_total <= 0 => so_far(j),
+                _ if j.bytes_total <= 0 => so_much(j),
                 ..0 => String::new(),
                 s => format::left(s),
             };
@@ -200,7 +329,7 @@ pub fn beside(v: &JobView, now: DateTime<Local>) -> Beside {
             let up = if v.upload_bps > 0.0 { format!("uploading {}", format::speed(v.upload_bps)) } else { "uploading".into() };
             joined([size(j), up])
         }
-        JobStatus::Canceled => Some(so_far(j)).filter(|s| !s.is_empty()).unwrap_or_else(|| from(j)),
+        JobStatus::Canceled => Some(so_much(j)).filter(|s| !s.is_empty()).unwrap_or_else(|| from(j)),
         JobStatus::Completed if j.options.torbox_only => joined([from(j), size(j)]),
         JobStatus::Completed => unseen(j).unwrap_or_else(|| {
             let size = size(j);

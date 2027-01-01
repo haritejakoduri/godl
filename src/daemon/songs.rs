@@ -56,7 +56,7 @@ impl Wanted {
         match self {
             Self::All => n,
             Self::Links(_) => 0,
-            Self::Places(all) => all.get(n as usize - 1).copied().unwrap_or(0),
+            Self::Places(all) => usize::try_from(n - 1).ok().and_then(|n| all.get(n)).copied().unwrap_or(0),
         }
     }
 }

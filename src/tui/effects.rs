@@ -20,7 +20,7 @@ use crate::{
     },
     fileserver,
     folders::{Folders, Listing, Private},
-    jobreq, mpv, paths, remote,
+    jobreq, mpv, paths, remote, sponsor,
     store::{Job, JobOptions, JobType, Settings},
     urlname::{self, Look},
     webdav::{self, Client, Entry},
@@ -351,7 +351,8 @@ async fn start(target: &str, auth: Option<mpv::Auth>, j: &JobView) -> Result<()>
     if j.job.kind == JobType::Social && !j.job.status.finished() {
         return mpv::play_link(target, &j.job.format, &|_| {}).await;
     }
-    mpv::play(target, auth.as_ref())
+    let parts: Vec<_> = sponsor::kept(&j.job, target).into_iter().map(Into::into).collect();
+    mpv::play_past(target, auth.as_ref(), &parts)
 }
 
 /// A remote file's URL, with the credentials beside it, not in it.

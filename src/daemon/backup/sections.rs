@@ -19,7 +19,7 @@ use crate::{
     daemon::{files, follow as following},
     disk,
     iptv::Kept,
-    jobreq, kinds, paths, reqhdr,
+    jobreq, kinds, paths, reqhdr, sponsor,
     store::{
         self, Job, JobOptions, JobStatus, JobType, Settings, Song, VIA_TORBOX, Watched,
         follow::{About, Feed, Follow, Video},
@@ -116,6 +116,9 @@ impl Section for TheSettings {
         let mut s: Settings = serde_json::from_value(all)?;
         if browsers::name(&s.sign_in_with).is_none() {
             s.sign_in_with.clear();
+        }
+        if sponsor::Mode::of(&s.sponsors) == sponsor::Mode::Off {
+            s.sponsors.clear();
         }
         let mut folder = |dir: &str| {
             let found = if dir.is_empty() { None } else { to.places.folder(d, dir) };

@@ -343,6 +343,10 @@ godl social -i links.txt -p 720p <span class="c"># many at once</span></pre></di
 <p>Lyrics are saved with your songs where there are any, and godl’s player shows them. The title and artist of each song are sent to LRCLIB, a free service, for that. <b>Save lyrics with songs</b> in <b>Settings</b> turns it off.</p>
 <div class="term"><pre>godl social &lt;link&gt; --from 2:10 --to 5:40
 godl social &lt;link&gt; --photos <span class="c"># or --photos 1,3</span></pre></div>
+<h3 id="sponsors">Sponsors in YouTube videos</h3>
+<p>godl can skip sponsor parts, a channel’s own ads and “please subscribe”. Choose it under <b>Settings</b>, <b>Sponsor parts in YouTube videos</b>; it’s off until you do. The free SponsorBlock service, made by volunteers, says where they are, and learns something about which videos you download or watch.</p>
+<p><b>Skip them</b> leaves them in the file. The page and mpv jump over them, VLC doesn’t. On the page, <b>Watch it</b> takes you back to one. <b>Cut them out</b> leaves them out of new downloads. That can’t be undone, and can be a little rough at the edges. Songs, and only a part of a video, stay as they are. For a video that’s already here, <b>Find sponsor parts</b> is in its menu.</p>
+<div class="term"><pre>godl social &lt;link&gt; --sponsors cut <span class="c"># or skip, or off</span></pre></div>
 <h3>Videos only you can see</h3>
 <p>For private videos, or those for members or adults, godl can use the browser you’re signed in with. On the page that’s <b>Signed in with this browser</b>, under <b>More options</b>.</p>
 <div class="term"><pre>godl social &lt;link&gt; --cookies-from-browser firefox</pre></div>
@@ -642,6 +646,7 @@ godl web --off</pre></div>
 <div><dt><b>Look up names online</b></dt><dd>Posters and episode names for the <a href="#library">library</a>. The names of your films and series are sent to TVmaze, and to TMDB once you give godl your own free key from there. It’s off until you turn it on.</dd></div>
 <div><dt><b>Proxy</b></dt><dd>An HTTP or SOCKS5 proxy, such as <code>socks5://name:password@host:1080</code>, for everything or only for the sites you name. <b>Try it</b> says whether it works. What’s at home never goes through it. Torrents only go through SOCKS5; with another kind they wait.</dd></div>
 <div><dt><b>Go easy on video sites</b></dt><dd>So that YouTube and others don’t block you: a few videos at once from each, a short break between them, and only so many in an hour. The rest waits and goes on by itself. One you start by hand doesn’t wait.</dd></div>
+<div><dt><b>Sponsor parts in YouTube videos</b></dt><dd>Leave them, <a href="#sponsors">skip them or cut them out</a>. Off until you choose.</dd></div>
 <div><dt><b>Sign in to video sites with</b></dt><dd>A browser on this computer, for <a href="#social">videos only you can see</a>.</dd></div>
 <div><dt><b>Open magnet links and torrents in godl</b></dt><dd>On Windows and Linux: a click on a magnet link or a <code>.torrent</code> file then opens godl’s page with it filled in. Whichever program had them before gets them back when you turn this off.</dd></div>
 <div><dt><b>Update godl automatically</b></dt><dd>In the Android app: see <a href="#update">Stay up to date</a>.</dd></div>

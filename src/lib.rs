@@ -66,6 +66,7 @@ mod show;
 pub mod social;
 pub mod song;
 pub mod songs;
+pub mod sponsor;
 pub mod store;
 pub mod summary;
 pub mod tailscale;

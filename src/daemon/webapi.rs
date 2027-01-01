@@ -99,6 +99,7 @@ pub(super) fn routes(d: Arc<Daemon>, events: Arc<Broadcaster>, network: bool) ->
         .merge(super::clean::routes(d.clone()))
         .merge(super::find::routes(d.clone()))
         .merge(super::usage::routes(d.clone()))
+        .merge(super::sponsors::routes(d.clone()))
         .merge(super::update::routes(d.clone()))
         .route("/api/proxy/try", post(try_proxy))
         .route("/api/jobs/{id}/unlock", post(unlock))
@@ -171,6 +172,7 @@ pub(super) struct WebSettings {
     clean_days: Option<i64>,
     look_up_names: Option<bool>,
     save_lyrics: Option<bool>,
+    sponsors: Option<String>,
     /// These may hold a login: the page learns whether there is one, and
     /// sends another to change it, or "" to be rid of it.
     #[serde(skip_serializing)]
@@ -233,6 +235,7 @@ impl From<Settings> for WebSettings {
             clean_days: Some(s.clean_days),
             look_up_names: Some(s.look_up_names),
             save_lyrics: Some(s.save_lyrics),
+            sponsors: Some(s.sponsors),
             archive_passwords_set: !s.archive_passwords.is_empty(),
             archive_passwords_count: super::arrive::passwords(&s.archive_passwords).len(),
             film_key_set: !s.film_key.is_empty(),
@@ -291,6 +294,7 @@ impl WebSettings {
         s.clean_days = self.clean_days.unwrap_or(s.clean_days);
         s.look_up_names = self.look_up_names.unwrap_or(s.look_up_names);
         s.save_lyrics = self.save_lyrics.unwrap_or(s.save_lyrics);
+        s.sponsors = self.sponsors.unwrap_or(s.sponsors);
         s.film_key = self.film_key.unwrap_or(s.film_key);
         if self.torbox_key_clear {
             s.torbox_api_key.clear();
@@ -864,13 +868,20 @@ async fn kept_torrent(State(w): This, Query(q): Params) -> Reply {
 
 /// A file of a job that the player can be pointed at.
 #[derive(Clone, Serialize)]
-struct Playable {
+pub(super) struct Playable {
     /// What the page sends back to play it: the same while a torrent is
     /// being downloaded and once it has finished.
-    name: String,
+    pub(super) name: String,
     size: i64,
     #[serde(skip)]
     from: Origin,
+}
+
+impl Playable {
+    /// Where it is, if it's all here.
+    pub(super) fn path(&self) -> Option<&std::path::Path> {
+        if let Origin::Disk(p) = &self.from { Some(p) } else { None }
+    }
 }
 
 #[derive(Clone)]
@@ -895,7 +906,7 @@ impl Daemon {
     /// What a job has to play: the files of a running torrent, which come
     /// through the stream server so that the pieces wanted are fetched
     /// first, or what a finished job left on disk.
-    async fn playable(self: &Arc<Self>, id: &str) -> Result<Vec<Playable>> {
+    pub(super) async fn playable(self: &Arc<Self>, id: &str) -> Result<Vec<Playable>> {
         let job = self.job(id)?;
         if !job.status.finished() {
             if job.kind != JobType::Torrent {

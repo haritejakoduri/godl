@@ -1543,6 +1543,7 @@ $('d-more').addEventListener('click', () => {
   openMenu($('d-more'), [
     j.status === 'queued' && { text: 'Pause', icon: 'pause', do: to('pause') },
     web && { text: 'Copy the link', icon: 'copy', now: true, do: async () => { if (await copyText(j.source)) toast('Link copied'); } },
+    j.sponsors && { text: 'Find sponsor parts', icon: 'search', do: () => findSponsors(id) },
     j.status === 'completed' && { text: 'Download again', icon: 'retry', do: to('retry') },
     j.status === 'active' || j.status === 'paused' || (j.status === 'failed' && resumable(j)) ? { text: 'Start over', icon: 'retry', do: to('retry') } : null,
     !over(j) && j.status !== 'seeding' && { text: 'Cancel', icon: 'stop', do: to('cancel') },
@@ -2806,7 +2807,7 @@ let saving = Promise.resolve();
 function save(change) {
   saving = saving.then(async () => {
     const s = state.info.settings, body = { webui_password: '', torbox_api_key: '', torbox_key_clear: false };
-    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'download_dir', 'sign_in_with', 'site_gentle', 'site_at_once', 'site_gap', 'site_hourly', 'hours_days', 'slow_on', 'slow_from', 'slow_to', 'slow_days', 'slow_rate', 'proxy_sites', 'min_free', 'clean_on', 'clean_days', 'look_up_names', 'save_lyrics', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
+    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'download_dir', 'sign_in_with', 'site_gentle', 'site_at_once', 'site_gap', 'site_hourly', 'hours_days', 'slow_on', 'slow_from', 'slow_to', 'slow_days', 'slow_rate', 'proxy_sites', 'min_free', 'clean_on', 'clean_days', 'look_up_names', 'save_lyrics', 'sponsors', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
     state.info.settings = await api('PUT', 'api/settings', Object.assign(body, change));
     if (change.download_dir !== undefined) await downloadsMoved();
   });
@@ -3365,6 +3366,7 @@ $('p-seek').addEventListener('change', () => { P.seeking = false; seekTo(dragged
 function seekTo(t) {
   if (!P.plays || P.info.live) return;
   const d = duration();
+  wentTo(t);
   t = Math.max(0, d ? Math.min(t, d - 0.5) : t);
   if (P.whole) { video.currentTime = t; return; }
   // Inside what's already arrived, the element can seek by itself.

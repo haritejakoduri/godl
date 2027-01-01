@@ -370,6 +370,7 @@ pub(super) fn start_over(job: &mut Job) {
     job.resume_offset = 0;
     (job.options.fresh, job.options.ended) = (false, 0);
     job.options.watched.clear();
+    job.options.sponsor_parts.clear();
     (job.options.again, job.options.turn) = (false, 0);
     job.error_msg.clear();
     job.status = JobStatus::Queued;

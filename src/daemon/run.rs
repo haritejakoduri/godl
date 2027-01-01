@@ -19,6 +19,7 @@ use super::{
     parts::{Limits, Part, Parts, under},
     queue::Runtime,
     songs::{self, Wanted, is_song},
+    sponsors::Handling,
 };
 use crate::{
     browsers,
@@ -242,7 +243,7 @@ impl Daemon {
         self.fetch_parts(j, rt, parts, WEBDAV_FILES_AT_ONCE, have, fetch).await
     }
 
-    async fn run_social(&self, j: &Job, rt: &Runtime) -> Result<()> {
+    async fn run_social(self: &Arc<Self>, j: &Job, rt: &Runtime) -> Result<()> {
         let work = async {
             if j.options.pictures {
                 return self.download_pictures(j, rt).await;
@@ -256,13 +257,19 @@ impl Daemon {
         r
     }
 
-    async fn download_video_of(&self, j: &Job, rt: &Runtime) -> Result<()> {
+    async fn download_video_of(self: &Arc<Self>, j: &Job, rt: &Runtime) -> Result<()> {
         let covers = Mutex::new(vec![]);
-        let mut r = self.download_social(j, rt, true, &covers).await;
+        let (sponsors, none) = (self.handle_sponsors(j).await, Handling::default());
+        let mut r = self.download_social(j, rt, true, &sponsors, &covers).await;
+        // What's here already isn't fetched again.
+        if r.is_err() && sponsors.is_to_blame() {
+            self.log(&j.id, "its sponsor parts couldn't be seen to; going on without that");
+            r = self.download_social(j, rt, true, &none, &covers).await;
+        }
         // A song without a cover is better than none.
         if r.is_err() && !covers.lock().unwrap().is_empty() && !self.has_saved(j) {
             self.log(&j.id, "its cover couldn't be put in the file; going on without it");
-            r = self.download_social(j, rt, false, &covers).await;
+            r = self.download_social(j, rt, false, &none, &covers).await;
         }
         for p in covers.into_inner().unwrap() {
             for p in [p.with_extension("jpg"), p] {
@@ -276,13 +283,13 @@ impl Daemon {
         self.store.job(&j.id).is_ok_and(|now| now.resolved_paths.len() > j.resolved_paths.len())
     }
 
-    async fn download_social(&self, j: &Job, rt: &Runtime, cover: bool, covers: &Mutex<Vec<PathBuf>>) -> Result<()> {
+    async fn download_social(&self, j: &Job, rt: &Runtime, cover: bool, sponsors: &Handling, covers: &Mutex<Vec<PathBuf>>) -> Result<()> {
         let emit = |line: &str| self.log(&j.id, line);
         let exe = self.ytdlp(&emit).await?;
         // Whether any of it was downloaded by this, or was there before.
         let ours = AtomicBool::new(!j.options.begun.is_empty() || !j.resolved_paths.is_empty());
         let mut cmd = Command::new(exe);
-        cmd.args(self.ytdlp_args(j, cover).await?);
+        cmd.args(self.ytdlp_args(j, cover, &sponsors.args).await?);
         let wanted = self.wanted(j)?;
         match &wanted {
             Wanted::Links(file) => cmd.arg("-a").arg(file),
@@ -362,6 +369,7 @@ impl Daemon {
                     ours.store(true, Ordering::Relaxed);
                     let _ = self.store.begin_file(&j.id, path);
                 } else if let Some(e) = ytdlp_error(line) {
+                    sponsors.heard(e);
                     errors.lock().unwrap().push((e.into(), reached.lock().unwrap().len()));
                 } else if line.contains("has already been recorded in the archive") {
                     had.fetch_add(1, Ordering::Relaxed);
@@ -505,7 +513,7 @@ impl Daemon {
         browsers::signed_in(o, &self.settings.read().unwrap().sign_in_with)
     }
 
-    async fn ytdlp_args(&self, j: &Job, cover: bool) -> Result<Vec<String>> {
+    async fn ytdlp_args(&self, j: &Job, cover: bool, sponsors: &[String]) -> Result<Vec<String>> {
         let emit = |line: &str| self.log(&j.id, line);
         let digits = j.options.folder.as_ref().map_or(0, |f| f.digits);
         let mut args: Vec<String> = vec![
@@ -562,6 +570,7 @@ impl Daemon {
         if self.follower.exe.get().is_some() {
             // A stand-in needs none of the tools below.
             args.extend(song);
+            args.extend_from_slice(sponsors);
             return Ok(args);
         }
         // YouTube's streams need a JavaScript runtime.
@@ -581,12 +590,18 @@ impl Daemon {
                     args.extend(["-x", "--audio-quality", "0"].map(String::from));
                     args.extend(song);
                 }
+                args.extend_from_slice(sponsors);
             }
             // yt-dlp finds an installed one by itself.
             Err(e) if j.options.part.is_some() && paths::look_path("ffmpeg").is_none() => {
                 return Err(e.context("only a part of a video needs ffmpeg"));
             }
-            Err(e) => emit(&format!("warning: {e:#} — separately downloaded video/audio streams won't be merged")),
+            Err(e) => {
+                emit(&format!("warning: {e:#} — separately downloaded video/audio streams won't be merged"));
+                if paths::look_path("ffmpeg").is_some() {
+                    args.extend_from_slice(sponsors);
+                }
+            }
         }
         Ok(args)
     }

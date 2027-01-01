@@ -15,6 +15,7 @@ use super::live::Channel;
 use crate::{
     kinds::{extension, is_sound},
     proxy,
+    sponsor::{self, Part},
     store::nullable,
 };
 
@@ -106,6 +107,9 @@ pub struct Info {
     pub subs: Vec<Track>,
     /// Whether the browser can be handed the file as it is.
     pub direct: bool,
+    /// Its sponsor parts, from and to in seconds, which the page skips.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skip: Vec<Part>,
     /// It's a TV channel.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub live: bool,
@@ -149,6 +153,24 @@ struct Probed {
     format: Format,
     #[serde(deserialize_with = "nullable")]
     streams: Vec<Stream>,
+    #[serde(deserialize_with = "nullable")]
+    chapters: Vec<Chapter>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Chapter {
+    start_time: String,
+    end_time: String,
+    tags: HashMap<String, String>,
+}
+
+impl Chapter {
+    /// If it's a sponsor part that yt-dlp marked.
+    fn part(&self) -> Option<Part> {
+        let marked = self.tags.get("title").is_some_and(|t| t.starts_with(sponsor::CHAPTER));
+        marked.then(|| Some([self.start_time.parse().ok()?, self.end_time.parse().ok()?]))?
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -179,7 +201,9 @@ const STILLS: &[&str] = &["mjpeg", "png", "bmp", "gif", "webp"];
 
 impl Info {
     fn from_probe(name: &str, p: Probed) -> Self {
-        let mut info = Info { name: name.into(), duration: p.format.duration.parse().unwrap_or(0.0), ..Default::default() };
+        let duration = p.format.duration.parse().unwrap_or(0.0);
+        let skip = sponsor::tidy(p.chapters.iter().filter_map(Chapter::part).collect(), duration);
+        let mut info = Info { name: name.into(), duration, skip, ..Default::default() };
         for s in p.streams {
             let tag = |k| s.tags.get(k).cloned().unwrap_or_default();
             let track = |to: &Vec<Track>| Track {
@@ -388,7 +412,7 @@ pub async fn probe(ffprobe: &Path, src: &Source) -> Result<Info> {
 
 fn probe_args(src: &Source) -> Vec<String> {
     let mut a = Args::default();
-    a.add(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"]).options(src).add([&main_input(src)]);
+    a.add(["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters"]).options(src).add([&main_input(src)]);
     a.0
 }
 

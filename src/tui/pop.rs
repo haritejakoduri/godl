@@ -48,10 +48,12 @@ impl Item {
     }
 }
 
+type Lines = Box<dyn Fn(&[bool]) -> String>;
+
 pub struct Pop {
     title: String,
     /// What's said below that, which may go by what's ticked.
-    lines: Box<dyn Fn(&[bool]) -> String>,
+    lines: Lines,
     pub items: Vec<Item>,
     at: usize,
     input: Option<Input>,
@@ -150,7 +152,7 @@ impl Pop {
     }
 
     /// What's done about a key. Without an answer, it's asked on.
-    pub fn key(mut self, k: KeyEvent) -> Result<Option<(Act, Said)>, Self> {
+    pub fn key(mut self, k: KeyEvent) -> Result<Option<(Act, Said)>, Box<Self>> {
         if k.code == KeyCode::Esc {
             return Ok(None);
         }
@@ -160,14 +162,14 @@ impl Pop {
                 return Ok(self.yes.map(|(_, act)| (act, said)));
             }
             input.key(k);
-            return Err(self);
+            return Err(Box::new(self));
         }
         let code = plain(k);
         let pressed = self.items.iter().position(|i| i.key == Some(code) && code != KeyCode::Enter);
         if let Some(i) = pressed {
             if let Some(on) = &mut self.items[i].tick {
                 *on = !*on;
-                return Err(self);
+                return Err(Box::new(self));
             }
             return Ok(self.items.swap_remove(i).act.map(|act| (act, said)));
         }
@@ -177,7 +179,7 @@ impl Pop {
         }
         if let Some(to) = moved(code, self.at, self.items.len(), self.items.len()) {
             self.at = to;
-            return Err(self);
+            return Err(Box::new(self));
         }
         if matches!(code, KeyCode::Enter | KeyCode::Char(' ')) && self.at < self.items.len() {
             return Ok(self.items.swap_remove(self.at).act.map(|act| (act, said)));

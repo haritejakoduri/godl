@@ -88,7 +88,7 @@ pub enum Msg {
     /// What the daemon says to a [`Web`], and what's to follow.
     Web(super::effects::Then, Result<Value>),
     Called(super::effects::Told, Box<Result<Response>>),
-    Then(Box<dyn FnOnce(&mut Model) -> Option<Effect> + Send>),
+    Then(super::effects::After),
     Sound(sound::Now),
     /// Something to tell, and whether it went wrong.
     Say(String, bool),
@@ -584,7 +584,7 @@ impl Model {
                 Ok(Some((act, said))) => act(self, said),
                 Ok(None) => None,
                 Err(p) => {
-                    self.pop = Some(p);
+                    self.pop = Some(*p);
                     None
                 }
             };
@@ -703,9 +703,8 @@ impl Model {
                 Some(effect)
             }
             Next::Leave(say, effect) => {
-                if !matches!(self.over, Some(Over::Add(_))) {
-                    self.section = Section::Downloads;
-                } else if effect.is_some() {
+                // A form that's given up leads back to where it was opened.
+                if !matches!(self.over, Some(Over::Add(_))) || effect.is_some() {
                     self.section = Section::Downloads;
                 }
                 self.over = None;
@@ -934,7 +933,7 @@ impl Model {
             }
             KeyCode::Char('C') => {
                 let v = one.filter(|v| words::play(&v.job).is_some() && v.job.status.finished())?;
-                return self.to_tv(v.job.id.clone(), None, v.job.name());
+                return self.on_tv(v.job.id.clone(), None, v.job.name());
             }
             KeyCode::Char(c @ ('d' | 'D')) => {
                 let only = views.iter().all(|v| v.job.options.torbox_only);
@@ -979,7 +978,7 @@ impl Model {
 
     /// Asks which TV one of a download's files is for, its main one without a
     /// name.
-    pub fn to_tv(&mut self, job: String, file: Option<String>, title: String) -> Option<Effect> {
+    pub fn on_tv(&mut self, job: String, file: Option<String>, title: String) -> Option<Effect> {
         let cast = Cast::of(job, file.unwrap_or_default(), title);
         self.open(Over::Cast(cast), None);
         Some(Cast::look(self.opened))

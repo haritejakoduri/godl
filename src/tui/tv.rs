@@ -220,7 +220,7 @@ impl Tv {
     fn ask(&mut self, after: Duration, skip: usize) -> Effect {
         self.asked += 1;
         self.more = true;
-        let (asked, n) = (self.asked, if skip == 0 { self.channels.len().max(MORE).min(500) } else { MORE });
+        let (asked, n) = (self.asked, if skip == 0 { self.channels.len().clamp(MORE, 500) } else { MORE });
         let q = self.query().append_pair("skip", &skip.to_string()).append_pair("n", &n.to_string()).finish();
         let then = move |m: &mut Model, r: Result<Value>| {
             let tv = &mut m.tv;
@@ -277,7 +277,7 @@ impl Tv {
             .finish();
         self.day = Some(Day { channel, from, shows: None, cursor: 0 });
         Web::get(format!("/api/tv/channels?{q}"), move |m, r| {
-            let Some(d) = m.tv.day.as_mut().filter(|d| d.from == from && d.channel.int("id") == id) else { return None };
+            let d = m.tv.day.as_mut().filter(|d| d.from == from && d.channel.int("id") == id)?;
             match r {
                 Ok(v) => {
                     let found = v.all("channels").iter().find(|c| c.int("id") == id).map(|c| c.all("shows").to_vec()).unwrap_or_default();

@@ -30,9 +30,11 @@ const LINES: usize = 12;
 
 type Go = Box<dyn FnOnce(&mut Model) -> Option<Effect>>;
 
-/// What can be done from anywhere: what it's called, other words for it,
-/// and where that is.
-const ACTIONS: &[(&str, &str, fn(&mut Model) -> Option<Effect>)] = &[
+/// Its name, other words for it, and what it does.
+type Action = (&'static str, &'static str, fn(&mut Model) -> Option<Effect>);
+
+/// What can be done from anywhere.
+const ACTIONS: &[Action] = &[
     ("Add a download", "new link paste", |m| m.open(Over::Add(Add::new("")), Some(Ask::Settings))),
     ("Pause or resume all downloads", "stop", |m| press(m, Section::Downloads, 'p')),
     ("Sleep or shut down when all is done", "turn off computer", |m| press(m, Section::Downloads, 'z')),
@@ -99,7 +101,7 @@ impl Find {
     fn hits(&self) -> Vec<Hit> {
         let typed = self.input.value().trim().to_string();
         if typed.is_empty() {
-            let hit = |(i, (name, ..)): (usize, &(&str, _, _))| Hit { name: (*name).into(), what: "action".into(), to: To::Action(i) };
+            let hit = |(i, (name, ..)): (usize, &Action)| Hit { name: (*name).into(), what: "action".into(), to: To::Action(i) };
             return ACTIONS.iter().enumerate().map(hit).collect();
         }
         if jobreq::is_direct(&typed) || typed.starts_with("magnet:") {
@@ -221,7 +223,7 @@ impl Find {
         page.row(Row { mark: Some(bold("/")), left: self.input.spans(page.inner().saturating_sub(3)), ..Default::default() });
         page.gap();
         let hits = self.hits();
-        let most = page.room().min(LINES).max(1);
+        let most = page.room().clamp(1, LINES);
         let from = (self.cursor + 1).saturating_sub(most);
         for (i, h) in hits.iter().enumerate().skip(from).take(most) {
             let here = i == self.cursor;

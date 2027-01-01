@@ -529,8 +529,8 @@ impl Add {
             return Next::Choose(Use::Save, self.form.text(OUTPUT).trim().into());
         }
         if !typing && plain(k) == KeyCode::Char('T') && remote::is(&before) && matches!(self.found, Found::Failed(_)) {
-            let then = |m: &mut Model, r| {
-                let Some(Over::Add(a)) = m.over.as_mut().filter(|_| matches!(r, Ok::<Json, anyhow::Error>(_))) else {
+            let then = |m: &mut Model, r: Result<Json>| {
+                let Some(Over::Add(a)) = m.over.as_mut().filter(|_| r.is_ok()) else {
                     return m.done(r, "");
                 };
                 let ask = a.look()?;

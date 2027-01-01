@@ -232,12 +232,11 @@ impl Watch {
                 if let Some(at) = self.places.iter().position(same) {
                     self.cursor = at;
                 }
-                match &mut self.open {
-                    Some((id, at)) => match self.items.iter().find(|i| i["id"] == id[..]) {
+                if let Some((id, at)) = &mut self.open {
+                    match self.items.iter().find(|i| i["id"] == id[..]) {
                         Some(i) => *at = (*at).min(i.all("entries").len().saturating_sub(1)),
                         None => self.open = None,
-                    },
-                    None => {}
+                    }
                 }
             }
             Err(e) => self.known = Some(Err(format!("{e:#}"))),
@@ -480,7 +479,7 @@ impl Watch {
             }
             (KeyCode::Char('C'), Some(e)) => {
                 let (job, file, title) = (e.text("job"), e.text("file"), called(i, e));
-                return Next::run(Effect::then(move |m| m.to_tv(job, Some(file), title)));
+                return Next::run(Effect::then(move |m| m.on_tv(job, Some(file), title)));
             }
             (KeyCode::Char('O'), Some(e)) => {
                 let job = cx.jobs.iter().find(|v| v.job.id == e.text("job"));

@@ -13,6 +13,7 @@ mod drives;
 mod files;
 mod find;
 mod follow;
+mod followpause;
 #[cfg(test)]
 mod formtests;
 mod hold;
@@ -38,6 +39,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 mod torbox;
+mod torboxonly;
 mod tv;
 mod update;
 mod usage;
@@ -300,6 +302,7 @@ impl Daemon {
                 // The download itself is done; seeding doesn't outlive
                 // the daemon.
                 JobStatus::Seeding => JobStatus::Completed,
+                JobStatus::Active | JobStatus::Queued if self.is_held(&j) => JobStatus::Paused,
                 JobStatus::Active => JobStatus::Queued,
                 _ => continue,
             };
@@ -398,8 +401,8 @@ impl Daemon {
                 Response::ok()
             }
             Cmd::ResumeAll => {
-                self.resume_all()?;
-                Response::ok()
+                let note = self.resume_all()?;
+                Response { note, ..Response::ok() }
             }
             Cmd::RetryRefused => {
                 let jobs = self.retry_refused()?.into_iter().map(|j| self.view(j)).collect();
@@ -408,7 +411,13 @@ impl Daemon {
             Cmd::Seen => done(self.seen(&id)?),
             Cmd::Retry => done(self.retry(&id).await?),
             Cmd::Cancel => done(self.cancel(&id).await?),
-            Cmd::Remove => done(self.remove_if(&id, req.purge, req.sure).await?),
+            Cmd::Remove => {
+                if req.from_torbox {
+                    self.delete_from_torbox(&id).await?;
+                }
+                done(self.remove_if(&id, req.purge, req.sure).await?)
+            }
+            Cmd::DownloadHere => done(self.download_here(&id, &req.options.torrent_files).await?),
             Cmd::Rename => done(self.rename(&id, &req.source)?),
             Cmd::Move => done(self.put_before(&id, Some(req.source.as_str()).filter(|s| *s != "first"))?),
             Cmd::NewLink => done(self.new_link(&id, &req.source, req.sure).await?),

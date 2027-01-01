@@ -357,11 +357,14 @@ godl social &lt;link&gt; --photos <span class="c"># or --photos 1,3</span></pre>
 <div class="term"><pre>godl retry --refused</pre></div>
 <h3>New videos by themselves</h3>
 <p>Follow a channel or a playlist, and godl looks for new videos every hour and downloads them; <b>Settings</b> can make that less often, and <b>Refresh</b> looks right away. Paste its link, or that of any of its videos, under <b>Add</b>, and press <b>Follow</b>. Those you follow are under <b>Watch</b>. Videos from before you followed are left alone.</p>
+<p><b>Pause</b> stops looking for new videos of one, and its downloads with it, until you press <b>Resume</b>; <b>Pause all</b> does so for everyone you follow. Then you choose: <b>Continue from where I paused</b> also gets what came out meanwhile, <b>Continue from now</b> only lists it. Half-finished downloads go on either way.</p>
 <p>For each you can choose the quality, whether you’re told, and how many are kept: older ones are then deleted by themselves, but never one you’re half-way through, have moved, or asked to keep.</p>
 <div class="term"><pre>godl follow add &lt;link&gt; -p 1080p --keep 10
 godl follow list
 godl follow check <span class="c"># look now</span>
 godl follow set &lt;name&gt; --download no <span class="c"># only list what’s new</span>
+godl follow pause &lt;name&gt; <span class="c"># or all, without a name</span>
+godl follow resume &lt;name&gt; --from-now
 godl follow remove &lt;name&gt; <span class="c"># its videos stay</span></pre></div>
 <p>What you’ve had before isn’t downloaded again by itself. If you add it once more, godl says when that was, and does as you ask.</p>
 <h3>Podcasts and other feeds</h3>
@@ -399,7 +402,9 @@ godl torrent &lt;magnet&gt; --seed-time 2h</pre></div>
 <h3>Faster, with TorBox</h3>
 <p>With a TorBox account, its servers fetch the torrent first and send it to you over a fast direct connection. That’s quicker when few people have the torrent, and immediate when TorBox already has it. Connect your account once under <b>Settings</b>. From then on, <b>Download with</b> lets you choose <b>TorBox</b> or <b>Directly</b> for each torrent.</p>
 <div class="term"><pre>godl torrent &lt;magnet&gt; --torbox
-godl torrent &lt;magnet&gt; --p2p <span class="c"># directly, even if TorBox is what you usually choose</span></pre></div>
+godl torrent &lt;magnet&gt; --p2p <span class="c"># directly, even if TorBox is what you usually choose</span>
+godl torrent &lt;magnet&gt; --torbox-only <span class="c"># only into your account</span></pre></div>
+<p>Turn on <b>Only store it in TorBox</b> to have it in your account without downloading it to this device. It stays there until you delete it. <b>Download here</b> gets it later, all of it or the files you choose.</p>
 </section>
 
 <section class="gl sheet" id="jobs">
@@ -655,7 +660,7 @@ godl web --off</pre></div>
 <div><dt><b>Back up</b></dt><dd>Your settings, the channels you follow, the list of downloads and your servers in one file: see <a href="#move">Back up and move</a>. <b>Load a backup</b> brings them back.</dd></div>
 <div><dt><b>Turn this page off</b></dt><dd><code>godl web</code> turns it on again.</dd></div>
 <div><dt><b>Fetch torrents through TorBox</b></dt><dd>Makes TorBox the usual choice. It’s there once you’ve connected your account with the key from torbox.app.</dd></div>
-<div><dt><b>Keep them in my TorBox account</b></dt><dd>Otherwise they’re removed there once they’re here.</dd></div>
+<div><dt><b>Keep them in my TorBox account</b></dt><dd>Otherwise they’re removed there once they’re here, except for those you had there before.</dd></div>
 </dl>
 <h3 id="move">Back up and move</h3>
 <p>Under <b>Settings</b>, <b>Back up</b> saves one file with what you tick. <b>Passwords and sign-ins</b> are left out unless you turn them on. The file is then locked with a password you choose, and nobody can open it without. The files you downloaded aren’t in it.</p>

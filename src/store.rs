@@ -108,6 +108,17 @@ pub struct JobOptions {
     /// The torrent's ID in the TorBox account, so a resume finds it.
     #[serde(skip_serializing_if = "is_zero")]
     pub torbox_id: i64,
+    /// TorBox is to have it, and nothing of it comes here.
+    #[serde(skip_serializing_if = "is_false")]
+    pub torbox_only: bool,
+    /// godl added it to the account, where it wasn't before. Only then may
+    /// godl take it out again; not set if that couldn't be told.
+    #[serde(skip_serializing_if = "is_false")]
+    pub torbox_own: bool,
+    /// The user put it in the account to have it there, so that godl never
+    /// takes it out by itself, not even once it has been downloaded.
+    #[serde(skip_serializing_if = "is_false")]
+    pub torbox_stays: bool,
     /// What a video is called, which is known well before it has a file.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub title: String,
@@ -141,6 +152,9 @@ pub struct JobOptions {
     pub follow: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub from: String,
+    /// It was paused along with its channel, and goes on along with it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub held: bool,
     /// Not before this, in Unix time.
     #[serde(skip_serializing_if = "is_zero")]
     pub start_at: i64,
@@ -630,7 +644,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 46] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 47] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),

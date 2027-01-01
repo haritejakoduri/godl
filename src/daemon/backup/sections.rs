@@ -22,7 +22,7 @@ use crate::{
     jobreq, kinds, paths, reqhdr, sponsor,
     store::{
         self, Job, JobOptions, JobStatus, JobType, Settings, Song, VIA_TORBOX, Watched,
-        follow::{About, Feed, Follow, Video},
+        follow::{About, Feed, Follow, Pause, Video},
         had::Kind as Had,
         library::{Called, Known},
     },
@@ -168,6 +168,8 @@ struct Entry {
     seed_ratio: f64,
     seed_time_sec: i64,
     via: String,
+    torbox_only: bool,
+    torbox_stays: bool,
     single: bool,
     fresh: bool,
     ended: i64,
@@ -247,6 +249,8 @@ impl Entry {
             seed_ratio: o.seed_ratio,
             seed_time_sec: o.seed_time_sec,
             via: o.via,
+            torbox_only: o.torbox_only,
+            torbox_stays: o.torbox_stays,
             single: o.single,
             fresh: o.fresh,
             ended: o.ended,
@@ -292,6 +296,8 @@ impl Entry {
             torrent_files: self.torrent_files,
             seed_ratio: self.seed_ratio.max(0.0),
             seed_time_sec: self.seed_time_sec.max(0),
+            torbox_only: self.torbox_only && self.via == VIA_TORBOX,
+            torbox_stays: self.torbox_stays && self.via == VIA_TORBOX,
             via: if self.via == VIA_TORBOX { self.via } else { String::new() },
             single: self.single,
             fresh: self.fresh && status == JobStatus::Completed,
@@ -585,6 +591,7 @@ struct Followed {
     rss: bool,
     with: String,
     without: String,
+    pause: Pause,
     /// The newest first, and the IDs of those before them.
     videos: Vec<Clip>,
     older: Vec<String>,
@@ -646,6 +653,7 @@ impl Section for Follows {
                 rss: f.feed.rss,
                 with: f.feed.with,
                 without: f.feed.without,
+                pause: f.pause,
                 videos,
                 older,
                 headers: headers(f.options.headers, out.secrets),
@@ -715,6 +723,7 @@ impl Section for Follows {
                 checked: when(f.checked).timestamp(),
                 due: d.look_after(following::now(), 0, ""),
                 feed,
+                pause: Pause { since: f.pause.since.clamp(0, following::now()), ..f.pause },
                 ..Default::default()
             })?;
             to.added += 1;

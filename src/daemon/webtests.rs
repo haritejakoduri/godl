@@ -155,7 +155,7 @@ async fn downloading_and_playing_from_the_page() {
 
     let act = |action: &str| json!({ "ids": [id, "nope"], "action": action, "purge": true });
     for all in ["pause-all", "resume-all"] {
-        assert_eq!(b.call("POST", "/api/jobs/action", act(all)).await, (200, json!({ "ok": 0, "failed": [] })));
+        assert_eq!(b.call("POST", "/api/jobs/action", act(all)).await, (200, json!({ "ok": 0, "failed": [], "note": "" })));
     }
     assert_eq!(b.call("POST", "/api/jobs/action", act("seen")).await.1["ok"], 1);
     let (_, r) = b.call("POST", "/api/jobs/action", act("remove")).await;

@@ -123,6 +123,12 @@ struct WebJob {
     /// "torbox" for a torrent fetched through it.
     #[serde(skip_serializing_if = "String::is_empty")]
     via: String,
+    /// It's only stored there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    torbox_only: bool,
+    /// It stays there, whatever happens here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    torbox_stays: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     phase: String,
     /// Seconds until it's tried again.
@@ -143,6 +149,9 @@ struct WebJob {
     /// The channel it's a new video of.
     #[serde(skip_serializing_if = "String::is_empty")]
     from: String,
+    /// Paused along with that channel.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
     /// When it's due, in Unix time, or -1 once there's Wi-Fi.
     #[serde(skip_serializing_if = "naught")]
     due: i64,
@@ -375,9 +384,12 @@ impl Daemon {
             ended: v.job.options.ended.max(0) as u64,
             fresh: v.job.options.fresh && v.job.status.finished(),
             watched: v.job.options.watched.pop(),
+            torbox_only: v.job.options.torbox_only,
+            torbox_stays: v.job.options.torbox_stays || (v.job.options.torbox_id != 0 && !v.job.options.torbox_own),
             via: v.job.options.via,
             phase: v.phase,
             from: v.job.options.from,
+            held: v.job.options.held && v.job.status == JobStatus::Paused,
             due: v.due,
             note: v.job.options.note,
             folder: v.job.options.folder.map(|f| f.name).unwrap_or_default(),

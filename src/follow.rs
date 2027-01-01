@@ -44,6 +44,20 @@ pub enum Ask {
         #[serde(default)]
         id: String,
     },
+    /// Nothing's looked for or downloaded for a while: of one, or without an
+    /// ID of all.
+    Pause {
+        #[serde(default)]
+        id: String,
+    },
+    /// Goes on from where it was paused, or from now: then what came out
+    /// meanwhile is only listed.
+    Resume {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        from_now: bool,
+    },
     /// The user has seen what's new.
     Seen {
         id: String,
@@ -169,6 +183,8 @@ pub struct View {
     pub due: i64,
     /// Why that failed, if it did.
     pub error: String,
+    /// Since when it's paused, in Unix time, or 0.
+    pub paused: i64,
     /// How many videos the user hasn't seen.
     pub new: usize,
     /// Those found since it's followed, newest first.
@@ -351,8 +367,30 @@ pub async fn find(exe: &Path, link: &str, single: bool, args: &[String]) -> Resu
 
 /// What a channel or playlist has now.
 pub async fn list(exe: &Path, link: &str, args: &[String]) -> Result<Listing> {
+    list_up_to(exe, link, args, NEWEST).await
+}
+
+/// The same after a long while: as much of it as it takes to get to what's
+/// `known`.
+pub async fn list_back(exe: &Path, link: &str, args: &[String], known: &HashSet<String>) -> Result<Listing> {
+    let first = list(exe, link, args).await?;
+    let reaches = |l: &Listing| !l.more || l.videos.iter().any(|v| known.contains(&v.id));
+    if reaches(&first) || known.is_empty() {
+        return Ok(first);
+    }
+    for most in [10 * NEWEST, PLAYLIST] {
+        let more = list_up_to(exe, link, args, most).await?;
+        if reaches(&more) {
+            return Ok(more);
+        }
+    }
+    // With nothing known in all of that, it's no telling what's new.
+    Ok(first)
+}
+
+async fn list_up_to(exe: &Path, link: &str, args: &[String], most: usize) -> Result<Listing> {
     let playlist = is_playlist(link);
-    let most = if playlist { PLAYLIST } else { NEWEST };
+    let most = if playlist { PLAYLIST } else { most };
     let range = format!(":{most}");
     let extra = ["-I", &range];
     let (mut at, mut page) = (link.to_string(), ask(exe, link, args, &extra).await);

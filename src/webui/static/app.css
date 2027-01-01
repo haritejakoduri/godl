@@ -567,6 +567,7 @@ button.x { text-align: left; }
 .sheet > .hint { margin: 10px 6px 0; }
 .ways .lab { margin: 0 0 8px 6px; }
 .ways .hint { margin: 10px 6px 0; }
+.ways .line { margin-top: 10px; }
 .fields { padding: 0 0 10px; }
 .field { position: relative; display: block; padding: 10px 18px; cursor: text; }
 .field input, .field textarea { display: block; width: 100%; min-height: 28px; font-size: 17px; font-weight: 550; line-height: 28px; }

@@ -466,6 +466,9 @@ godl follow list                                         # who you follow, and w
 godl follow check                                        # look now
 godl follow set <name> --download no                     # only list what's new
 godl follow set <name> -o ~/Videos/Diaries               # save its videos there from now on
+godl follow pause <name>                                 # for a while; all of them without a name
+godl follow resume <name>                                # catches up on what came out meanwhile
+godl follow resume <name> --from-now                     # leaves that out
 godl follow remove <name>                                # its videos stay
 godl follow add <feed> --with desktop --without beta     # a podcast, or a feed of torrents
 godl follow import takeout.zip --list                    # what's in an export from Google Takeout
@@ -484,6 +487,13 @@ asks the site itself when there's something new, or once a week. The looks
 are spread evenly over the time between, also with hundreds of them. godl
 remembers what it has downloaded and doesn't fetch it a second time by
 itself; asked to by hand it says so, and does.
+
+While one is paused, godl doesn't look at it and its downloads are paused
+with it, also over a restart; "Resume all" on the Downloads page leaves
+those to their channel. Once it's resumed, half-finished downloads go on
+from where they were. What came out during the pause is then downloaded as
+well, or with `--from-now` only listed. What you had paused yourself before
+stays paused.
 
 RSS and Atom feeds are followed the same way, or a page that names one:
 podcasts, and feeds of torrents. `--with` and `--without` go by the words
@@ -538,6 +548,7 @@ status`, or the web interface), then choose per torrent:
 ```sh
 godl torrent <magnet> --torbox
 godl torrent <magnet> --p2p       # past TorBox, when it's the default
+godl torrent <magnet> --torbox-only   # into your TorBox account, and nowhere else
 ```
 
 Once a key is saved, the terminal and the web interface let you choose
@@ -550,8 +561,18 @@ same place godl's own client would put them. `--files` works the same
 way, and so does changing the choice later. Pause/resume
 picks up the same TorBox torrent and keeps finished files. Once the
 files are here godl deletes the torrent from your TorBox account to
-free the slot, unless "Keep them in my TorBox account" is on. TorBox torrents
-aren't seeded or streamed from godl.
+free the slot, unless "Keep them in my TorBox account" is on. One that was
+in the account before stays, and so does one where TorBox can't say. TorBox
+torrents aren't seeded or streamed from godl.
+
+With "Only store it in TorBox" (`--torbox-only`) nothing comes to this
+device: godl adds the torrent, shows how far TorBox is, and is done once
+it's in your account. It takes no download slot and no room here. godl
+never deletes such a torrent from the account by itself, not even when you
+take the job off the list; `godl remove <job-id> --from-torbox` does both.
+"Download here" (`godl download-here <job-id>`, with `--files` for only
+some of it) fetches it later, and adds it to the account again should it be
+gone by then.
 
 **Stream while downloading.** `godl stream <job-id>` (or `o` in `godl
 status`) plays a running torrent in mpv/VLC before it's finished. godl

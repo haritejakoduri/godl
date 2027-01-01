@@ -129,6 +129,7 @@ impl Daemon {
         }
         let any = !files.is_empty();
         let mut note = match job.kind {
+            _ if job.options.torbox_only => "",
             _ if job.status.finished() => "",
             JobType::Torrent if job.options.torbox() && job.status == JobStatus::Active => {
                 "TorBox is downloading this torrent; the file list appears once it's ready."
@@ -178,6 +179,9 @@ impl Daemon {
     /// fetch what was added; what's on disk isn't fetched twice.
     pub(super) async fn select_files(self: &Arc<Self>, id: &str, spec: &str) -> Result<Job> {
         let job = self.torrent_job(id)?;
+        if job.options.torbox_only {
+            return self.download_here(id, spec).await;
+        }
         let sel = Selection::parse(spec)?;
         if self.torrents.files(id).is_some() {
             self.torrents.select(id, &sel).await?;

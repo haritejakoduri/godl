@@ -263,7 +263,9 @@
     <fieldset class="ways" id="f-list" hidden><legend class="lab">This link is to a video in a list</legend><div class="chips" id="lists"></div></fieldset>
     <fieldset class="ways" id="f-quality" hidden><legend class="lab">Quality</legend><div class="chips" id="qualities"></div></fieldset>
     <fieldset class="ways" id="f-pieces" hidden><legend class="lab">Pieces at once</legend><div class="chips" id="pieces"></div></fieldset>
-    <fieldset class="ways" id="f-via" hidden><legend class="lab">Download with</legend><div class="chips" id="vias"></div><p class="hint" id="via-says" role="status"></p></fieldset>
+    <fieldset class="ways" id="f-via" hidden><legend class="lab">Download with</legend><div class="chips" id="vias"></div>
+      <label class="well line" id="only-torbox" hidden><b>Only store it in TorBox<small>Nothing is downloaded to this device.</small></b><input type="checkbox" id="new-only"><i class="sw"></i></label>
+      <p class="hint" id="via-says" role="status"></p></fieldset>
     <div class="well" id="torrent-pick" hidden></div>
 
     <div class="well lines">
@@ -318,6 +320,7 @@
     <p class="foot-note" id="find-says" role="status"></p>
   </div>
   <div id="watch-follow" hidden>
+    <div class="gl card" id="follow-paused" hidden><div class="line"><b><span></span><small></small></b><button type="button" class="chip">Resume</button></div></div>
     <section class="gl card" id="follow-videos" aria-label="New videos" hidden><ul class="rows"></ul></section>
     <section class="gl card" id="follow-set" aria-label="What’s done with new videos" hidden>
       <label class="line"><b>Download new videos<small></small></b><input type="checkbox" id="follow-auto"><i class="sw"></i></label>

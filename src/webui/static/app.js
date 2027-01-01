@@ -464,7 +464,7 @@ function renderHead() {
 function renderTitle() {
   let done = 0, total = 0;
   for (const j of state.jobs.values()) {
-    if (j.status === 'active' && j.total > 0) { done += Math.min(j.done, j.total); total += j.total; }
+    if (j.status === 'active' && j.total > 0 && !j.torbox_only) { done += Math.min(j.done, j.total); total += j.total; }
   }
   const how = total ? percent(done, total) + ' · ' : '';
   const text = how + (here.view === 'downloads' ? 'godl' : titleNow() + ' – godl');
@@ -697,14 +697,14 @@ function sumUp() {
     s.down += j.speed || 0;
     s.up += j.upload || 0;
     if (s[j.status] !== undefined) s[j.status]++;
-    if (j.status === 'active') s.left = j.eta < 0 || s.left < 0 ? -1 : Math.max(s.left, j.eta);
+    if (j.status === 'active' && !j.torbox_only) s.left = j.eta < 0 || s.left < 0 ? -1 : Math.max(s.left, j.eta);
   }
   return s;
 }
 function headline(s) {
   const going = [s.active && s.active + ' on the way', s.queued && s.queued + ' waiting'].filter(Boolean).join(', ');
   const text = going || (s.seeding ? s.seeding + ' uploading' : s.paused ? 'Everything is paused' : 'Nothing on the way');
-  return s.active && s.left >= 0 ? text + ' · ' + left(s.left) : text;
+  return s.active && s.left > 0 ? text + ' · ' + left(s.left) : text;
 }
 
 let readAt = 0, readLater = 0;
@@ -744,7 +744,10 @@ const allLast = { last: {} };
 
 $('all').addEventListener('click', async () => {
   const go = allLast.last.act === 'play';
-  try { await api('POST', 'api/jobs/action', { ids: [], action: go ? 'resume-all' : 'pause-all' }); } catch (err) { sorry(err); }
+  try {
+    const r = await api('POST', 'api/jobs/action', { ids: [], action: go ? 'resume-all' : 'pause-all' });
+    if (r.note) toast(r.note);
+  } catch (err) { sorry(err); }
 });
 
 function pointAt(x) {
@@ -767,6 +770,8 @@ const WORDS = { active: 'On the way', queued: 'Waiting', paused: 'Paused', faile
 const over = (j) => j.status === 'completed' || j.status === 'canceled';
 // Here to be opened, which one that's being uploaded to others is too.
 const ready = (j) => j.status === 'completed' || j.status === 'seeding';
+// It may only be in the TorBox account.
+const isHere = (j) => ready(j) && !j.torbox_only;
 
 // Any address godl can fetch a file from.
 const WEB = /^(https?|ftps?|sftp):\/\//i;
@@ -805,6 +810,7 @@ function jobKind(j) {
 // A torrent plays while it's still arriving, but not by way of TorBox,
 // whose files come one after another.
 function playable(j, files) {
+  if (j.torbox_only) return false;
   const type = jobKind(j);
   if (files && files.length ? !files.some((f) => isMedia(typeOf(f.path))) : !isMedia(type) && !(type === 'torrent' && !ready(j))) return false;
   return ready(j) || (j.type === 'torrent' && j.status === 'active' && j.total > 0 && j.via !== 'torbox');
@@ -827,14 +833,14 @@ function seen(j) {
 // In the apps a finished file is opened by whichever app the phone has for
 // it. This is where the one file of a download is, or "".
 function phoneFile(j) {
-  if (!inApp() || j.status !== 'completed') return '';
+  if (!inApp() || j.status !== 'completed' || j.torbox_only) return '';
   if (j.unpacked) return '';
   return j.type === 'url' ? j.output : typeOf(jobName(j)) ? j.output + '/' + (j.folder ? j.folder + '/' : '') + jobName(j) : '';
 }
 // All of its files, if they're as many as anyone means to send at once. Of
 // more than one that's only known of the download that's opened.
 function phoneFiles(j) {
-  const one = phoneFile(j), all = inApp() && j.status === 'completed' && D.id === j.id && D.data ? D.data.files : [];
+  const one = phoneFile(j), all = inApp() && isHere(j) && D.id === j.id && D.data ? D.data.files : [];
   return one ? [one] : all.length <= 50 ? all.map((f) => j.output + '/' + f.path) : [];
 }
 const openFile = (path) => (location.href = 'godl-open:' + encodeURIComponent(path));
@@ -879,11 +885,11 @@ function jobLine(j, wide) {
       if (wide) return joined([j.total > 0 ? bytes(j.total) : bytes(j.done) + ' so far', jobFrom(j)]);
       return joined([j.total > 0 ? percent(j.done, j.total) : bytes(j.done) + ' so far', j.speed > 0 && rate(j.speed), j.eta >= 0 && left(j.eta)]);
     case 'queued': return joined([wide || !j.done ? j.total > 0 && bytes(j.total) : sofar(j), whyWaits(j)]);
-    case 'paused': return joined([(wide || !j.done) && j.total > 0 ? bytes(j.total) : sofar(j), wide ? jobFrom(j) : 'Paused']);
+    case 'paused': return joined([(wide || !j.done) && j.total > 0 ? bytes(j.total) : sofar(j), j.held ? 'paused with ' + (j.from || 'its channel') : wide ? jobFrom(j) : 'Paused']);
     case 'failed': return whyFailed(j, true);
     case 'seeding': return joined([sizeIs(j), j.upload > 0 ? 'uploading ' + rate(j.upload) : 'uploading']);
     case 'canceled': return sofar(j) || jobFrom(j);
-    default: return unseen(j) ? unseenLine(j) : joined([j.from ? 'from ' + j.from : sortedTo(j), sizeIs(j), (j.note && j.note[0].toUpperCase() + j.note.slice(1).replace(/: .*/, '')) || ((j.fresh || !sizeIs(j)) && ago(j.ended || j.created))]);
+    default: return j.torbox_only ? joined(['In your TorBox account', sizeIs(j)]) : unseen(j) ? unseenLine(j) : joined([j.from ? 'from ' + j.from : sortedTo(j), sizeIs(j), (j.note && j.note[0].toUpperCase() + j.note.slice(1).replace(/: .*/, '')) || ((j.fresh || !sizeIs(j)) && ago(j.ended || j.created))]);
   }
 }
 const unseenLine = (j) => left(unseen(j)).replace(/ left$/, ' left to ') + (jobKind(j) === 'note' ? 'hear' : 'watch');
@@ -901,7 +907,7 @@ function nextStep(j) {
     case 'paused': return ['resume', 'Resume', 'play'];
     case 'failed': return [resumable(j) ? 'resume' : 'retry', j.retry > 0 ? 'Try now' : 'Try again', 'retry'];
     case 'canceled': return ['retry', 'Download again', 'retry'];
-    default: return null;
+    default: return j.torbox_only ? ['download-here', 'Download here', 'download'] : null;
   }
 }
 
@@ -968,7 +974,7 @@ function updateRow(row, j) {
   set(row, 'name', jobName(j), (v) => { row.name.textContent = v; row.name.title = v; });
   set(row, 'kind', jobKind(j), (v) => setTile(row.pic, v));
   const landed = state.landing.has(id);
-  const line = landed ? joined(['It is here', sizeIs(j)]) : jobLine(j);
+  const line = landed && !j.torbox_only ? joined(['It is here', sizeIs(j)]) : jobLine(j);
   set(row, 's1', line, (v) => (row.s1.textContent = v));
   set(row, 'landed', landed, (v) => {
     if (row.own) row.li.classList.toggle('landed', v);
@@ -1166,6 +1172,7 @@ function renderJobs() {
   const focused = document.activeElement;
   const [now, done, off] = listed();
   state.shown = [...now, ...done, ...off];
+  $('h-done').textContent = done.length && done.every((j) => j.torbox_only) ? 'In your TorBox account' : WORDS.completed;
   state.next = sortJobs([...state.jobs.values()].filter((j) => j.status === 'queued' && !j.due), byTurn, true).map((j) => j.id)[0];
   for (const [id, row] of state.rows) if (!state.jobs.has(id)) { row.li.remove(); state.rows.delete(id); }
   let room = moreJobs.n;
@@ -1293,18 +1300,22 @@ async function askedFor(ids, what, title, yes) {
 async function jobAction(ids, action) {
   const jobs = ids.map((id) => state.jobs.get(id)).filter(Boolean), one = jobs.length === 1;
   const them = one ? '“' + jobName(jobs[0]) + '”' : count(jobs.length, 'download');
-  let purge = false;
+  let purge = false, from_torbox = false;
   if (action === 'remove') {
-    const how = await ask('Remove ' + them + '?', 'Taking ' + (one ? 'it' : 'them') + ' off the list leaves the files where they are. ' + (state.info.bin ? 'Deleted files go to the ' + state.info.bin + '.' : 'Deleted files can’t be brought back.'), [
+    // What was put in the TorBox account to be there.
+    const kept = jobs.filter((j) => j.torbox_stays), there = jobs.every((j) => j.torbox_only), too = el('input', { type: 'checkbox' });
+    const more = kept.length ? [el('label', { class: 'well line' }, el('b', { text: 'Also delete ' + (one || jobs.length === kept.length ? (one ? 'it' : 'them') : kept.length + ' of them') + ' from TorBox' }, there ? null : el('small', { text: 'Otherwise it stays in your account.' })), too, el('i', { class: 'sw' }))] : [];
+    const how = there ? await ask('Remove ' + them + '?', (one ? 'It stays' : 'They stay') + ' in your TorBox account.', [['Remove from the list', 'list', 'cta']], more) : await ask('Remove ' + them + '?', 'Taking ' + (one ? 'it' : 'them') + ' off the list leaves the files where they are. ' + (state.info.bin ? 'Deleted files go to the ' + state.info.bin + '.' : 'Deleted files can’t be brought back.'), [
       ['Remove from the list', 'list', 'cta'], ['Remove and delete the files', 'files', 'chip bad'],
-    ]);
+    ], more);
     if (!how) return false;
     purge = how === 'files';
+    from_torbox = too.checked;
   } else if (action === 'retry' && jobs.some((j) => j.status === 'completed')) {
     if (!await ask('Download ' + them + ' again?', 'The finished ' + (one ? 'file is' : 'files are') + ' replaced.', [['Download again', true, 'cta']])) return false;
   }
   try {
-    const r = await askedFor(ids, { action, purge }, 'Delete for good?', 'Delete for good');
+    const r = await askedFor(ids, { action, purge, from_torbox }, 'Delete for good?', 'Delete for good');
     if (!r) return false;
     if (r.failed.length) toast((r.failed.length > 1 ? r.failed.length + ' couldn’t be changed: ' : '') + r.failed[0].error, true);
     else if (action === 'remove') toast(one ? 'Removed' : count(jobs.length, 'download') + ' removed');
@@ -1488,20 +1499,20 @@ function renderDetail() {
   Object.assign(vessel, { part: !number || j.total <= 0 ? null : j.done / j.total, calm: number ? j.status !== 'active' : !ready(j) });
   if (!vessel.timer) drawVessel();
 
-  const here = j.done > 0 && going ? (j.total > 0 ? bytes(j.done) + ' here' : 'So far') : '';
+  const here = j.done > 0 && going && !j.torbox_only ? (j.total > 0 ? bytes(j.done) + ' here' : 'So far') : '';
   const line = {
     active: joined([busy(j) || here || 'Starting…', !busy(j) && j.speed > 0 && rate(j.speed), !busy(j) && j.eta >= 0 && left(j.eta)]),
     queued: joined([here, whyWaits(j)]),
-    paused: joined([here, 'Paused']),
+    paused: joined([here, j.held ? 'Paused with ' + (j.from || 'its channel') : 'Paused', j.torbox_only && 'TorBox goes on by itself']),
     failed: joined([here, 'Failed']),
     canceled: 'Canceled',
-    completed: unseen(j) ? unseenLine(j) : joined(['It’s here', ago(j.ended || j.created), j.note]),
+    completed: j.torbox_only ? joined(['In your TorBox account', ago(j.ended || j.created)]) : unseen(j) ? unseenLine(j) : joined(['It’s here', ago(j.ended || j.created), j.note]),
     seeding: joined(['It’s here', j.upload > 0 ? 'uploading ' + rate(j.upload) : 'uploading', 'ratio ' + (j.ratio || 0).toFixed(2)]),
   }[j.status];
   set(D, 'line', line, (v) => ($('d-line').textContent = v));
   set(D, 'error', j.status === 'failed' ? whyFailed(j) : '', (v) => { $('d-error').textContent = v; $('d-error').hidden = !v; });
 
-  const step = nextStep(j), opens = phoneFile(j), shares = phoneFiles(j).length > 0, plays = playable(j, D.data && D.data.files), saves = elsewhere() && ready(j);
+  const step = nextStep(j), opens = phoneFile(j), shares = phoneFiles(j).length > 0, plays = playable(j, D.data && D.data.files), saves = elsewhere() && isHere(j);
   set(D, 'acts', [j.status, step && step.join(), opens, shares, plays, saves, unseen(j) > 0, mine.list.length > 0].join('|'), () => {
     const acts = [];
     if (plays) acts.push(act(unseen(j) ? 'Go on' : kind === 'note' ? 'Play' : ready(j) ? 'Watch' : 'Watch now', 'play', () => play(now())));
@@ -1509,19 +1520,19 @@ function renderDetail() {
     if (opens) acts.push(act('Open', 'open', () => openFile(phoneFile(now()))));
     if (shares) acts.push(act('Share', 'share', () => shareFiles(phoneFiles(now()))));
     if (step && j.status !== 'canceled') acts.push(act(step[1], step[2] === 'play' && plays ? 'download' : step[2], () => jobAction([id], step[0])));
-    if (j.status === 'canceled' || (j.status === 'completed' && acts.length < 2)) acts.push(act('Download again', 'retry', () => jobAction([id], 'retry')));
+    if (j.status === 'canceled' || (j.status === 'completed' && !j.torbox_only && acts.length < 2)) acts.push(act('Download again', 'retry', () => jobAction([id], 'retry')));
     if (mine.list.length && sendable(j)) { const b = act('Send', 'send', () => sendJob(now())); b.classList.add('to-device'); acts.push(b); }
     acts.push(act('Remove', 'trash', () => jobAction([id], 'remove')));
     $('d-acts').replaceChildren(...acts);
   });
-  set(D, 'facts', [j.source, j.output, j.via, j.type].join('\n'), () => {
+  set(D, 'facts', [j.source, j.output, j.via, j.type, j.torbox_only].join('\n'), () => {
     // Where godl keeps a .torrent it was handed is of no interest.
     const given = j.type === 'torrent' && /[\\/]uploads[\\/][0-9a-f]{8}-([^\\/]+)$/.exec(j.source);
     const web = WEB.test(j.source) || /^magnet:/i.test(j.source);
     const fact = (name, value, more) => el('div', {}, el('div', {}, el('dt', { text: name }), el('dd', { text: value })), more);
     $('d-facts').replaceChildren(
-      fact(j.type === 'webdav' ? 'On the server' : j.via === 'torbox' ? 'From, by way of TorBox' : 'From', given ? given[1] : web ? j.source.replace(WEB, '').replace(/^www\./, '') : j.source, web ? copyButton(() => j.source, 'Copy the link') : null),
-      fact('Saved to', onIphone() && j.output ? shownDir(j.output) + ', in the Files app' : j.output || '—', j.output && !onIphone() ? copyButton(() => j.output, 'Copy where it is') : null),
+      fact(j.type === 'webdav' ? 'On the server' : j.via === 'torbox' && !j.torbox_only ? 'From, by way of TorBox' : 'From', given ? given[1] : web ? j.source.replace(WEB, '').replace(/^www\./, '') : j.source, web ? copyButton(() => j.source, 'Copy the link') : null),
+      j.torbox_only ? '' : fact('Saved to', onIphone() && j.output ? shownDir(j.output) + ', in the Files app' : j.output || '—', j.output && !onIphone() ? copyButton(() => j.output, 'Copy where it is') : null),
       fact('Added', new Date(j.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })));
   });
   onDetail.forEach((hear) => hear(j));
@@ -1544,8 +1555,9 @@ $('d-more').addEventListener('click', () => {
     j.status === 'queued' && { text: 'Pause', icon: 'pause', do: to('pause') },
     web && { text: 'Copy the link', icon: 'copy', now: true, do: async () => { if (await copyText(j.source)) toast('Link copied'); } },
     j.sponsors && { text: 'Find sponsor parts', icon: 'search', do: () => findSponsors(id) },
-    j.status === 'completed' && { text: 'Download again', icon: 'retry', do: to('retry') },
-    j.status === 'active' || j.status === 'paused' || (j.status === 'failed' && resumable(j)) ? { text: 'Start over', icon: 'retry', do: to('retry') } : null,
+    j.torbox_only && { text: 'Download here', icon: 'download', do: to('download-here') },
+    j.status === 'completed' && !j.torbox_only && { text: 'Download again', icon: 'retry', do: to('retry') },
+    !j.torbox_only && (j.status === 'active' || j.status === 'paused' || (j.status === 'failed' && resumable(j))) ? { text: 'Start over', icon: 'retry', do: to('retry') } : null,
     !over(j) && j.status !== 'seeding' && { text: 'Cancel', icon: 'stop', do: to('cancel') },
     { text: 'Select', icon: 'select', do: async () => { if (!beside.matches) goUp(); setTimeout(() => selectJob(id, true), 50); } },
     { text: 'Remove', icon: 'trash', bad: true, do: to('remove') },
@@ -1722,7 +1734,7 @@ function renderFiles() {
   if (live) files.forEach((f) => { if (D.picks.has(f.index)) want(f, D.picks.get(f.index)); });
 
   // Built once for each of these, then only filled in.
-  const opens = !choosing && inApp() && j.status === 'completed', saves = !choosing && !j.unpacked && elsewhere() && ready(j);
+  const opens = !choosing && inApp() && j.status === 'completed', saves = !choosing && !j.unpacked && elsewhere() && isHere(j);
   const kind = [D.id, choosing, !!D.choice, others, opens, saves].join();
   if (box.dataset.kind !== kind || !box.children.length) {
     box.dataset.kind = kind;
@@ -1760,7 +1772,7 @@ async function startChoosing() {
   let choice;
   try {
     const r = await api('GET', 'api/jobs/' + encodeURIComponent(id) + '/torrent-choice');
-    choice = { files: r.files, note: ready(j)
+    choice = { files: r.files, note: j.torbox_only ? 'What’s ticked is downloaded here. All of it stays in your TorBox account.' : ready(j)
       ? 'This torrent is finished. It starts again to fetch what you add; files already here aren’t downloaded twice.'
       : 'What’s already here of the files you leave out is kept.' };
   } catch (err) { choice = null; toast('Couldn’t list the files: ' + err.message, true); }
@@ -1885,6 +1897,9 @@ function viaChoice() {
 
 // Says when TorBox already has the torrent, as it's then ready at once.
 let cachedSeq = 0;
+// Whether the form's torrents are to be in the account and nowhere else.
+const onlyTorbox = () => $('new-only').checked && viaChoice() === 'torbox';
+$('new-only').addEventListener('change', () => renderNew());
 async function checkCached() {
   const [source, more] = newLinks(), note = $('via-says'), seq = ++cachedSeq;
   if (kind !== 'torrent' || viaChoice() !== 'torbox' || !source || more || !isTorrent(source)) { say(note, ''); return; }
@@ -2034,7 +2049,7 @@ function renderNew() {
   $('new-hint').textContent = mixed ? joined([n('url') && count(n('url'), 'file'), n('social') && count(n('social'), 'video'), n('torrent') && count(n('torrent'), 'torrent')]) + '. ' + (unfit ? NO_VIDEOS : 'Each is fetched its own way.')
     : unfit ? NO_VIDEOS
     : channels ? 'To keep the list itself, choose File.'
-    : links.length > 1 && kind === 'torrent' ? 'Each of these downloads all its files. Add them one at a time to choose.'
+    : links.length > 1 && kind === 'torrent' && onlyTorbox() ? '' : links.length > 1 && kind === 'torrent' ? 'Each of these downloads all its files. Add them one at a time to choose.'
       : links.length ? '' : KINDS[kind];
   renderLook();
 
@@ -2048,9 +2063,14 @@ function renderNew() {
   choices($('lists'), [[false, 'Only this video'], [true, 'The whole list']], chosen.whole, (v) => { chosen.whole = v; renderNew(); lookUp(); });
   choices($('pieces'), [1, 4, 8, 16].map((v) => [v, String(v)]), chosen.pieces, (v) => { chosen.pieces = v; renderNew(); });
   $('f-pieces').hidden = !(some && kind === 'url' && !mixed) || !!(of && of.page) || unfit > 0 || channels;
-  $('new-folder').parentNode.hidden = $('f-start').hidden = channels;
+  $('f-start').hidden = channels;
   $('f-via').hidden = !(kind === 'torrent' || (mixed && n('torrent'))) || !viaChoice();
   choices($('vias'), [['torbox', 'TorBox'], ['p2p', 'Directly']], viaChoice(), (v) => { chosen.via = v; renderNew(); checkCached(); });
+  $('only-torbox').hidden = viaChoice() !== 'torbox';
+  $('only-torbox').querySelector('b').firstChild.data = 'Only store ' + (n('torrent') > 1 ? 'them' : 'it') + ' in TorBox';
+  // Then there's no folder, and nothing to choose.
+  const only = kind === 'torrent' && !mixed && onlyTorbox();
+  $('new-folder').parentNode.hidden = channels || only;
   // TorBox torrents aren't seeded from here.
   const seeds = viaChoice() !== 'torbox';
   document.querySelectorAll('#adv .field').forEach((f) => {
@@ -2061,7 +2081,8 @@ function renderNew() {
   $('adv-says').textContent = set ? set + ' set' : mixed ? 'Speed' : { url: 'Speed, checksum', social: 'Speed, sign-in, format', torrent: seeds ? 'Speed, uploading' : 'Speed' }[kind];
   $('new-folder-name').textContent = chosen.folder || !state.info.settings.sort ? folderName(chosen.folder) : newSorted(of, mixed);
 
-  const on = renderPick();
+  const on = only ? null : renderPick();
+  if (only) $('torrent-pick').hidden = true;
   let size = 0;
   if (one && of) size = kind === 'url' ? of.size : kind === 'social' ? of.sizes[chosen.preset] : on ? sizeOf(on) : sizeOf(picked.files);
   const own = ownCount(links);
@@ -2081,7 +2102,7 @@ function renderNew() {
   // By then iOS may have stopped it.
   if (onIphone() && start === 'wifi') $('start-says').textContent = 'It starts once you’re on Wi-Fi, while godl is open.';
   if (onIphone() && at) $('start-says').textContent = 'It starts ' + says + ' if godl is open then, or else the next time you open it.';
-  $('new-does').textContent = 'Download' + ({ wifi: ' on Wi-Fi', tonight: evening ? ' tonight' : ' at ' + clockTime(startTime('tonight')), time: at ? ' ' + says : ' later' }[start] || '') + what + (size > 0 && start !== 'time' ? ' · ' + bytes(size) : '');
+  $('new-does').textContent = (only ? 'Store in TorBox' : 'Download') + ({ wifi: ' on Wi-Fi', tonight: evening ? ' tonight' : ' at ' + clockTime(startTime('tonight')), time: at ? ' ' + says : ' later' }[start] || '') + what + (size > 0 && start !== 'time' ? ' · ' + bytes(size) : '');
   if (channels) $('new-does').textContent = 'Add its channels to Watch';
   $('new-submit').disabled = (!!on && !on.length) || (!!own && own.none) || (unfit > 0 && unfit === links.length);
   $('new-watch').hidden = !(kind === 'social' && one && !(of && of.count > 1));
@@ -2257,7 +2278,7 @@ function newJobs(type, links) {
   const at = startTime(chosen.start);
   Object.assign(body, { now: chosen.start === 'now', wifi: chosen.start === 'wifi', start_at: at ? Math.floor(at / 1000) : 0 });
   if (type === 'social') Object.assign(body, { preset: chosen.preset, single: links.every(inList) && !chosen.whole });
-  if (type === 'torrent') body.via = viaChoice();
+  if (type === 'torrent') Object.assign(body, { via: viaChoice(), torbox_only: onlyTorbox() });
   if (type !== kind) return body;
   const of = links.length === 1 && look.of;
   if (type === 'url') Object.assign(body, { concurrency: chosen.pieces, sha256: field('new-sha') });
@@ -2266,7 +2287,7 @@ function newJobs(type, links) {
   if (type === 'torrent') {
     if (picked && links.length === 1) {
       body.links = [picked.path];
-      body.torrent_files = selectionSpec(picked.files.map((f) => !picked.off.has(f.index)));
+      if (!body.torbox_only) body.torrent_files = selectionSpec(picked.files.map((f) => !picked.off.has(f.index)));
     }
     if (body.via !== 'torbox') Object.assign(body, { seed_ratio: +$('new-seed-ratio').value || 0, seed_time: field('new-seed-time') });
   }
@@ -2309,7 +2330,7 @@ $('new-form').addEventListener('submit', async (e) => {
   say(msg, 'Starting…');
   keepBrowser();
   let started = 0;
-  const failed = [], stay = [];
+  const failed = [], stay = [], stored = sorted.size === 1 && sorted.has('torrent') && onlyTorbox();
   for (const [type, some] of sorted) {
     if (some.some(isUnfit)) { failed.push(NO_VIDEOS); stay.push(...some); continue; }
     try {
@@ -2335,12 +2356,12 @@ $('new-form').addEventListener('submit', async (e) => {
   kindChosen = false;
   kind = 'url';
   $('new-sha').value = '';
-  chosen.whole = false;
+  chosen.whole = $('new-only').checked = false;
   const waits = (chosen.start || usualStart()) !== 'now';
   chosen.start = '';
   $('start-at').value = '';
   linksChanged();
-  toast(waits ? (started === 1 ? 'It’s waiting for its time' : started + ' downloads are waiting for their time') : started === 1 ? 'Download started' : started + ' downloads started');
+  toast(waits ? (started === 1 ? 'It’s waiting for its time' : started + ' downloads are waiting for their time') : stored ? 'TorBox gets ' + (started === 1 ? 'it' : 'them') : started === 1 ? 'Download started' : started + ' downloads started');
   if (trail[trail.length - 2] === '#downloads') history.back(); else go('#downloads', true);
 });
 

@@ -72,7 +72,7 @@ impl Daemon {
         let settings = self.settings();
         let mut retry = None;
         let stopped = |e: &anyhow::Error| canceled::is_canceled(e) || rt.cancel.is_cancelled();
-        let away = result.as_ref().err().filter(|e| !stopped(e)).and_then(|e| self.lost_drive(&j.id, e)).is_some();
+        let away = result.as_ref().err().filter(|e| !stopped(e) && !rt.elsewhere).and_then(|e| self.lost_drive(&j.id, e)).is_some();
         let refused = result.as_ref().err().and_then(|e| Self::refusal(j, e));
         let stored = self.store.modify_job(&j.id, |job| {
             let l = rt.live.lock().unwrap();
@@ -88,10 +88,11 @@ impl Daemon {
             job.options.again = false;
             match &result {
                 Ok(()) => {
+                    job.options.held = false;
                     job.status = JobStatus::Completed;
                     job.retry_count = 0;
                     job.options.only_missing = false;
-                    job.options.fresh = true;
+                    job.options.fresh = !rt.elsewhere;
                     job.options.ended = Local::now().timestamp();
                     // After a restart only the unpacking was still to do.
                     let before = if unpacked { job.options.files } else { 0 };
@@ -236,10 +237,32 @@ impl Daemon {
         Ok(())
     }
 
-    pub(super) fn resume_all(self: &Arc<Self>) -> Result<()> {
-        self.store.move_all(JobStatus::Paused, JobStatus::Queued)?;
+    /// Has everything that's paused go on, except what belongs to a channel
+    /// that is: that goes on along with it. Answers with what there's to say
+    /// of those.
+    pub(super) fn resume_all(self: &Arc<Self>) -> Result<String> {
+        let follows = self.paused_follows()?;
+        let mut left = 0;
+        if follows.is_empty() {
+            self.store.move_all(JobStatus::Paused, JobStatus::Queued)?;
+        } else {
+            for j in self.store.jobs()?.iter().filter(|j| j.status == JobStatus::Paused) {
+                left += i32::from(follows.contains(&j.options.follow));
+                self.store.modify_job(&j.id, |j| {
+                    j.options.held = follows.contains(&j.options.follow);
+                    if !j.options.held && j.status == JobStatus::Paused {
+                        j.status = JobStatus::Queued;
+                        j.error_msg.clear();
+                    }
+                })?;
+            }
+        }
         self.start_queued();
-        Ok(())
+        Ok(match left {
+            0 => String::new(),
+            1 => "One download stays paused, as its channel is".into(),
+            n => format!("{n} downloads stay paused, as their channels are"),
+        })
     }
 
     /// Notes that the user has opened what a job downloaded.
@@ -254,7 +277,10 @@ impl Daemon {
         match job.status {
             JobStatus::Paused | JobStatus::Failed => {
                 self.ask_at_once(&job);
-                self.store.update_status(id, JobStatus::Queued, "")?;
+                self.store.modify_job(id, |j| {
+                    (j.status, j.options.held) = (JobStatus::Queued, false);
+                    j.error_msg.clear();
+                })?;
                 self.start_queued();
             }
             // Asked for by itself, one that waits needn't any longer.
@@ -276,9 +302,10 @@ impl Daemon {
         }
         // In case what went wrong was TorBox's copy. Waited for, or it
         // could take the copy about to be added with it.
-        if let Some(forget) = self.forget_torbox(&job) {
-            forget.await;
-        }
+        let forgotten = match self.forget_torbox(&job) {
+            Some(forget) => forget.await,
+            None => false,
+        };
         // What's here, or was all had before, is downloaded again.
         if job.status == JobStatus::Completed || (job.options.only_new && job.resolved_paths.is_empty()) {
             self.forget_archive(id);
@@ -286,7 +313,10 @@ impl Daemon {
         self.store.modify_job(id, |j| {
             j.options.only_new &= j.status != JobStatus::Completed && !j.resolved_paths.is_empty();
             start_over(j);
-            j.options.torbox_id = 0;
+            // If it's still there, it goes on with that one.
+            if forgotten {
+                (j.options.torbox_id, j.options.torbox_own) = (0, false);
+            }
             j.options.now = false;
             j.retry_count = 0;
         })?;
@@ -297,7 +327,7 @@ impl Daemon {
     }
 
     /// Ends whatever a job is doing, for good.
-    async fn halt(&self, id: &str) {
+    pub(super) async fn halt(&self, id: &str) {
         self.stop_seeding(id).await;
         if let Some(rt) = self.runtime(id) {
             rt.stop().await;
@@ -371,7 +401,7 @@ pub(super) fn start_over(job: &mut Job) {
     (job.options.fresh, job.options.ended) = (false, 0);
     job.options.watched.clear();
     job.options.sponsor_parts.clear();
-    (job.options.again, job.options.turn) = (false, 0);
+    (job.options.again, job.options.held, job.options.turn) = (false, false, 0);
     job.error_msg.clear();
     job.status = JobStatus::Queued;
     if matches!(job.kind, JobType::Url | JobType::WebDav) {

@@ -490,6 +490,7 @@ async fn fake_torbox(rig: &Rig, state: &'static str) -> FakeTorBox {
     let srv = serve(move |r| {
         let ok = |data: String| Reply::ok(format!(r#"{{"success":true,"data":{data}}}"#));
         match r.path.trim_start_matches("/torrents/") {
+            "mylist" if !r.query.contains("id=") => ok("[]".into()),
             "createtorrent" => {
                 assert!(String::from_utf8_lossy(&r.body).contains("magnet:"));
                 ok(r#"{"torrent_id":42,"hash":"abc"}"#.into())

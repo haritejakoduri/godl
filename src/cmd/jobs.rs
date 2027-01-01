@@ -48,7 +48,13 @@ pub async fn list() -> Result<()> {
             j.id.clone(),
             j.kind.to_string(),
             // One that's held back says what for.
-            if v.due != 0 && !v.phase.is_empty() { format!("queued, {}", v.phase) } else { status_cell(j.status, &j.error_msg) },
+            if v.due != 0 && !v.phase.is_empty() {
+                format!("queued, {}", v.phase)
+            } else if j.options.torbox_only && j.status.finished() {
+                "in TorBox".into()
+            } else {
+                status_cell(j.status, &j.error_msg)
+            },
             progress_cell(j),
             format::speed(v.speed_bps),
             format::truncate(&j.source, 50),
@@ -114,7 +120,10 @@ impl IdOrAll {
             return Id { job_id }.run(one, verb).await;
         }
         client::ensure_running().await?;
-        client::call(Request::new(all)).await?;
+        let note = client::call(Request::new(all)).await?.note;
+        if !note.is_empty() {
+            println!("{note}.");
+        }
         println!("{}", Summary::of(&client::call(Request::new(Cmd::List)).await?.jobs).line());
         Ok(())
     }
@@ -126,6 +135,9 @@ pub struct Remove {
     /// Also delete the downloaded file(s): into the Recycle Bin or Trash, where there is one
     #[arg(short, long)]
     purge: bool,
+    /// Also delete a torrent from your TorBox account, where it stays otherwise if it was only stored there
+    #[arg(long)]
+    from_torbox: bool,
     /// Don't ask before deleting for good what can't go to the bin
     #[arg(short, long)]
     yes: bool,
@@ -134,18 +146,43 @@ pub struct Remove {
 impl Remove {
     pub async fn run(self) -> Result<()> {
         client::ensure_running().await?;
-        let req = Request { purge: self.purge, ..Request::job(Cmd::Remove, &self.job_id) };
+        let req = Request { purge: self.purge, from_torbox: self.from_torbox, ..Request::job(Cmd::Remove, &self.job_id) };
         let Some(r) = call_or_ask(req, self.yes, "Delete for good?").await? else {
             bail!("nothing was removed (use --yes to delete for good without being asked)");
         };
-        let id = r.into_job()?.job.id;
-        if self.purge && bin_it::has_one() && !self.yes {
+        let job = r.into_job()?.job;
+        let id = job.id;
+        if job.options.torbox_only {
+            println!(
+                "Removed {id} from the list{}",
+                if self.from_torbox { " and from your TorBox account" } else { " (it stays in your TorBox account)" }
+            );
+        } else if self.purge && bin_it::has_one() && !self.yes {
             println!("Removed {id}; what it downloaded is in the {}", bin_it::NAME);
         } else if self.purge {
             println!("Removed {id} and deleted its downloaded file(s)");
         } else {
             println!("Removed {id} from the list (files kept)");
         }
+        Ok(())
+    }
+}
+
+#[derive(Args)]
+pub struct DownloadHere {
+    job_id: String,
+    /// Only these of its files, as for "godl torrent"
+    #[arg(long, default_value = "", hide_default_value = true)]
+    files: String,
+}
+
+impl DownloadHere {
+    pub async fn run(self) -> Result<()> {
+        client::ensure_running().await?;
+        let mut req = Request::job(Cmd::DownloadHere, &self.job_id);
+        req.options.torrent_files = self.files;
+        let j = client::call(req).await?.into_job()?.job;
+        println!("{} is downloaded to {}; it stays in your TorBox account, too", j.id, j.output);
         Ok(())
     }
 }

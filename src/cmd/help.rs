@@ -92,6 +92,12 @@ fast direct connection. Set your TorBox API key in Settings ("s" in
 
 With "Fetch torrents through TorBox" on, --p2p sends one past TorBox.
 
+Only store it in your TorBox account, and nothing on this device. It
+stays there until you delete it. "godl download-here <job-id>" fetches it
+later:
+
+  godl torrent <magnet> --torbox-only
+
 Watch it while it downloads with "godl stream <job-id>" (or "o" in
 "godl status")."#;
 
@@ -303,6 +309,8 @@ like any other. Videos from before you followed are left alone.
   godl follow check                     # look now
   godl follow set <name> --download no  # only list what's new
   godl follow set <name> -o ~/Diaries   # save its videos there from now on
+  godl follow pause <name>              # for a while; all without a name
+  godl follow resume <name>             # catches up; not with --from-now
   godl follow remove <name>             # its videos stay
   godl follow add <feed> --with desktop # a podcast, or a feed of torrents
   godl follow import takeout.zip --list # what's in an export from YouTube"#;

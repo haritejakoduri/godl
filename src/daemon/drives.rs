@@ -66,7 +66,7 @@ impl Daemon {
     /// long to go on. Says whether any of it is on one that could go.
     pub(super) fn mind_drives(&self, running: &[(String, std::sync::Arc<Runtime>)]) -> bool {
         let mut could = false;
-        for (id, rt) in running {
+        for (id, rt) in running.iter().filter(|(_, rt)| !rt.elsewhere) {
             let Ok(dir) = self.store.job(id).map(|j| folder(&j)) else { continue };
             if disk::wait(|| folders::check(&dir)).is_err() {
                 rt.put_back();

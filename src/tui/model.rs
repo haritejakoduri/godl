@@ -37,7 +37,7 @@ use crate::{
     connections::Book,
     daemon::{
         inside::Also,
-        protocol::{Cmd, JobView},
+        protocol::{Cmd, JobView, Response},
         whendone::What,
     },
     folders::Whole,
@@ -85,6 +85,8 @@ pub enum Msg {
     Answer(u64, Answer),
     /// What the daemon says to a [`Web`], and what's to follow.
     Web(super::effects::Then, Result<Value>),
+    Called(super::effects::Told, Box<Result<Response>>),
+    Then(Box<dyn FnOnce(&mut Model) -> Option<Effect> + Send>),
     Sound(sound::Now),
     /// Something to tell, and whether it went wrong.
     Say(String, bool),
@@ -305,14 +307,15 @@ impl Model {
         None
     }
 
-    fn screen(&mut self) -> Option<&mut dyn Screen> {
-        Some(match self.section {
-            Section::Watch => &mut self.watch,
-            Section::Following => &mut self.following,
-            Section::Tv => &mut self.tv,
-            Section::Devices => &mut self.devices,
-            Section::Downloads | Section::Settings => return None,
-        })
+    /// What became of downloads the page's way of starting them began.
+    pub fn started(&mut self, r: Result<Value>) {
+        match &r {
+            Ok(v) => match v["failed"][0]["error"].as_str() {
+                Some(e) => self.note = (capital(e), true),
+                None => self.say(format!("{} started", count(v["started"].as_array().map_or(0, Vec::len), "download"))),
+            },
+            Err(e) => self.fail(e),
+        }
     }
 
     fn shown(&self) -> Option<&dyn Screen> {
@@ -356,14 +359,23 @@ impl Model {
                 }
                 if before.devices != self.also.devices {
                     all.extend(self.devices.changed(&self.also));
+                    if let Some(pop) = self.devices.question(&before, &self.also) {
+                        self.pop = Some(pop);
+                    }
                 }
                 return Effect::all(all);
             }
             Msg::Lost(e) => self.lost = Some(e),
             Msg::Tick => return self.anim.step(Instant::now()).then_some(Effect::Tick),
             Msg::Web(then, answer) => return then(self, answer),
+            Msg::Called(then, answer) => return then(self, *answer),
+            Msg::Then(f) => return f(self),
             Msg::Sound(now) => return self.sound.heard(now),
-            Msg::Say(s, wrong) => self.note = (s, wrong),
+            Msg::Say(s, wrong) => {
+                if !s.is_empty() {
+                    self.note = (s, wrong);
+                }
+            }
             Msg::NoBin { ids, torbox, why } => {
                 let yes = move |_: &mut Self, _| Some(Effect::Remove { ids, purge: true, torbox, sure: true });
                 self.pop = Some(Pop::ask("Delete for good?", why, "delete for good", yes).no("keep"));
@@ -457,7 +469,10 @@ impl Model {
         let begun = self.over.is_some() || self.shown().is_some_and(|s| s.busy());
         if links.len() > 1 && free && (adding || !(self.typing() || begun)) {
             self.help = false;
-            return self.open(Over::Add(Add::many(&links)), Some(Ask::Settings));
+            let add = Add::many(&links);
+            let look = add.look_at_all();
+            let settings = self.open(Over::Add(add), Some(Ask::Settings));
+            return Effect::all(settings.into_iter().chain(look).collect());
         }
         if !self.typing() && is_link(s.trim()) && !begun && free {
             self.help = false;
@@ -528,21 +543,7 @@ impl Model {
     /// Opens one download.
     pub fn look_into(&mut self, id: String) -> Option<Effect> {
         self.section = Section::Downloads;
-        let mut all: Vec<Effect> = vec![];
-        let missing = self.snapshot.iter().any(|v| v.job.id == id && !v.job.options.missing.is_empty());
-        if missing {
-            all.push(Web::get(format!("/api/jobs/{id}/missing"), {
-                let id = id.clone();
-                move |m, r| {
-                    if let Some(Over::Details(d)) = m.over.as_mut().filter(|o| matches!(o, Over::Details(d) if d.job == id)) {
-                        d.missing(r);
-                    }
-                    None
-                }
-            }));
-        }
-        all.extend(self.open(Over::Details(Details::new(id.clone())), Some(Ask::Open(id))));
-        Effect::all(all)
+        self.open(Over::Details(Details::new(id.clone())), Some(Ask::Open(id)))
     }
 
     pub fn show(&mut self, section: Section) -> Option<Effect> {
@@ -935,6 +936,13 @@ impl Model {
         Some(Effect::Jobs { cmd, ids })
     }
 
+    /// What's at the new link isn't quite the same.
+    pub fn ask_new_link(&mut self, id: String, link: String, why: String) -> Option<Effect> {
+        let yes = move |_: &mut Self, _| Some(Effect::NewLink { id, link, sure: true });
+        self.pop = Some(Pop::ask("Go on from it all the same?", why, "go on", yes));
+        None
+    }
+
     /// A song that's here plays on in the background, where it can.
     fn play(&mut self, v: JobView) -> Option<Effect> {
         let sound = words::play(&v.job) == Some("listen");
@@ -1002,7 +1010,7 @@ impl Model {
         }
         items.push(Item::press(key('R'), if here { "Download again" } else { "Start over" }));
         if !j.status.finished() && j.status != JobStatus::Canceled {
-            items.push(Item::press(key('x'), "Cancel"));
+            items.push(Item::new(key('x'), "Cancel", |m, _| m.act(KeyCode::Char('x'))));
         }
         items.push(Item::press(key('d'), "Remove"));
         if !j.options.torbox_only {

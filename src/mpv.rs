@@ -84,6 +84,24 @@ pub fn play_past(target: &str, auth: Option<&Auth>, parts: &[sponsor::Segment]) 
     launch(&exe, &args)
 }
 
+/// mpv itself, which can be talked to while it plays. VLC can't.
+pub fn found() -> Option<PathBuf> {
+    find().ok().filter(|(_, player)| *player == Player::Mpv).map(|(exe, _)| exe)
+}
+
+/// Plays a file from `at` on, in seconds, and says whether it can be talked
+/// to, at `ipc`.
+pub fn play_from(target: &str, parts: &[sponsor::Segment], at: f64, ipc: &str) -> Result<bool> {
+    let (exe, player) = find()?;
+    let mut args = skip_args(player, sponsor::chosen(), parts);
+    args.extend(match player {
+        Player::Mpv => vec![format!("--start={at:.1}"), format!("--input-ipc-server={ipc}")],
+        Player::Vlc => vec![format!("--start-time={at:.1}")],
+    });
+    args.push(target.into());
+    launch(&exe, &args).map(|()| player == Player::Mpv)
+}
+
 /// Has mpv skip sponsor parts, unless that's off. VLC has no way to.
 fn skip_args(player: Player, mode: sponsor::Mode, parts: &[sponsor::Segment]) -> Vec<String> {
     if player != Player::Mpv || mode == sponsor::Mode::Off { vec![] } else { sponsor::mpv_args(parts) }

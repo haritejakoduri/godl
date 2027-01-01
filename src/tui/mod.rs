@@ -30,7 +30,9 @@ mod settings;
 mod share;
 mod sort;
 mod sound;
+mod times;
 mod tv;
+mod value;
 mod watch;
 mod words;
 

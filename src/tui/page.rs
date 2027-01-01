@@ -305,6 +305,17 @@ impl Page {
         self.body.focus = self.body.rows.len() - 1;
     }
 
+    /// Says what the current row is for where that moves nothing about, if
+    /// there's such a place and nothing else is said there.
+    pub fn explain(&mut self, title: &str, s: &str) -> bool {
+        let room = self.under.is_none() && matches!((self.fit(), self.height), (Fit::Wide, 30..) | (Fit::Usual, 24..));
+        if room && self.aside.is_none() {
+            self.aside(title, vec![soft(s.to_string()).into()]);
+            return true;
+        }
+        false
+    }
+
     /// Something to tell, in the last edge above the keys.
     pub fn note(&mut self, color: Color, s: &str) {
         let style = Style::new().fg(color);
@@ -651,8 +662,9 @@ impl Page {
 
     fn draw_rows(&self, buf: &mut Buffer, across: Range<usize>, lines: Range<usize>) {
         let body = &self.body;
-        // From the top, unless the row it's about would be out of sight.
-        let skip = (body.focus + 1).saturating_sub(lines.len());
+        // From the top, unless there's more than fits. Then the row it's
+        // about is in the middle.
+        let skip = body.focus.saturating_sub(lines.len() / 2).min(body.rows.len().saturating_sub(lines.len()));
         let columns = body.rows.iter().map(|r| r.columns.len()).max().unwrap_or(0);
         let wide = |i: usize| body.rows.iter().filter_map(|r| r.columns.get(i)).map(Span::width).max().unwrap_or(0);
         let wide: Vec<usize> = (0..columns).map(wide).collect();

@@ -21,7 +21,7 @@ use url::Url;
 
 use self::gate::{HostGate, jitter};
 use crate::{
-    connections::Connection,
+    connections::{Connection, Kind},
     disk,
     httpx::{self, Body, Transfer},
     limiter::{self, Limiter},
@@ -95,6 +95,9 @@ impl Client {
     }
 
     pub fn connect(c: &Connection) -> Result<Self> {
+        if c.kind != Kind::WebDav {
+            bail!("“{}” is an FTP or SFTP server; give “godl url” a link to what’s on it", c.name);
+        }
         Self::new(&c.url, &c.username, &c.password, c.insecure)
     }
 

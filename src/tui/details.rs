@@ -8,8 +8,9 @@ use super::{
     effects::{Answer, Ask},
     files::Files,
     model::{Context, Next, plain},
-    page::{Head, Key, Page, bad, bold, cut, soft},
-    paint::{BAD, SOFT},
+    list::{color, fact},
+    page::{Bar, Cell, Key, Page, Row, bad, bold, colored, cut, dim, soft},
+    paint::{BAD, PAUSED, SOFT},
     words,
 };
 use crate::{
@@ -21,10 +22,12 @@ use crate::{
 pub const KEYS: &[Key] = &[
     ("space", "Pause, resume, start now or try again"),
     ("o", "Watch it or listen to it"),
+    ("e  l", "Rename it, give it a new link"),
+    ("O  c", "Open its folder, copy its link"),
+    ("M", "Try those of a list again that are missing"),
     ("d  D", "Remove it, or its files too"),
     ("R", "Start it over"),
-    ("c", "Choose which files of a torrent to download"),
-    ("x", "While choosing, tick a file or not"),
+    ("x", "Choose which files of a torrent to download"),
     ("a  n", "Tick all of them, or none"),
     ("s  u", "Apply what’s ticked, or undo it"),
     ("esc", "Back"),
@@ -136,7 +139,7 @@ impl Details {
                 return Next::Ask(Ask::JobFiles(self.job.clone()));
             }
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | 'i') => return Next::close(),
-            KeyCode::Char('c') if self.choosing.is_none() && self.view(cx).is_some_and(|j| j.job.kind == JobType::Torrent) => {
+            KeyCode::Char('x') if self.choosing.is_none() && self.view(cx).is_some_and(|j| j.job.kind == JobType::Torrent) => {
                 self.choosing = Some(Choosing::Asked);
                 return Next::Ask(Ask::TorrentChoice(self.job.clone()));
             }
@@ -151,7 +154,7 @@ impl Details {
             }
             // What they do in the list, for this one.
             KeyCode::Char(c @ (' ' | 'x')) if !(asked || tickable && c == 'x') => return Next::Act(code),
-            KeyCode::Char('o' | 'd' | 'D' | 'r' | 'R') => return Next::Act(code),
+            KeyCode::Char('o' | 'd' | 'D' | 'r' | 'R' | 'e' | 'l' | 'c' | 'O' | 'M' | 'C') => return Next::Act(code),
             _ => {
                 if let Some(f) = &mut self.files {
                     f.key(code, tickable, usize::from(cx.size.1) / 2);
@@ -169,15 +172,22 @@ impl Details {
                 Some(Choosing::Offline) => vec![("space", "tick"), ("a", "all"), ("n", "none")],
                 _ => words::step(v).map(|(_, does)| ("space", does)).into_iter().collect(),
             });
-            keys.extend(words::play(&v.job).map(|does| ("o", does)));
+            let j = &v.job;
+            if j.status == JobStatus::Failed && j.kind == JobType::Url {
+                keys.insert(0, ("l", "new link"));
+            }
+            if !j.options.missing.is_empty() {
+                keys.push(("M", "try missing again"));
+            }
+            keys.extend(words::play(j).map(|does| ("o", does)));
             match self.choosing {
                 Some(Choosing::Live) if self.changed() == 0 => keys.push(("x", "tick")),
-                None if v.job.kind == JobType::Torrent => keys.push(("c", "choose files")),
+                None if j.kind == JobType::Torrent => keys.push(("x", "choose files")),
                 _ => {}
             }
-            keys.push(("d", "remove"));
+            keys.extend([("m", "menu"), ("d", "remove")]);
         }
-        keys.extend([("?", "help"), ("esc", "back")]);
+        keys.extend([("?", "keys"), ("esc", "back")]);
         keys
     }
 
@@ -185,36 +195,60 @@ impl Details {
         let Some(v) = self.view(cx) else { return };
         let j = &v.job;
         let going = !j.status.finished() && j.status != JobStatus::Canceled;
-        let part = format::fraction(j.bytes_done, j.bytes_total);
-        let size = words::size(j);
-        page.head(Head {
-            name: vec![bold(j.name()), soft(if size.is_empty() { size } else { format!("  {size}") })],
-            number: (going && j.bytes_total > 0)
-                .then(|| (words::percent(j.bytes_done, j.bytes_total).trim_end_matches('%').into(), "%".into())),
-            line: words::progress(v, Local::now()),
-            level: Some(cx.anim.part(&j.id).unwrap_or(part)),
-        });
+        page.title(j.name(), words::progress(v, Local::now()));
         page.keys(&self.keys(cx));
+        self.about(page, v);
+        if j.status == JobStatus::Active {
+            page.speed("Its speed", words::speed(v.speed_bps), cx.anim.graph(Some(&j.id), page.width.saturating_sub(8)));
+        }
 
+        if going && (j.bytes_total > 0 || j.bytes_done > 0) {
+            let part = cx.anim.part(&j.id).unwrap_or_else(|| format::fraction(j.bytes_done, j.bytes_total));
+            let (end, wide) = (page.inner(), page.inner().saturating_sub(18));
+            let size = if j.bytes_total > 0 { format::bytes(j.bytes_total) } else { String::new() };
+            let percent = if j.bytes_total > 0 { words::percent(j.bytes_done, j.bytes_total) } else { String::new() };
+            let cells = vec![Cell::to(wide + 6, bold(percent)), Cell::to(end, soft(size))];
+            page.row(Row { bar: Some((Bar::to(part).color(color(j)), 0, wide)), cells, ..Default::default() });
+            page.gap();
+        }
+        if j.status == JobStatus::Failed {
+            page.text(bad(words::why(v, false)));
+            if j.kind == JobType::Url && !j.options.torbox_only {
+                let on = if j.bytes_done > 0 && j.bytes_total > 0 {
+                    format!("goes on from {} if it’s the same file", words::percent(j.bytes_done, j.bytes_total))
+                } else {
+                    "starts it with that".into()
+                };
+                page.text(soft(format!("If the link doesn’t work any more, get a new one from where you found it. Press l to paste it, and godl {on}.")));
+            }
+            page.gap();
+        }
         let mut fact = |name: &str, value: String, more: &'static str| {
             // A magnet link goes on for a page.
-            page.text(vec![soft(format!("{name:10}")), cut(&value, 240).into(), soft(more)]);
+            page.text(vec![dim(format!("{name:10}")), cut(&value, 240).into(), soft(more)]);
         };
         let by_torbox = if j.options.torbox() { " · by way of TorBox" } else { "" };
-        fact(if j.kind == JobType::WebDav { "Server" } else { "From" }, j.source.clone(), by_torbox);
+        fact(if j.kind == JobType::WebDav { "Server" } else { "From" }, crate::remote::shown(&j.source), by_torbox);
         if !j.options.torbox_only {
             fact("Saved to", words::saved_to(j), "");
         }
         fact("Added", words::ago(j.created_at, Local::now()), "");
-        if j.status == JobStatus::Failed {
-            page.gap();
-            page.text(bad(words::why(v, false)));
-        }
 
         if !self.msg.is_empty() {
             page.note(if self.msg.starts_with("Appl") { SOFT } else { BAD }, &self.msg);
         } else if let Some(f) = self.files.as_ref().filter(|_| self.changed() > 0) {
             page.note(SOFT, &if f.any() { f.chosen() } else { "Tick at least one file.".into() });
+        }
+        if !j.options.missing.is_empty() {
+            page.heading(format!("{} missing", j.options.missing.len()));
+            let most = (page.room() / 2).max(3);
+            for m in j.options.missing.iter().take(most) {
+                let name = [&m.title, &m.link, &m.id].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or("One of them".into());
+                page.row(Row::new(colored(PAUSED, "!"), vec![name.into()], soft(cut(&words::uncapital(&m.why), page.inner() / 2))));
+            }
+            if j.options.missing.len() > most {
+                page.text(dim(format!("and {} more", j.options.missing.len() - most)));
+            }
         }
         let about = match (&self.files, self.choosing) {
             (_, Some(Choosing::Asked)) if j.source.starts_with("magnet:") => {
@@ -224,9 +258,7 @@ impl Details {
             _ if !self.err.is_empty() => &self.err,
             _ => &self.note,
         };
-        let files = self.files.as_ref().filter(|_| self.err.is_empty() && self.choosing != Some(Choosing::Asked));
-        // One file with the download's own name says nothing new.
-        let files = files.filter(|f| !matches!(&f.all[..], [only] if paths::base_name(&only.path) == j.name()) && !f.all.is_empty());
+        let files = self.listed().filter(|f| !matches!(&f.all[..], [only] if paths::base_name(&only.path) == j.name()) && !f.all.is_empty());
         if let Some(f) = files {
             let here = f.all.iter().filter(|f| f.length > 0 && f.done >= f.length).count();
             let some = if here > 0 && here < f.all.len() { format!(" · {here} of them here") } else { String::new() };
@@ -239,6 +271,34 @@ impl Details {
         }
         if let Some(f) = files {
             f.draw(page, self.tickable());
+        }
+    }
+
+    /// The files, once it's known which there are.
+    fn listed(&self) -> Option<&Files> {
+        self.files.as_ref().filter(|_| self.err.is_empty() && self.choosing != Some(Choosing::Asked))
+    }
+
+    fn about(&self, page: &mut Page, v: &JobView) {
+        let j = &v.job;
+        if j.status == JobStatus::Failed {
+            let mut lines = vec![bad(words::why(v, true)).into(), fact("so far", words::so_far(v)), fact("from", words::from(j))];
+            if v.retry_in > 0 {
+                lines.push(soft("It tries again by itself.").into());
+            }
+            return page.aside("What happened", lines);
+        }
+        match self.listed().and_then(|f| f.all.get(f.cursor)) {
+            Some(f) => {
+                let size = if f.length > 0 { format::bytes(f.length) } else { "not known".into() };
+                let here = match () {
+                    () if f.length > 0 && f.done >= f.length => "all of it".into(),
+                    () if f.done > 0 => words::percent(f.done, f.length),
+                    () => "not yet".into(),
+                };
+                page.aside("Chosen file", vec![bold(f.path.clone()).into(), fact("size", size), fact("here", here)]);
+            }
+            None => page.aside("Chosen", vec![fact("from", words::from(j)), fact("so far", words::so_far(v))]),
         }
     }
 }

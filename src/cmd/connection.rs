@@ -88,9 +88,10 @@ fn list() -> Result<()> {
     }
     let rows = all.into_iter().map(|c| {
         let kind = match c.kind {
-            Kind::WebDav => "webdav",
+            Kind::WebDav => "webdav".into(),
+            Kind::Ftp => c.url.split(':').next().unwrap_or_default().to_string(),
         };
-        vec![c.name, kind.into(), if c.username.is_empty() { "-".into() } else { c.username }, c.url]
+        vec![c.name, kind, if c.username.is_empty() { "-".into() } else { c.username }, c.url]
     });
     out::table(&["NAME", "TYPE", "USERNAME", "URL"], rows.collect());
     Ok(())

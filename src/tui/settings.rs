@@ -10,6 +10,7 @@ use super::{
     model::Next,
     page::{Key, Page},
     paint::BAD,
+    times::{clock, minute},
 };
 use crate::{
     browsers, limiter, paths, sponsor,
@@ -55,27 +56,6 @@ fn whole(v: &str, min: i64, max: i64, what: &str) -> Result<i64> {
         Ok(n) if (min..=max).contains(&n) => Ok(n),
         _ => bail!("It must be {what}."),
     }
-}
-
-fn clock(m: i64) -> String {
-    let h = m / 60;
-    format!("{}:{:02} {}", (h + 11) % 12 + 1, m % 60, if h < 12 { "AM" } else { "PM" })
-}
-
-/// A time as a minute of the day: "11 PM", "11:30 pm", "23:30".
-fn minute(v: &str) -> Result<i64> {
-    let v = v.trim().to_lowercase();
-    let half = ["am", "pm"].iter().position(|h| v.ends_with(h));
-    let (h, m) = match &v[..v.len() - if half.is_some() { 2 } else { 0 }].trim_end() {
-        t if t.contains(':') => t.split_once(':').unwrap_or_default(),
-        t => (*t, "0"),
-    };
-    let time = match (h.parse::<i64>(), m.parse::<i64>(), half) {
-        (Ok(h @ 1..=12), Ok(m @ 0..=59), Some(half)) => Some((h % 12 + 12 * half as i64) * 60 + m),
-        (Ok(h @ 0..=23), Ok(m @ 0..=59), None) => Some(h * 60 + m),
-        _ => None,
-    };
-    time.ok_or_else(|| anyhow::anyhow!("It must be a time, such as 11:00 PM."))
 }
 
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -577,18 +557,6 @@ impl SettingsTab {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn times_of_the_day() {
-        for (typed, m) in [("11 PM", 1380), ("11:30pm", 1410), ("23:05", 1385), ("7", 420), ("12:00 am", 0), ("12 PM", 720), ("0:00", 0)] {
-            assert_eq!(minute(typed).unwrap(), m, "{typed}");
-            assert_eq!(minute(&clock(m)).unwrap(), m);
-        }
-        for wrong in ["", "pm", "13 PM", "24:00", "7:60", "ज़:१", "0 am"] {
-            assert!(minute(wrong).is_err(), "{wrong}");
-        }
-        assert_eq!((clock(1380), clock(5)), ("11:00 PM".into(), "12:05 AM".into()));
-    }
 
     #[test]
     fn days_as_they_are_written() {

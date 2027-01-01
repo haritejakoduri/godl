@@ -1,38 +1,35 @@
-//! Picking files off a saved WebDAV server: choose or add the server, then
-//! walk its folders and queue what's wanted.
+//! Picking files off a saved server: add it, then walk its folders and
+//! queue what's wanted.
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use anyhow::{Result, bail};
 use chrono::{DateTime, Local};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::Span;
+use serde_json::json;
 
 use super::{
-    effects::{Ask, Effect},
+    effects::{Ask, Effect, Web},
     form::{Field, Form, Pressed, Value},
     input::Search,
     kept::{Folders, Kept},
-    model::{Context, Next, Section, plain},
-    page::{Glass, Key, Page, Row, bold, moved, soft, tick},
+    list::fact,
+    model::{Context, Next, plain},
+    page::{Key, Page, Row, bold, moved, tick},
     paint::{BAD, SOFT},
     sort::{self, EntrySort},
 };
 use crate::{
     connections::{Book, Connection, Kind},
-    format, kinds,
+    format, kinds, remote,
     webdav::{Client, Entry},
 };
 
-const LIST_KEYS: &[Key] = &[
-    ("enter", "Look through it"),
-    ("a", "Add a server"),
-    ("d", "Remove it"),
-    ("1-4", "Downloads, Servers, Share, Settings (or tab)"),
-    ("q", "Quit; downloads go on"),
-];
-
-const FOLDER_KEYS: &[Key] = &[
+pub const KEYS: &[Key] = &[
     ("enter", "Open a folder"),
     ("left", "Up to the folder it's in"),
     ("space", "Choose it, or not"),
@@ -47,24 +44,50 @@ const FOLDER_KEYS: &[Key] = &[
     ("esc", "Back to the servers"),
 ];
 
+/// What's behind a connection.
+#[derive(Clone)]
+pub enum Server {
+    Dav(Client),
+    /// The link to where it begins, with the login in it.
+    Ftp(String),
+}
+
+impl Server {
+    fn connect(c: &Connection) -> Result<Self> {
+        Ok(match c.kind {
+            Kind::WebDav => Self::Dav(Client::connect(c)?),
+            Kind::Ftp if c.username.is_empty() => Self::Ftp(c.url.clone()),
+            Kind::Ftp => Self::Ftp(remote::with_login(&c.url, &c.username, &c.password)?),
+        })
+    }
+
+    pub async fn list(&self, dir: &str) -> Result<Vec<Entry>> {
+        match self {
+            Self::Dav(client) => client.list(dir).await,
+            Self::Ftp(link) => remote::list(link, dir, &Arc::new(remote::Keys::own()?)).await,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Browse {
-    conns: Vec<Connection>,
-    cursor: usize,
-    form: Option<Form>,
-    /// About the last thing done to the list, until the next key.
-    msg: String,
-    err: String,
+    pub conns: Vec<Connection>,
+    pub form: Option<Form>,
+    /// Whether the one that's being filled in answers.
+    tried: Option<Result<usize>>,
     /// Browsing one, once it's picked.
     pub folder: Option<Folder>,
 }
 
+/// In the place of a name, for one that has none yet.
+const TRIED: &str = "";
+
+const TRY: usize = 6;
+
 impl Browse {
-    /// Shows what's saved by now. It may well be nothing: this is where the
-    /// first server can be added.
+    /// Shows what's saved by now. It may well be nothing.
     pub fn enter(&mut self, book: &Book) -> Result<()> {
         self.conns = book.list()?;
-        self.cursor = self.cursor.min(self.conns.len().saturating_sub(1));
         Ok(())
     }
 
@@ -75,132 +98,101 @@ impl Browse {
         }
     }
 
-    /// Whether a server is being filled in, which is to be finished or left
-    /// before anything else.
-    pub fn adding(&self, section: Section) -> bool {
-        section == Section::Servers && self.folder.is_none() && self.form.is_some()
-    }
-
     /// How an open folder is sorted.
     pub fn sorted(&self) -> Option<(EntrySort, bool)> {
         self.folder.as_ref().map(|f| (f.order.sort, f.order.reversed))
     }
 
-    pub fn help(&self) -> &'static [Key] {
-        if self.folder.is_some() { FOLDER_KEYS } else { LIST_KEYS }
+    /// Begins to fill one in.
+    pub fn add(&mut self) {
+        let mut form = Form::new(vec![
+            Field::text("Address", "").empty("https://…/dav, sftp://… or ftp://…"),
+            Field::text("Name", "").help("What to call it here. Letters, digits, - and _.").check(named),
+            Field::text("Username", ""),
+            Field::new("Password", Value::Secret(String::new())),
+            Field::new("Skip the certificate check", Value::Toggle(false)).help("For a server of your own that made its certificate itself."),
+            Field::new("Save server", Value::Button { main: true }),
+            Field::new("Try it", Value::Button { main: false }),
+        ]);
+        form.edit();
+        (self.form, self.tried) = (Some(form), None);
     }
 
-    pub fn key(&mut self, k: KeyEvent, cx: &Context) -> Next {
+    pub fn open(&mut self, at: usize, book: &Book) -> Result<Next> {
+        let Some(conn) = self.conns.get(at) else { return Ok(Next::Stay) };
+        let mut f = Folder::open(conn.clone(), Kept::read(book).folders)?;
+        let ask = f.go("/".into());
+        self.folder = Some(f);
+        Ok(ask)
+    }
+
+    /// While one of its own screens is open. `None` leads back to the rest.
+    pub fn key(&mut self, k: KeyEvent, cx: &Context) -> Option<Next> {
         if let Some(f) = &mut self.folder {
-            return f.key(k, cx).unwrap_or_else(|| {
+            let next = f.key(k, cx);
+            if next.is_none() {
                 self.folder = None;
-                Next::Stay
-            });
+            }
+            return Some(next.unwrap_or(Next::Stay));
         }
-        if let Some(form) = &mut self.form {
-            match form.key(k) {
-                Pressed::Nothing | Pressed::Changed(_) => {}
-                Pressed::Close => self.form = None,
-                Pressed::Go(_) => {
-                    if let Err(e) = connection(form).and_then(|c| self.add(c, cx.book))
-                        && let Some(form) = &mut self.form
-                    {
-                        form.err = format!("{e:#}");
+        let form = self.form.as_mut()?;
+        match form.key(k) {
+            Pressed::Changed(0) => form.fields[4].shown = !remote::is(form.text(0).trim()),
+            Pressed::Nothing | Pressed::Changed(_) => {}
+            Pressed::Close => self.form = None,
+            Pressed::Go(TRY) => match connection(form).and_then(|c| Server::connect(&c)) {
+                Ok(at) => {
+                    form.said = "Trying it…";
+                    return Some(Next::Ask(Ask::List { at, server: TRIED.into(), dir: "/".into() }));
+                }
+                Err(e) => form.err = format!("{e:#}"),
+            },
+            Pressed::Go(_) => {
+                let done = connection(form).and_then(|c| {
+                    let name = c.name.clone();
+                    Server::connect(&c)?;
+                    cx.book.add(c)?;
+                    Ok(name)
+                });
+                match done.and_then(|name| self.enter(cx.book).map(|()| name)) {
+                    Ok(name) => {
+                        self.form = None;
+                        return Some(Next::Say(format!("“{name}” saved")));
                     }
+                    Err(e) => self.form.iter_mut().for_each(|f| f.err = format!("{e:#}")),
                 }
             }
-            return Next::Stay;
         }
-        self.msg.clear();
-        self.err.clear();
-        let current = self.conns.get(self.cursor);
-        match plain(k) {
-            KeyCode::Esc => return Next::close(),
-            KeyCode::Char('a') => {
-                let mut form = Form::new(vec![
-                    Field::text("Address", "").empty("https://cloud.example.com/remote.php/dav/files/you/"),
-                    Field::text("Name", "").help("What to call it here. Letters, digits, - and _.").check(named),
-                    Field::text("Username", ""),
-                    Field::new("Password", Value::Secret(String::new())),
-                    Field::new("Skip the certificate check", Value::Toggle(false))
-                        .help("For a server of your own that made its certificate itself."),
-                    Field::new("Save server", Value::Button { main: true }),
-                ]);
-                form.edit();
-                self.form = Some(form);
-            }
-            KeyCode::Char('d' | 'x') => {
-                if let Some(c) = current {
-                    return Next::Forget(c.name.clone());
-                }
-            }
-            KeyCode::Enter => {
-                let Some(conn) = current else { return Next::Stay };
-                match Folder::open(conn.clone(), Kept::read(cx.book).folders) {
-                    Ok(mut f) => {
-                        let ask = f.go("/".into());
-                        self.folder = Some(f);
-                        return ask;
-                    }
-                    Err(e) => self.err = format!("{e:#}"),
-                }
-            }
-            code => self.cursor = moved(code, self.cursor, self.conns.len(), 10).unwrap_or(self.cursor),
-        }
-        Next::Stay
-    }
-
-    fn add(&mut self, c: Connection, book: &Book) -> Result<()> {
-        let name = c.name.clone();
-        book.add(c)?;
-        self.enter(book)?;
-        self.cursor = self.conns.iter().position(|c| c.name == name).unwrap_or(0);
-        self.msg = format!("“{name}” saved");
-        self.form = None;
-        Ok(())
+        Some(Next::Stay)
     }
 
     pub fn listed(&mut self, server: &str, dir: String, entries: Result<Vec<Entry>>) {
+        if server == TRIED {
+            if let Some(form) = &mut self.form {
+                form.said = "";
+                match entries {
+                    Ok(_) => form.said = "It works. Save it, and look through it.",
+                    Err(e) => form.err = format!("{e:#}"),
+                }
+            }
+            return;
+        }
         if let Some(f) = self.folder.as_mut().filter(|f| f.conn.name == server && f.loading.as_ref() == Some(&dir)) {
             f.listed(dir, entries);
         }
     }
 
-    pub fn draw(&self, page: &mut Page) {
-        if let Some(f) = &self.folder {
-            return f.draw(page);
-        }
-        if let Some(form) = &self.form {
-            page.text(bold("Add a server"));
-            page.text(soft("WebDAV, such as Nextcloud or a NAS."));
-            page.keys(&[("enter", "edit"), ("esc", "back")]);
-            page.gap();
-            return form.draw(page);
-        }
-        let mut keys = vec![("a", "add a server")];
-        if !self.conns.is_empty() {
-            keys = vec![("enter", "open"), ("a", "add"), ("d", "remove")];
-        }
-        keys.extend([("?", "help"), ("q", "quit")]);
-        page.keys(&keys);
-        page.note(SOFT, &self.msg);
-        page.note(BAD, &self.err);
-        if self.conns.is_empty() {
-            page.text(bold("No servers yet"));
-            return page.text(soft("Add a WebDAV server, such as Nextcloud or a NAS, to look through its folders and download from them."));
-        }
-        let tall = 3 * self.conns.len() <= page.room();
-        page.list(
-            self.conns.len(),
-            self.cursor,
-            |_| if tall { 3 } else { 1 },
-            |i| {
-                let c = &self.conns[i];
-                let address = c.url.split_once("://").map_or(&c.url[..], |(_, rest)| rest).trim_end_matches('/').to_string();
-                let row = Row::new("".into(), vec![bold(c.name.clone())], address);
-                vec![row.on(Glass { tall, ..Default::default() }).here(i == self.cursor)]
-            },
-        );
+    pub fn draw_form(&self, page: &mut Page) {
+        let Some(form) = &self.form else { return };
+        let kind = match form.text(0).trim().split_once("://") {
+            Some(("sftp", _)) => "SFTP, going by the address",
+            Some(("ftp" | "ftps", _)) => "FTP, going by the address",
+            Some(("http" | "https", _)) => "WebDAV, going by the address",
+            _ => "WebDAV, FTP or SFTP",
+        };
+        page.popup("Add a server", kind);
+        page.keys(&[("enter", "change"), ("tab", "next"), ("esc", "back")]);
+        form.draw(page);
     }
 }
 
@@ -217,18 +209,19 @@ fn connection(f: &Form) -> Result<Connection> {
     if url.is_empty() {
         bail!("It needs an address.");
     }
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        bail!("The address must start with http:// or https://");
+    let ftp = remote::is(&url);
+    if !ftp && !url.starts_with("http://") && !url.starts_with("https://") {
+        bail!("The address must start with https://, http://, sftp:// or ftp://");
     }
     if name.is_empty() {
         bail!("It needs a name.");
     }
-    Ok(Connection { name, kind: Kind::WebDav, url, username, password: f.text(3), insecure: f.on(4), created_at: Default::default() })
+    Ok(Connection { name, kind: if ftp { Kind::Ftp } else { Kind::WebDav }, url, username, password: f.text(3), insecure: f.on(4), created_at: Default::default() })
 }
 
 pub struct Folder {
     conn: Connection,
-    client: Client,
+    server: Server,
     /// The folder on screen, starting with "/".
     pub path: String,
     entries: Vec<Entry>,
@@ -242,6 +235,8 @@ pub struct Folder {
     /// The folder being listed.
     pub loading: Option<String>,
     err: String,
+    /// That's because the server has another key than before.
+    new_key: bool,
     /// What it's narrowed down to, until another folder is opened.
     search: Search,
     order: Folders,
@@ -257,7 +252,7 @@ const DATES_FROM: usize = 60;
 impl Folder {
     pub fn open(conn: Connection, order: Folders) -> Result<Self> {
         Ok(Self {
-            client: Client::connect(&conn)?,
+            server: Server::connect(&conn)?,
             conn,
             path: "/".into(),
             entries: vec![],
@@ -267,6 +262,7 @@ impl Folder {
             seen: HashMap::new(),
             loading: None,
             err: String::new(),
+            new_key: false,
             search: Search::default(),
             order,
             back: String::new(),
@@ -301,7 +297,7 @@ impl Folder {
             return Next::Stay;
         }
         self.loading = Some(dir.clone());
-        Next::Ask(Ask::List { client: self.client.clone(), server: self.conn.name.clone(), dir })
+        Next::Ask(Ask::List { at: self.server.clone(), server: self.conn.name.clone(), dir })
     }
 
     fn listed(&mut self, dir: String, entries: Result<Vec<Entry>>) {
@@ -313,6 +309,7 @@ impl Folder {
             }
             Err(e) => {
                 // Still in the folder it was opened from, to try again.
+                self.new_key = e.is::<remote::NewKey>();
                 self.err = format!("{e:#}");
                 self.back.clear();
                 self.arrange();
@@ -333,6 +330,21 @@ impl Folder {
         let page = usize::from(cx.size.1) / 2;
         match plain(k) {
             KeyCode::Esc => return None,
+            KeyCode::Char('y') if self.new_key => {
+                let Server::Ftp(link) = &self.server else { return Some(Next::Stay) };
+                let (link, dir) = (link.clone(), self.path.clone());
+                self.loading = Some(dir.clone());
+                (self.new_key, self.err) = (false, String::new());
+                let ask = Ask::List { at: self.server.clone(), server: self.conn.name.clone(), dir };
+                let trust = Web::post("/api/server/trust", json!({ "link": link }), move |m, r| match r {
+                    Ok(_) => Some(Effect::Ask(m.opened, ask)),
+                    Err(e) => {
+                        m.fail(&e);
+                        None
+                    }
+                });
+                return Some(Next::run(trust));
+            }
             KeyCode::Char(c @ ('t' | 'T' | 'F')) => {
                 match c {
                     't' => self.order.sort = self.order.sort.next(),
@@ -392,6 +404,10 @@ impl Folder {
             // out of the cursor's reach.
             KeyCode::Char('D') if self.loading.is_none() => return Some(self.fetch(vec![self.path.clone()])),
             KeyCode::Char('o') => {
+                if let (Some(e), Server::Ftp(link)) = (self.current().filter(|e| !e.is_dir), &self.server) {
+                    let play = Effect::PlayLink { link: remote::inside(link, e.path.trim_start_matches('/')), format: String::new() };
+                    return Some(Next::Run("Starting the player…".into(), play));
+                }
                 if let Some(e) = self.current().filter(|e| !e.is_dir) {
                     let play = Effect::PlayRemote { conn: self.conn.clone(), path: e.path.clone() };
                     return Some(Next::Run("Starting the player…".into(), play));
@@ -403,32 +419,47 @@ impl Folder {
     }
 
     fn fetch(&self, paths: Vec<String>) -> Next {
+        if let Server::Ftp(link) = &self.server {
+            let links: Vec<String> = paths.iter().map(|p| remote::inside(link, p.trim_start_matches('/'))).collect();
+            let start = Web::post("/api/jobs", json!({ "type": "url", "links": links }), |m, r| {
+                m.started(r);
+                None
+            });
+            return Next::Run("Starting…".into(), start);
+        }
         Next::Run("Starting…".into(), Effect::Fetch { conn: self.conn.name.clone(), paths })
     }
 
     pub fn draw(&self, page: &mut Page) {
-        let mut place = vec![bold(format!("{}:{}", self.conn.name, self.path))];
         let by = EntrySort::ALL[self.order.sort as usize].1.to_lowercase();
         let by = (self.order.sort != EntrySort::Name).then_some(&by[..]);
-        if let Some(said) = sort::said(sort::kind_name(&self.order.only), by, self.order.reversed) {
-            place.push(soft(format!("  {said}")));
-        }
-        page.text(place);
+        let said = sort::said(sort::kind_name(&self.order.only), by, self.order.reversed);
+        page.title(format!("{}:{}", self.conn.name, self.path), said.unwrap_or_default());
         page.keys(&match self.selected.len() {
-            0 => {
-                [("enter", "open"), ("space", "choose"), ("d", "download"), ("left", "up"), ("/", "search"), ("?", "help"), ("esc", "back")]
-                    .to_vec()
-            }
+            0 => [("enter", "open"), ("space", "choose"), ("d", "download"), ("left", "up"), ("/", "search"), ("?", "help"), ("esc", "back")]
+                .to_vec(),
             _ => [("d", "download"), ("space", "choose"), ("enter", "open"), ("left", "up"), ("?", "help"), ("esc", "back")].to_vec(),
         });
+        if let Some(e) = self.current() {
+            let size = e.size.filter(|_| !e.is_dir).map(format::bytes);
+            let changed = e.modified.map(|t| DateTime::<Local>::from(t).format("%-d %b %Y").to_string());
+            let mut lines = vec![bold(e.name().to_string()).into()];
+            lines.extend(size.map(|s| fact("size", s)));
+            lines.extend(changed.map(|c| fact("changed", c)));
+            page.aside("Chosen", lines);
+        }
         if !self.selected.is_empty() {
-            page.note(SOFT, &format!("{} chosen, to your download folder", self.selected.len()));
+            let size: i64 = self.entries.iter().filter(|e| self.selected.contains(&e.path)).filter_map(|e| e.size).sum();
+            let size = if size > 0 { format!(", {}", format::bytes(size)) } else { String::new() };
+            page.note(SOFT, &format!("{} chosen{size}, to your download folder", self.selected.len()));
         }
         page.note(BAD, &self.err);
+        if self.new_key {
+            page.note(SOFT, "If you know why, such as after it was set up again, press y to trust the new key.");
+        }
         if let Some(row) = self.search.row(page.inner()) {
             page.row(row);
         }
-        page.gap();
         if self.loading.is_some() {
             return page.text("Opening…");
         }
@@ -453,7 +484,7 @@ impl Folder {
                     right = format!("{right:>SIZE_WIDTH$}{:>13}", DateTime::<Local>::from(t).format("%-d %b %Y").to_string());
                 }
                 let mark = if self.selected.contains(&e.path) { tick(true) } else { " ".into() };
-                vec![Row::new(mark, vec![name], right).on(Glass::default()).here(i == self.cursor)]
+                vec![Row::new(mark, vec![name], right).here(i == self.cursor)]
             },
         );
     }

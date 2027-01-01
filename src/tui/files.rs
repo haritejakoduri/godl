@@ -3,7 +3,7 @@
 use crossterm::event::KeyCode;
 
 use super::{
-    page::{Glass, Page, Row, moved, soft, tick},
+    page::{Bar, Page, Row, moved, soft, tick},
     sort::by_name,
     words::{count, percent},
 };
@@ -84,6 +84,7 @@ impl Files {
 
     /// Fills what's left of the page. Call it last.
     pub fn draw(&self, page: &mut Page, choosing: bool) {
+        let page_narrow = page.narrow();
         page.list(
             self.all.len(),
             self.cursor,
@@ -92,7 +93,7 @@ impl Files {
                 let (f, on) = (&self.all[i], self.on[i]);
                 let done = f.length > 0 && f.done >= f.length;
                 let wanted = if choosing { on } else { !f.skipped };
-                let part = if wanted && !done { format::fraction(f.done, f.length) } else { 0.0 };
+                let part = (wanted && !done && f.done > 0 && f.length > 0).then(|| format::fraction(f.done, f.length));
                 let name = f.path.clone();
                 let left = if wanted { name.into() } else { soft(name) };
                 let mark = if choosing {
@@ -102,9 +103,8 @@ impl Files {
                 } else {
                     " ".into()
                 };
-                vec![
-                    Row::new(mark, vec![left], said(f, wanted)).on(Glass { water: 0.0..part, ..Default::default() }).here(i == self.cursor),
-                ]
+                let row = Row::new(mark, vec![left], said(f, wanted)).here(i == self.cursor);
+                vec![if let Some(part) = part.filter(|_| !page_narrow) { row.bar(Bar::to(part)) } else { row }]
             },
         );
     }

@@ -842,7 +842,8 @@ impl Section for Servers {
     fn load(&self, d: &Arc<Daemon>, data: Value, to: &mut Loading) -> Result<()> {
         let here = d.connections.list()?;
         for mut c in each::<Connection>(data, 500)? {
-            if c.kind != Kind::WebDav || !is_name(&c.name) || !jobreq::is_web(&c.url) {
+            let fits = if c.kind == Kind::Ftp { crate::remote::is(&c.url) } else { jobreq::is_web(&c.url) };
+            if !is_name(&c.name) || !fits {
                 continue;
             }
             if !to.secrets {

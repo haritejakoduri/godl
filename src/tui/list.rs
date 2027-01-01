@@ -4,7 +4,10 @@
 use std::time::Instant;
 
 use chrono::Local;
-use ratatui::text::{Line, Span};
+use ratatui::{
+    style::Color,
+    text::{Line, Span},
+};
 use unicode_width::UnicodeWidthStr;
 
 use super::{
@@ -14,7 +17,7 @@ use super::{
     sort::{self, JobSort, Show},
     words::{self, Place},
 };
-use crate::{daemon::protocol::JobView, daemon::whendone::What, format, store::JobStatus};
+use crate::{daemon::protocol::JobView, daemon::whendone::What, format, store::{Job, JobStatus}};
 
 pub const KEYS: &[Key] = &[
     ("space", "Pause, resume, start now or try again"),
@@ -177,12 +180,7 @@ impl Model {
         let v = &self.jobs[i];
         let j = &v.job;
         let waits = j.status == JobStatus::Queued;
-        let color = match j.status {
-            JobStatus::Paused => PAUSED,
-            JobStatus::Failed => BAD,
-            JobStatus::Active if j.options.channel != 0 => LIVE,
-            _ => WATER,
-        };
+        let color = color(j);
         let part = self.anim.part(&j.id).unwrap_or_else(|| format::fraction(j.bytes_done, j.bytes_total));
         let moving = j.status == JobStatus::Active && words::busy(v).is_empty();
         let bar = if moving && j.bytes_total <= 0 && j.bytes_done > 0 { Bar { part: self.anim.adrift(), color } } else { Bar::to(part).color(color) };
@@ -259,6 +257,16 @@ impl Model {
             page.aside("Chosen", vec![]);
         }
         page.speed("Speed of all", words::speed(self.anim.speed()), if self.anim.busy() { self.anim.graph(None, wide) } else { vec![] });
+    }
+}
+
+/// A download's bar goes by how it's doing.
+pub fn color(j: &Job) -> Color {
+    match j.status {
+        JobStatus::Paused => PAUSED,
+        JobStatus::Failed => BAD,
+        JobStatus::Active if j.options.channel != 0 => LIVE,
+        _ => WATER,
     }
 }
 

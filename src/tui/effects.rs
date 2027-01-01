@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::{
     anim,
+    browse::Server,
     model::{Model, Msg},
     sound,
 };
@@ -67,10 +68,20 @@ pub enum Effect {
     Add(Vec<Request>),
     Copy(String),
     ShowFolder(Box<Job>),
+    /// A command, and what's to follow.
+    Call(Box<Request>, Told),
+    /// What's to follow from nothing else.
+    Then(Box<dyn FnOnce(&mut Model) -> Option<Effect> + Send>),
     /// Something the page can ask too.
     Web(Web),
     Sound(sound::Do),
     Play(Box<JobView>),
+    /// One of a download's files, its main one without a name.
+    Film {
+        view: Option<Box<JobView>>,
+        job: String,
+        file: String,
+    },
     /// Stream a yt-dlp link without downloading it.
     PlayLink {
         link: String,
@@ -88,6 +99,9 @@ pub enum Effect {
     /// What a screen asked for, under its number.
     Ask(u64, Ask),
 }
+
+/// What's done once it has answered a command.
+pub type Told = Box<dyn FnOnce(&mut Model, Result<Response>) -> Option<Effect> + Send>;
 
 /// What's done once the daemon has answered.
 pub type Then = Box<dyn FnOnce(&mut Model, Result<Value>) -> Option<Effect> + Send>;
@@ -139,6 +153,8 @@ pub enum Ask {
     Settle(u64),
     /// What a link leads to.
     LookAtFile(String),
+    /// The same on an FTP or SFTP server, where it can be a folder.
+    LookAtServer(String),
     LookAtVideo {
         link: String,
         single: bool,
@@ -156,7 +172,8 @@ pub enum Ask {
         spec: String,
     },
     List {
-        client: Client,
+        at: Server,
+        /// What it's called.
         server: String,
         dir: String,
     },
@@ -178,6 +195,7 @@ pub enum Answer {
     Saved(Result<Settings>),
     Settled(u64),
     File { link: String, found: Result<Look> },
+    Server { link: String, found: Result<Value> },
     Video { link: String, single: bool, found: Result<Preview> },
     TorrentFiles { source: String, files: Result<(String, Vec<FileEntry>)> },
     JobFiles(Result<Response>),
@@ -198,6 +216,14 @@ impl Effect {
     /// None of them, the only one, or all of them.
     pub fn all(mut all: Vec<Self>) -> Option<Self> {
         if all.len() > 1 { Some(Self::All(all)) } else { all.pop() }
+    }
+
+    pub fn follow(ask: follow::Ask, then: impl FnOnce(&mut Model, Result<Response>) -> Option<Effect> + Send + 'static) -> Self {
+        Self::Call(Box::new(Request { follow: Some(ask), ..Request::new(Cmd::Follow) }), Box::new(then))
+    }
+
+    pub fn then(f: impl FnOnce(&mut Model) -> Option<Self> + Send + 'static) -> Self {
+        Self::Then(Box::new(f))
     }
 
     /// Those that can run side by side.
@@ -239,6 +265,11 @@ impl Effect {
                     Err(e) => Msg::Say(format!("{e:#}"), true),
                 }
             }
+            Self::Call(req, then) => {
+                let answer = client::ensure_running().and_then(|()| client::call(*req)).await;
+                Msg::Called(then, Box::new(answer))
+            }
+            Self::Then(f) => Msg::Then(f),
             Self::Web(w) => {
                 tokio::time::sleep(w.after).await;
                 let answer = client::ensure_running().and_then(|()| client::web(w.ask)).await;
@@ -263,6 +294,14 @@ impl Effect {
                     first = first.and(add(req).await);
                 }
                 Msg::Added(n, first)
+            }
+            // From where it was left.
+            Self::Film { view, job, file } => {
+                let parts = view.as_ref().and_then(|v| local_file(&v.job).map(|f| sponsor::kept(&v.job, &f))).unwrap_or_default();
+                let parts: Vec<_> = parts.into_iter().map(Into::into).collect();
+                let done = sound::film(&job, &file, &parts).await;
+                seen(&job).await;
+                Msg::Played { target: done.as_ref().map_or_else(|_| String::new(), |p| sound::title(p)), done: done.map(drop) }
             }
             Self::Play(j) => {
                 let (target, done) = match target(&j).await {
@@ -328,9 +367,15 @@ impl Ask {
                 Answer::Settled(n)
             }
             Self::LookAtFile(link) => Answer::File {
-                found: if remote::is(&link) { remote::look_at_file(&link).await } else { urlname::look(&link, None).await },
+                found: urlname::look(&link, None).await,
                 link,
             },
+            Self::LookAtServer(link) => {
+                let body = serde_json::json!({ "type": "url", "links": [link] });
+                let ask = inside::Ask { method: "POST".into(), path: "/api/preview".into(), body, ..Default::default() };
+                let found = client::ensure_running().and_then(|()| client::web(ask)).await;
+                Answer::Server { link, found }
+            }
             Self::LookAtVideo { link, single } => {
                 let options = JobOptions { single, ..Default::default() };
                 Answer::Video {
@@ -354,8 +399,8 @@ impl Ask {
                 req.options.torrent_files = spec;
                 Answer::FilesSelected(client::call(req).await.map(drop))
             }
-            Self::List { client, server, dir } => {
-                let entries = client.list(&dir).await;
+            Self::List { at, server, dir } => {
+                let entries = at.list(&dir).await;
                 Answer::Listed { server, dir, entries }
             }
             Self::Serve(mut cfg) => {

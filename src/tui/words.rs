@@ -294,51 +294,6 @@ pub fn why(v: &JobView, brief: bool) -> String {
     format!("{}{again}", capital(what))
 }
 
-/// What stands beside a job's name.
-#[derive(Debug, PartialEq)]
-pub enum Beside {
-    /// Below one another in every row: how much, how fast, how long.
-    Columns([String; 3]),
-    Line(String),
-    Wrong(String),
-}
-
-pub fn beside(v: &JobView, now: DateTime<Local>) -> Beside {
-    let j = &v.job;
-    let part = if j.bytes_total > 0 && (j.bytes_done > 0 || j.status == JobStatus::Active) {
-        percent(j.bytes_done, j.bytes_total)
-    } else {
-        String::new()
-    };
-    Beside::Line(match j.status {
-        JobStatus::Active if !busy(v).is_empty() => busy(v),
-        JobStatus::Active if j.bytes_done <= 0 && v.speed_bps <= 0.0 => "Starting…".into(),
-        JobStatus::Active => {
-            let speed = if v.speed_bps > 0.0 { format::speed(v.speed_bps) } else { String::new() };
-            let left = match v.eta_seconds {
-                _ if j.bytes_total <= 0 => so_much(j),
-                ..0 => String::new(),
-                s => format::left(s),
-            };
-            return Beside::Columns([part, speed, left]);
-        }
-        JobStatus::Queued => return Beside::Columns([part, String::new(), "Waiting".into()]),
-        JobStatus::Paused => return Beside::Columns([part, String::new(), "Paused".into()]),
-        JobStatus::Failed => return Beside::Wrong(why(v, true)),
-        JobStatus::Seeding => {
-            let up = if v.upload_bps > 0.0 { format!("uploading {}", format::speed(v.upload_bps)) } else { "uploading".into() };
-            joined([size(j), up])
-        }
-        JobStatus::Canceled => Some(so_much(j)).filter(|s| !s.is_empty()).unwrap_or_else(|| from(j)),
-        JobStatus::Completed if j.options.torbox_only => joined([from(j), size(j)]),
-        JobStatus::Completed => unseen(j).unwrap_or_else(|| {
-            let size = size(j);
-            let ago = if j.options.fresh || size.is_empty() { ago(ended(j), now) } else { String::new() };
-            joined([size, ago])
-        }),
-    })
-}
-
 /// Where an opened one has got to, below its number if it has one.
 pub fn progress(v: &JobView, now: DateTime<Local>) -> String {
     let j = &v.job;
@@ -416,34 +371,31 @@ mod tests {
         v
     }
 
+    /// What's in a row's last column.
     fn line(v: &JobView) -> String {
-        match beside(v, Local::now()) {
-            Beside::Columns(c) => c.join("|"),
-            Beside::Line(s) => s,
-            Beside::Wrong(s) => format!("!{s}"),
-        }
+        if Place::of(v.job.status) == Place::OnTheWay { left(v) } else { came(v, Local::now()) }
     }
 
     #[test]
     fn says_where_each_one_is() {
         use JobStatus::*;
         let mut v = at(Active, 0, 0);
-        assert_eq!(line(&v), "Starting…");
+        assert_eq!(line(&v), "starting");
         v.phase = "getting the video’s details".into();
-        assert_eq!((&line(&v)[..], &progress(&v, Local::now())[..]), ("Getting the video’s details", "Getting the video’s details"));
+        assert_eq!((&line(&v)[..], &progress(&v, Local::now())[..]), ("getting the video’s details", "Getting the video’s details"));
         v.phase = "from TorBox".into();
         (v.job.bytes_done, v.job.bytes_total, v.speed_bps, v.eta_seconds) = (780, 1000, 2048.0, 70);
-        assert_eq!(line(&v), "78%|2.0 KiB/s|70 s left");
+        assert_eq!((&line(&v)[..], &so_far(&v)[..]), ("70 s", "780 of 1000 B, 70 s left"));
         assert_eq!(progress(&v, Local::now()), "780 B here · 2.0 KiB/s · 70 s left");
         (v.job.bytes_total, v.eta_seconds) = (0, -1);
-        assert_eq!(line(&v), "|2.0 KiB/s|780 B so far");
-        assert_eq!(line(&at(Queued, 0, 1000)), "||Waiting");
-        assert_eq!(line(&at(Paused, 620, 1000)), "62%||Paused");
-        assert_eq!(line(&at(Canceled, 0, 0)), "example.com");
+        assert_eq!((&line(&v)[..], &so_far(&v)[..]), ("780 B", "780 B so far"));
+        assert_eq!(line(&at(Queued, 0, 1000)), "waiting");
+        assert_eq!(so_far(&at(Paused, 1536, 1 << 20)), "1.5 KiB of 1.0 MiB");
+        assert_eq!(line(&at(Canceled, 0, 0)), "");
         assert_eq!(line(&at(Canceled, 500, 1000)), "50% of 1000 B");
         let mut v = at(Seeding, 1000, 1000);
         (v.upload_bps, v.ratio) = (1024.0, 0.8);
-        assert_eq!(line(&v), "1000 B · uploading 1.0 KiB/s");
+        assert_eq!(line(&v), "uploading 1.0 KiB/s");
         assert_eq!(progress(&v, Local::now()), "It’s here · uploading 1.0 KiB/s · ratio 0.80");
     }
 
@@ -451,9 +403,7 @@ mod tests {
     fn what_is_here_says_how_much_or_what_is_left_of_it() {
         let mut v = at(JobStatus::Completed, 2 << 30, 2 << 30);
         v.job.options.files = 214;
-        assert_eq!(line(&v), "214 files · 2.0 GiB");
-        v.job.options.fresh = true;
-        assert_eq!(line(&v), "214 files · 2.0 GiB · just now");
+        assert_eq!((&so_far(&v)[..], &line(&v)[..]), ("214 files · 2.0 GiB", "just now"));
         v.job.options.watched = vec![Watched { file: "a.mkv".into(), at: 60.0, length: 420.0 }];
         assert_eq!(line(&v), "6 min left to watch");
         v.job.output = "/d/a.mp3".into();
@@ -538,5 +488,10 @@ mod tests {
             let (y, m, d, h, min) = then;
             assert_eq!(ago(Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap(), now), want);
         }
+        for (then, want) in [((27, 14, 1), "just now"), ((27, 9, 5), "09:05"), ((26, 9, 0), "yesterday"), ((23, 9, 0), "Wednesday"), ((1, 9, 0), "1 Dec")] {
+            let (d, h, min) = then;
+            assert_eq!(when(Local.with_ymd_and_hms(2026, 12, d, h, min, 0).unwrap(), now), want);
+        }
+        assert_eq!([0, 1, 2, 3, 10, 20, 110].map(nth), ["1st", "2nd", "3rd", "4th", "11th", "21st", "111th"]);
     }
 }

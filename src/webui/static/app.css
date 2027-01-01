@@ -492,6 +492,9 @@ button.x { text-align: left; }
 .d-head h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 20px; line-height: 1.2; font-weight: 700; overflow-wrap: anywhere; }
 .d-head p { font-size: 14px; color: var(--soft); }
 #d-close { display: none; }
+/* One that isn't there any more: there's only that to say. */
+.lost > :not(.d-head):not(#d-lost), .lost #d-more { display: none; }
+#d-lost { margin-top: 24px; }
 .vessel { position: relative; height: 270px; margin: 0 calc((var(--side) + var(--safe-r)) * -1) 0 calc((var(--side) + var(--safe-l)) * -1); }
 #d-water, #d-front { position: absolute; left: 0; top: -44px; width: 100%; height: 314px; }
 .d-num { font-weight: 780; font-variation-settings: "ROND" 100; font-variant-numeric: tabular-nums; text-anchor: middle; fill: var(--ink); }
@@ -759,6 +762,21 @@ body[data-view=new] .toasts { top: calc(8px + var(--safe-t)); bottom: auto; }
 .p-bar .p-vol { display: none; flex: 0 0 110px; margin: 0 6px 0 4px; }
 .p-bar .tube input::-webkit-slider-thumb { width: 30px; height: 30px; }
 .p-bar .tube input::-moz-range-thumb { width: 30px; height: 30px; }
+/* How fast it plays, and in what order songs do. In a narrow window there's
+   only room for these above the bar. */
+#p-speed-now { display: none; font-size: 15px; font-weight: 700; }
+.other #p-speed-now { display: block; }
+.other > .i { display: none; }
+.p-order { display: flex; }
+.p-order[hidden] { display: none; }
+.p-order .rb[aria-pressed=true] { color: var(--go); }
+.p-order .rb[aria-pressed=true]::before { content: ""; position: absolute; left: 50%; bottom: 3px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: currentColor; }
+.p-order .rb:disabled { opacity: 0.4; }
+@media (max-width: 699px) {
+  #p-speed-wrap, .p-order { position: absolute; bottom: 74px; border-radius: 24px; background: rgba(12, 22, 62, 0.72); }
+  #p-speed-wrap { left: 0; width: 48px; height: 48px; }
+  .p-order { left: 50%; padding: 2px 6px; transform: translateX(-50%); }
+}
 .hushed { cursor: none; }
 .p-small-says { display: none; }
 .elsewhere .p-stage video { opacity: 0; }   /* a browser says so as well, under the title */
@@ -918,7 +936,8 @@ body[data-view=downloads].alone { --level: calc(var(--top) + 219px); --sea: var(
 @media (min-width: 1240px) {
   .beside .list, .beside .top { margin-right: 400px; }
   .beside main { min-height: 100vh; }
-  .detail { position: fixed; z-index: 15; top: 20px; right: 20px; width: 372px; max-height: calc(100vh - 40px); margin: 0; padding: 18px; border-radius: 38px; overflow-y: auto; overscroll-behavior: contain; background: var(--thin); box-shadow: var(--edge), var(--cast); -webkit-backdrop-filter: blur(14px) saturate(1.4); backdrop-filter: blur(14px) saturate(1.4); scrollbar-width: none; }
+  /* Solid enough not to blur what moves under it, which took every other frame. */
+  .detail { position: fixed; z-index: 15; top: 20px; right: 20px; width: 372px; max-height: calc(100vh - 40px); margin: 0; padding: 18px; border-radius: 38px; overflow-y: auto; overscroll-behavior: contain; background: var(--thick); box-shadow: var(--edge), var(--cast); scrollbar-width: none; }
   .detail::-webkit-scrollbar { display: none; }
   .d-head > div { margin-left: 4px; }
   .d-head .rb { background: var(--well); box-shadow: none; }

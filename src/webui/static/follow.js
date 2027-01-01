@@ -156,6 +156,7 @@ function leaveFollowed() {
 }
 
 addPage('watch', 'follow', {
+  anywhere: true,
   title: ([id]) => (id ? (followOf(id) || { name: 'Following' }).name : 'Following'),
   tools: ([id]) => (id ? [round('More', 'more', (e) => followMenu(e.currentTarget, id), 'gl')]
     : [round('Refresh', 'retry', () => lookNow(F.all), 'gl follow-again'), round('Follow another', 'plus', followAnother, 'gl')]),

@@ -201,7 +201,7 @@ public final class PlayService extends Service {
                 // From Android 13 on its message has the buttons that this names.
                 .addCustomAction(BACK, "Back 10 seconds", R.drawable.rewind)
                 .addCustomAction(FORWARD, "Forward 10 seconds", R.drawable.forward)
-                .setState(paused ? PlaybackState.STATE_PAUSED : PlaybackState.STATE_PLAYING, p.optLong("at"), paused ? 0 : 1)
+                .setState(paused ? PlaybackState.STATE_PAUSED : PlaybackState.STATE_PLAYING, p.optLong("at"), paused ? 0 : (float) p.optDouble("speed", 1))
                 .build();
     }
 

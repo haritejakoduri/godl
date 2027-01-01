@@ -220,6 +220,7 @@ const state = {
   rows: new Map(),    // id -> what its row is made of
   selected: new Set(),
   selecting: false,
+  removed: new Set(), // ids this page has taken off the list
   left: false,        // whether godl stopped serving this page
 };
 
@@ -233,7 +234,7 @@ const layers = [];
 let leaving = null;   // what to do once the step back has been taken
 function openLayer(close) {
   layers.push(close);
-  history.pushState({ layer: layers.length }, '');
+  history.pushState({ layer: layers.length, step: ++stepped, at: trail.length - 1, from: trail[trail.length - 2] }, '');
 }
 // Answers once it's closed and the history is where it was, so that what
 // comes next may take a step of its own.
@@ -248,7 +249,11 @@ function closeLayers(n) {
   return leaving.over;
 }
 window.addEventListener('popstate', (e) => {
-  const stay = (e.state && e.state.layer) || 0;
+  const { layer: stay = 0, step: to } = e.state || {}, back = to < stepped;
+  if (to !== undefined) stepped = to;
+  // The step of something long closed, left behind when a link was followed
+  // from under it: nothing would happen there, so it's passed over.
+  if (stay > layers.length) { if (back) history.back(); else history.forward(); return; }
   while (layers.length > stay) layers.pop()();
   const { done } = leaving || {};
   leaving = null;
@@ -347,6 +352,10 @@ const PARENT = { remote: 'devices', share: 'devices' };
 // all of them optional: a title or a function of what it's opened with, a
 // function that makes the buttons in the header, and what to do when it's
 // come to and left. open is called again when what it's opened with changes.
+// `up` is where the arrow in the header leads if not to the page before its
+// own. With `anywhere`, it's opened from several places, and the arrow goes
+// back to whichever it was. Without what's opened there's none to show of
+// some: `bare` is the page that comes instead.
 const PAGES = { watch: {}, devices: {}, settings: {} };
 const addPage = (view, name, how) => (PAGES[view][name] = how);
 // Wide enough to open a download beside the list, as in app.css.
@@ -354,6 +363,7 @@ const beside = window.matchMedia('(min-width: 1240px)');
 
 let here = { view: '', at: [], hash: '' };
 const trail = [];            // the addresses back to the first
+let stepped = 0;             // how many entries into the history that is
 const scrolls = new Map();   // how far down each was left
 let replacing = false;
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
@@ -367,7 +377,8 @@ function route() {
   const view = Object.keys(VIEWS).find((v) => v === said);
   if (!view) return { view: 'downloads', at: [], hash: '#downloads' };
   if (!Object.keys(PAGES).includes(view)) return { view, at, hash: location.hash };
-  const name = Object.keys(PAGES[view]).find((n) => n && n === at[0]) || '';
+  const name = Object.keys(PAGES[view]).find((n) => n && n === at[0]) || '', { bare } = PAGES[view][name] || {};
+  if (bare !== undefined && at.length < 2) return { view, at: bare ? [bare] : [], hash: bare ? address(view, bare) : '#' + view, name: bare, own: PAGES[view][bare] };
   return { view, at: name ? at : [], hash: name ? location.hash : '#' + view, name, own: PAGES[view][name] || {} };
 }
 function go(hash, replace) {
@@ -379,6 +390,12 @@ function go(hash, replace) {
 function goUp(up = address(here.view, ...here.at.slice(0, -1))) {
   if (trail[trail.length - 2] === up) history.back(); else go(up, true);
 }
+// What the arrow in the header does.
+function goOut() {
+  const own = here.own || {};
+  if (own.anywhere && trail.length > 1) history.back();
+  else goUp(own.up || address(PARENT[here.view] || here.view, ...(here.name ? here.at.slice(0, -1) : [])));
+}
 // Out of the form for a new download, to where it was opened from.
 function goBack() {
   if (trail.length > 1) history.back(); else go('#downloads', true);
@@ -387,10 +404,19 @@ function goBack() {
 function show() {
   const from = here;
   here = route();
-  if (replacing) trail.pop();
+  // One that was here before says which it was. A new one is told.
+  const was = history.state || {};
+  if (was.at === undefined) {
+    if (replacing && trail.length) trail.pop(); else if (trail.length) stepped++;
+    history.replaceState({ step: stepped, at: trail.length, from: trail[trail.length - 1] }, '');
+    trail.push(here.hash);
+  } else {
+    stepped = was.step;
+    trail.length = was.at;
+    if (was.at) trail[was.at - 1] = was.from;
+    trail.push(here.hash);
+  }
   replacing = false;
-  if (trail[trail.length - 2] === here.hash) trail.pop();
-  else if (trail[trail.length - 1] !== here.hash) trail.push(here.hash);
 
   const { view, at } = here;
   page.dataset.view = view;
@@ -419,8 +445,10 @@ function show() {
   settle(view !== from.view || here.name !== from.name);
   renderHead();
   if (!still) window.scrollTo(0, scrolls.get(here.hash) || 0);
+  pageComes(from);
 }
-window.addEventListener('hashchange', show);
+// Until the page knows what there is, it's shown by init().
+window.addEventListener('hashchange', () => { if (state.info) show(); });
 window.addEventListener('scroll', () => page.classList.toggle('scrolled', window.scrollY > 6), { passive: true });
 beside.addListener(() => { settle(true); renderHead(); });
 
@@ -443,7 +471,7 @@ function titleNow() {
   const title = here.own && here.own.title;
   return (typeof title === 'function' ? title(here.at.slice(1)) : title) || VIEWS[here.view];
 }
-$('h-back').addEventListener('click', () => goUp((here.own || {}).up || address(PARENT[here.view] || here.view, ...(here.name ? here.at.slice(0, -1) : []))));
+$('h-back').addEventListener('click', () => goOut());
 
 function renderHead() {
   const { view, at } = here;
@@ -508,8 +536,9 @@ let feed = null;
 // what's asked for with it.
 // `onDetail` is told of the download that's open, `onSettings` when they changed.
 // `onRow` hears of each row of what's on the way, `onForm` gets what's about
-// to be sent. `onEnded` comes when what's played has come to its end.
-const onFeed = [], onStart = [], onNew = [], onJob = [], onDetail = [], onSettings = [], onRow = [], onForm = [], onEnded = [];
+// to be sent. `onEnded` comes when what's played has come to its end,
+// and `onClosed` when the player is closed.
+const onFeed = [], onStart = [], onNew = [], onJob = [], onDetail = [], onSettings = [], onRow = [], onForm = [], onEnded = [], onClosed = [];
 function leaveFeed() {
   if (feed) feed.close();
   feed = null;
@@ -822,6 +851,12 @@ function seen(j) {
   api('POST', 'api/jobs/action', { ids: [j.id], action: 'seen' }).catch(() => {});
 }
 
+async function seenAll() {
+  for (const j of state.jobs.values()) j.fresh = false;
+  renderJobs();
+  try { await api('POST', 'api/jobs/action', { action: 'seen-all' }); } catch (err) { sorry(err); }
+}
+
 // In the apps a finished file is opened by whichever app the phone has for
 // it. This is where the one file of a download is, or "".
 function phoneFile(j) {
@@ -1039,14 +1074,16 @@ function applyJobs(list) {
   }
   let gone = false;
   for (const id of state.selected) if (!state.jobs.has(id)) { state.selected.delete(id); gone = true; }
-  if (gone && !state.selected.size) closeLayer();
+  // With what's over it, which was about those that are gone.
+  if (gone && !state.selected.size) closeLayers(layers.length);
   settle(first);
   renderJobs();
   renderSpeed();
   renderTitle();
   if (first) renderHead();
   if (here.view === 'downloads' && here.at.length) {
-    if (state.jobs.has(here.at[0])) renderDetail(); else goUp();
+    // One taken off the list here closes. What's become of any other is said.
+    if (state.removed.has(here.at[0])) closeLayers(layers.length).then(() => goUp()); else renderDetail();
   }
 }
 
@@ -1130,12 +1167,13 @@ function sortMenu(what, sorts, redraw) {
 $('job-more').addEventListener('click', () => {
   const counts = {};
   for (const j of state.jobs.values()) counts[j.status] = (counts[j.status] || 0) + 1;
-  const some = Object.keys(WORDS).filter((s) => counts[s] || s === only);
+  const some = Object.keys(WORDS).filter((s) => counts[s] || s === only), fresh = [...state.jobs.values()].some((j) => j.fresh);
   openMenu($('job-more'), [
     { text: 'Select', icon: 'select', do: () => { selectingAsked = true; startSelecting(); renderSelection(); } },
     { text: 'Sort by', icon: 'sort', note: JOB_SORTS[prefs.jobs || 'newest'], more: () => sortMenu('jobs', JOB_SORTS, relistJobs) },
     { text: 'Show', icon: 'filter', note: only ? WORDS[only] : 'All', more: () => ['Show',
       ...['', ...some].map((s) => ({ text: WORDS[s] || 'All', note: String(s ? counts[s] || 0 : state.jobs.size), on: s === only, do: () => { only = s; relistJobs(); } }))] },
+    ...(fresh ? [null, { text: 'Mark all as seen', icon: 'check', do: seenAll }] : []),
   ]);
 });
 
@@ -1165,8 +1203,10 @@ function renderJobs() {
   const [now, done, off] = listed();
   state.shown = [...now, ...done, ...off];
   state.next = sortJobs([...state.jobs.values()].filter((j) => j.status === 'queued' && !j.due), byTurn, true).map((j) => j.id)[0];
-  for (const [id, row] of state.rows) if (!state.jobs.has(id)) { row.li.remove(); state.rows.delete(id); }
   let room = moreJobs.n;
+  const lists = [now, done, off].map((jobs) => { const some = jobs.slice(0, room).map((j) => j.id); room -= some.length; return some; }), moved = rowsMove(lists);
+  for (const [id, row] of state.rows) if (!state.jobs.has(id)) { row.li.remove(); state.rows.delete(id); }
+  room = moreJobs.n;
   for (const [ul, jobs, own, card] of [[$('rows-now'), now, true], [$('rows-done'), done, false, $('card-done')], [$('rows-off'), off, false, $('card-off')]]) {
     place(ul, jobs.slice(0, room), own);
     if (card) card.hidden = !jobs.length || !room;
@@ -1176,6 +1216,7 @@ function renderJobs() {
   moreJobs.of(state.shown.length);
   $('list').classList.toggle('many', Math.min(state.shown.length, moreJobs.n) > STEP);
   measureGlass();
+  if (moved) moved();
   if (focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
 
   $('only').hidden = !only;
@@ -1301,13 +1342,16 @@ async function jobAction(ids, action) {
   } else if (action === 'retry' && jobs.some((j) => j.status === 'completed')) {
     if (!await ask('Download ' + them + ' again?', 'The finished ' + (one ? 'file is' : 'files are') + ' replaced.', [['Download again', true, 'cta']])) return false;
   }
+  const gone = action === 'remove' ? ids : [], stay = (some) => some.forEach((id) => state.removed.delete(id));
+  gone.forEach((id) => state.removed.add(id));
   try {
     const r = await askedFor(ids, { action, purge }, 'Delete for good?', 'Delete for good');
-    if (!r) return false;
+    if (!r) { stay(gone); return false; }
+    stay(r.failed.map((f) => f.source));
     if (r.failed.length) toast((r.failed.length > 1 ? r.failed.length + ' couldn’t be changed: ' : '') + r.failed[0].error, true);
     else if (action === 'remove') toast(one ? 'Removed' : count(jobs.length, 'download') + ' removed');
     return true;
-  } catch (err) { sorry(err); return false; }
+  } catch (err) { stay(gone); sorry(err); return false; }
 }
 
 // ---------- what the apps ask for ----------
@@ -1432,7 +1476,7 @@ const D = {
 
 function openDetail(id) {
   const was = D.id;
-  $('detail').hidden = !id;
+  movePanel(!!id, was);
   if (id === was) return;
   Object.assign(D, { id, data: null, final: '', choice: null, last: {} });
   D.picks.clear();
@@ -1450,12 +1494,20 @@ function openDetail(id) {
   $('d-name').focus({ preventScroll: true });
 }
 $('d-back').addEventListener('click', () => goUp());
-$('d-close').addEventListener('click', goUp);
+$('d-close').addEventListener('click', () => goUp());
+$('d-lost').querySelector('button').addEventListener('click', () => goUp());
 
 const act = (label, name, onclick) => el('button', { type: 'button', class: 'act gl', onclick }, icon(name), label);
 
 function renderDetail() {
   const j = state.jobs.get(D.id);
+  // Gone from the list, or it never was there.
+  const lost = !j && state.loaded && !!D.id;
+  set(D, 'lost', lost, (v) => {
+    $('detail').classList.toggle('lost', v);
+    $('d-lost').hidden = !v;
+    if (v) { $('d-name').textContent = 'Not here any more'; $('d-kind').textContent = ''; }
+  });
   if (!j) return;
   const id = j.id, now = () => state.jobs.get(id), kind = jobKind(j);
   if (j.fresh) seen(j);
@@ -1551,7 +1603,7 @@ $('d-more').addEventListener('click', () => {
 
 async function loadDetail() {
   const id = D.id, j = state.jobs.get(id);
-  if (!id || D.choice) return;
+  if (!id || !j || D.choice) return;
   // A finished one's files don't change; no need to keep asking.
   if (j && j.status === D.final && (over(j) || j.status === 'failed')) return;
   let data;
@@ -1572,12 +1624,15 @@ setInterval(() => { if (!document.hidden) loadDetail(); }, 2000);
 // It stands as high as the download has got. The number is there twice, the
 // second time in white and only where it's under water.
 
-const vessel = { part: 0, calm: true, level: null, high: 0, timer: 0, w: 0, h: 0 };
+const vessel = { part: 0, calm: true, level: null, high: 0, timer: 0, last: 0, w: 0, h: 0 };
 
 function drawVessel(now = performance.now()) {
   vessel.timer = 0;
   const box = $('d-water');
   if (!D.id || $('detail').hidden) { vessel.level = null; return; }
+  // As quickly on any screen, whatever it draws in a second.
+  const gone = Math.min(100, Math.max(0, now - vessel.last)), near = (ms) => 1 - Math.exp(-gone / ms);
+  vessel.last = now;
   const still = vessel.calm || lessMotion.matches || document.hidden;
   if (vessel.h !== box.clientHeight || vessel.w !== box.clientWidth) {
     Object.assign(vessel, { w: box.clientWidth, h: box.clientHeight, level: null });
@@ -1588,8 +1643,8 @@ function drawVessel(now = performance.now()) {
   const part = vessel.part === null ? 0.45 : vessel.part;
   const to = big ? h - 22 - part * (h - 154) : h - 34 - part * (h - 74);
   if (vessel.level === null) vessel.level = to;
-  vessel.level += (to - vessel.level) * 0.06;
-  vessel.high += ((still ? 0.12 : big ? 1 : 0.7) - vessel.high) * (vessel.high ? 0.05 : 1);
+  vessel.level += (to - vessel.level) * (lessMotion.matches ? 1 : near(730));
+  vessel.high += ((still ? 0.12 : big ? 1 : 0.7) - vessel.high) * (vessel.high ? near(880) : 1);
   const t = now * 0.034, up = vessel.high;
   let d = '';
   for (let x = -4; x <= w + 8; x += 8) {
@@ -1603,8 +1658,7 @@ function drawVessel(now = performance.now()) {
   $('d-over').setAttribute('d', d);
   const settled = Math.abs(to - vessel.level) < 0.3 && (!still || Math.abs(vessel.high - 0.12) < 0.02);
   if (still && (settled || lessMotion.matches)) return;
-  // Some twenty times a second is smooth enough for something this slow.
-  vessel.timer = setTimeout(() => requestAnimationFrame(drawVessel), 34);
+  vessel.timer = requestAnimationFrame(drawVessel);
 }
 function sizeVessel() {
   const { w, h } = vessel, big = h > 240;
@@ -2532,7 +2586,7 @@ $('browse-all').addEventListener('click', () => {
   renderChosen();
 });
 $('browse-clear').addEventListener('click', () => { browse.selected.clear(); renderChosen(); });
-$('browse-up').addEventListener('click', goUp);
+$('browse-up').addEventListener('click', () => goUp());
 $('browse-filter').addEventListener('input', () => renderFolder());
 $('browse-more').addEventListener('click', () => openMenu($('browse-more'), [
   { text: 'Download this folder', icon: 'download', do: () => fetchChosen([browse.path]) },
@@ -3008,6 +3062,7 @@ function endPlayer() {
   for (const n of page.children) n.inert = false;
   page.style.overflow = '';
   P.req = null;
+  onClosed.forEach((hear) => hear());
   reset();
   stillWater(false);
 }
@@ -3040,6 +3095,7 @@ async function loadFiles(jobID) {
     P.main = files.reduce((a, b) => (b.size > a.size ? b : a)).name;
     $('p-file').replaceChildren(...P.files.map((f) => el('option', { value: f.file, text: f.name })));
     showFiles();
+    showPlay();
   } catch { /* the main file still plays */ }
 }
 const thisFile = () => P.files.find((f) => f.file === (P.req.file || (P.info && P.info.file) || P.main));
@@ -3348,6 +3404,7 @@ const browserName = () => (inApp() ? 'This app' : 'This browser');
 video.addEventListener('ended', () => {
   if (P.info && P.info.live) { fellOff(); return; }
   keepPlace();
+  if (songOver()) return;
   const next = P.files[P.files.indexOf(thisFile()) + 1];
   if (P.info && !P.info.video && next) playFile(next.file); else onEnded.forEach((hear) => hear());
 });
@@ -3475,6 +3532,7 @@ document.addEventListener('keydown', (e) => {
     else if (typed && e.target.closest('.find')) endSearch(e.target.closest('.find'));
     else if (typed && here.view !== 'new') e.target.blur();
     else if (here.view === 'new') goBack();
+    else if (here.name && here.at.length > 1) goOut();
     else if (here.view === 'downloads' ? D.id : here.at.length > 1) goUp();
   } else if (e.key === '/' && !typed && $('menu').hidden) {
     if (here.view === 'watch') { e.preventDefault(); openFind(); return; }

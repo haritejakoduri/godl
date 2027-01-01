@@ -273,6 +273,42 @@ function samples(f) {
   return [l, r];
 }
 
+// The same sound in less time or more, as high as it was: pieces of it are
+// laid over each other, each from about where it's due and there from where
+// it goes on most like the one before. It begins and ends with just the
+// samples that `b` does, so what follows joins without a click.
+export function stretch(b, by) {
+  const n = b.length, long = Math.max(1, Math.round(n / by)), all = [...Array(b.numberOfChannels).keys()].map((c) => b.getChannelData(c));
+  const times = Math.max(1, Math.round(long / (b.sampleRate * 0.02)) - 1), hop = Math.floor(long / (times + 1)), reach = Math.round(b.sampleRate * 0.01);
+  const out = all.map(() => new Float32Array(long)), [lead] = all;
+  if (!hop || n <= hop) return new AudioBuffer({ length: long, numberOfChannels: all.length, sampleRate: b.sampleRate });
+  const put = (at, from, size, before) => all.forEach((a, c) => {
+    for (let i = 0; i < size; i++) {
+      const part = before === undefined || i >= hop ? 1 : (i + 0.5) / hop, was = before === undefined ? 0 : a[before + i] || 0;
+      out[c][at + i] = (a[from + i] || 0) * part + was * (1 - part);
+    }
+  });
+  let was = 0;
+  put(0, 0, hop);
+  for (let k = 1; k <= times; k++) {
+    const goes = was + hop;
+    if (k === times) { const size = long - k * hop; put(k * hop, Math.max(0, n - size), size, goes); break; }
+    const due = Math.round(k * hop * by), from = Math.max(0, due - reach), to = Math.min(n - hop, due + reach);
+    let best = Math.max(0, Math.min(due, n - hop)), most = -Infinity;
+    for (let at = from; at <= to; at += 2) {
+      let like = 0, loud = 1e-6;
+      for (let i = 0; i < hop; i += 4) { const v = lead[at + i]; like += v * (lead[goes + i] || 0); loud += v * v; }
+      like /= Math.sqrt(loud);
+      if (like > most) { most = like; best = at; }
+    }
+    put(k * hop, best, hop, goes);
+    was = best;
+  }
+  const to = new AudioBuffer({ length: long, numberOfChannels: all.length, sampleRate: b.sampleRate });
+  out.forEach((a, c) => to.copyToChannel(a, c));
+  return to;
+}
+
 // ---------- the player ----------
 
 class Soft {
@@ -286,7 +322,7 @@ class Soft {
       playing: false, stalled: false, ended: false, at: 0, since: 0, from: 0, volume: 1,
       round: 0, back: 0, going: Promise.resolve(), told: 0,
       dropping: false, cost: 0, behind: 0, jumped: false, waited: false, slow: false, checked: 0,
-      away: 0,
+      away: 0, rate: 1,
     });
     this.clear(0);
     this.ff = new FFmpeg(async (name, at) => {
@@ -410,7 +446,7 @@ class Soft {
   async pump(round) {
     const { ff } = this, on = () => round === this.round && !this.dead;
     while (on()) {
-      const hidden = document.hidden && this.playing, ahead = this.sounded - this.now();
+      const hidden = document.hidden && this.playing, fast = Math.max(1, this.rate), ahead = (this.sounded - this.now()) / fast;
       const room = !!this.v && !hidden && this.pictures.length < (this.width * this.height > 1e6 ? 5 : PICTURES) && !(this.v.web && this.v.web.decodeQueueSize > 6);
       // The sound comes first: it breaking off is worse than a picture missing.
       const urgent = !!this.a && !this.quiet() && ahead < (hidden ? 6 : 0.8);
@@ -605,10 +641,10 @@ class Soft {
   // ---------- the clock ----------
 
   clock() { return this.a ? this.ctx.currentTime : performance.now() / 1000; }
-  ran() { return this.playing && !this.stalled ? Math.max(this.at, this.from + this.clock() - this.since) : this.at; }
+  ran() { return this.playing && !this.stalled ? Math.max(this.at, this.from + (this.clock() - this.since) * this.rate) : this.at; }
   now() { return this.length ? Math.min(this.length, this.ran()) : this.ran(); }
   // How long the sound takes to be heard, over Bluetooth say. The pictures wait for it.
-  late() { return this.a ? Math.min(0.5, this.ctx.outputLatency || this.ctx.baseLatency || 0) : 0; }
+  late() { return this.a ? Math.min(0.5, this.ctx.outputLatency || this.ctx.baseLatency || 0) * this.rate : 0; }
 
   hush() {
     for (const s of this.pieces || []) {
@@ -623,12 +659,12 @@ class Soft {
   hand(t) {
     while (this.pieces.length && this.pieces[0].end < t - 0.5) { const { node } = this.pieces.shift(); if (node) node.disconnect(); }
     for (const s of this.pieces) {
-      if (s.t > t + (document.hidden ? 5 : 1)) break;
+      if (s.t > t + (document.hidden ? 5 : 1) * Math.max(1, this.rate)) break;
       if (s.node || s.end <= t) continue;
       s.node = this.ctx.createBufferSource();
-      s.node.buffer = s.buffer;
+      s.node.buffer = this.rate === 1 ? s.buffer : stretch(s.buffer, this.rate);
       s.node.connect(this.gain);
-      const at = this.since + s.t - this.from, now = this.ctx.currentTime;
+      const at = this.since + (s.t - this.from) / this.rate, now = this.ctx.currentTime;
       if (at >= now) s.node.start(at); else s.node.start(now, now - at);
     }
   }
@@ -703,7 +739,8 @@ class Soft {
       this.dropping = true;
       this.ff.ask('av_opt_set', this.v.c, 'skip_frame', 'noref', 0).catch(() => {});
     }
-    if (this.behind >= 5 && !this.slow) { this.slow = true; this.hear('slow'); }
+    // Faster than it was made, pictures may well be left out.
+    if (this.behind >= 5 && !this.slow && this.rate <= 1) { this.slow = true; this.hear('slow'); }
   }
 
   // Out of sight only the sound goes on, and the pictures are taken up again after.
@@ -777,6 +814,14 @@ class Soft {
     if (goes) await this.play();
   }
 
+  speed(v) {
+    if (v === this.rate || !(v > 0)) return;
+    const at = this.now();
+    this.hush();
+    Object.assign(this, { at, from: at, since: this.clock(), rate: v, behind: 0 });
+    this.hear('ratechange');
+  }
+
   loud(v) { this.volume = v; if (this.gain) this.gain.gain.value = v; }
 
   close() {
@@ -807,6 +852,7 @@ export function playSoftly(url, video, isFilm) {
     currentTime: { get: () => soft.now(), set: (t) => soft.seek(t) }, duration: { get: () => soft.length || NaN },
     videoWidth: { get: () => (soft.v ? soft.width : 0) }, videoHeight: { get: () => (soft.v ? soft.height : 0) },
     buffered: { get: () => ({ length: 1, start: () => 0, end: () => Math.max(soft.now(), soft.v ? soft.pictured : soft.sounded) }) },
+    playbackRate: { get: () => soft.rate, set: (v) => soft.speed(v) },
     play: { value: () => soft.play() }, pause: { value: () => soft.pause() },
   };
   const loud = () => soft.loud(video.muted ? 0 : video.volume);

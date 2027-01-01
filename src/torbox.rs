@@ -43,6 +43,11 @@ pub struct Torrent {
     pub progress: f64,
     #[serde(deserialize_with = "nullable")]
     pub download_speed: f64,
+    /// Seconds left, as TorBox reckons.
+    #[serde(deserialize_with = "nullable")]
+    pub eta: f64,
+    #[serde(deserialize_with = "nullable")]
+    pub size: f64,
     #[serde(deserialize_with = "nullable")]
     pub seeds: i64,
     /// TorBox has the whole torrent.
@@ -78,6 +83,12 @@ impl Torrent {
 
     pub fn ready(&self) -> bool {
         self.download_finished && self.download_present
+    }
+
+    /// In bytes, 0 as long as nobody knows.
+    pub fn whole_size(&self) -> i64 {
+        let files: i64 = self.files.iter().map(|f| f.size).sum();
+        if files > 0 { files } else { self.size.max(0.0) as i64 }
     }
 }
 

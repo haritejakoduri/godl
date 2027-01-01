@@ -165,6 +165,10 @@ impl Daemon {
 
     /// By what's set here, which one that's running has to keep to as well.
     fn held_here(&self, j: &Job) -> Option<Hold> {
+        // Nothing of it comes here, so all it can have is a time of its own.
+        if j.options.torbox_only {
+            return hold(j, &Settings::default(), false, Local::now());
+        }
         // Not even one that's to start now can do without.
         if self.drive_awaited(&j.id).is_some() {
             return Some(Hold::Drive);

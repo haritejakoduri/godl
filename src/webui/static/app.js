@@ -743,7 +743,10 @@ const allLast = { last: {} };
 
 $('all').addEventListener('click', async () => {
   const go = allLast.last.act === 'play';
-  try { await api('POST', 'api/jobs/action', { ids: [], action: go ? 'resume-all' : 'pause-all' }); } catch (err) { sorry(err); }
+  try {
+    const r = await api('POST', 'api/jobs/action', { ids: [], action: go ? 'resume-all' : 'pause-all' });
+    if (r.note) toast(r.note);
+  } catch (err) { sorry(err); }
 });
 
 function pointAt(x) {
@@ -877,7 +880,7 @@ function jobLine(j, wide) {
       if (wide) return joined([j.total > 0 ? bytes(j.total) : bytes(j.done) + ' so far', jobFrom(j)]);
       return joined([j.total > 0 ? percent(j.done, j.total) : bytes(j.done) + ' so far', j.speed > 0 && rate(j.speed), j.eta >= 0 && left(j.eta)]);
     case 'queued': return joined([wide || !j.done ? j.total > 0 && bytes(j.total) : sofar(j), whyWaits(j)]);
-    case 'paused': return joined([(wide || !j.done) && j.total > 0 ? bytes(j.total) : sofar(j), wide ? jobFrom(j) : 'Paused']);
+    case 'paused': return joined([(wide || !j.done) && j.total > 0 ? bytes(j.total) : sofar(j), j.held ? 'paused with ' + (j.from || 'its channel') : wide ? jobFrom(j) : 'Paused']);
     case 'failed': return whyFailed(j, true);
     case 'seeding': return joined([sizeIs(j), j.upload > 0 ? 'uploading ' + rate(j.upload) : 'uploading']);
     case 'canceled': return sofar(j) || jobFrom(j);

@@ -19,6 +19,11 @@ function face(f) {
 const qualityOf = (f) => (f.quality ? QUALITY[f.quality] || f.quality : 'its own');
 // Which of a feed's are wanted.
 const words = (f) => joined([f.with && 'with “' + f.with + '”', f.without && 'not “' + f.without + '”']) || 'everything new';
+const pausedSince = (f) => {
+  const s = ago(f.paused);
+  return 'Paused ' + (/now$|ago$/.test(s) ? s : 'since ' + s);
+};
+const going = () => F.all.filter((f) => !f.paused);
 const keepIs = (n) => (n ? 'Last ' + n : 'All');
 
 // ---------- what's known of them ----------
@@ -93,20 +98,29 @@ function openVideo(f, v) {
 function renderFollowPage() {
   const f = followOf(here.at[1]), one = !!here.at[1];
   const again = document.querySelector('.follow-again');
-  if (again) { again.disabled = !F.all.length; again.setAttribute('aria-busy', String(!!F.looking)); }
+  if (again) { again.disabled = !going().length; again.setAttribute('aria-busy', String(!!F.looking)); }
+  // To pause what's here, or go on with it once it's all paused.
+  const all = document.querySelector('.follow-pause'), some = one ? F.all.filter((g) => g === f) : F.all, on = some.some((g) => !g.paused);
+  if (all) {
+    all.disabled = !some.length;
+    all.title = (on || !some.length ? 'Pause' : 'Resume') + (one ? '' : ' all');
+    all.setAttribute('aria-label', all.title);
+    setIcon(all.firstChild, on || !some.length ? 'pause' : 'play');
+  }
   if (one && !f) {
     if (F.mark !== null && F.shown) { go('#watch/follow', true); }
     return;
   }
-  for (const [id, on] of [['follow-videos', one && f.videos.length], ['follow-set', one], ['follow-all', !one && F.all.length], ['follow-none', !one && !F.all.length], ['follow-import', !one]]) $(id).hidden = !on;
+  for (const [id, on] of [['follow-paused', one && f.paused], ['follow-videos', one && f.videos.length], ['follow-set', one], ['follow-all', !one && F.all.length], ['follow-none', !one && !F.all.length], ['follow-import', !one]]) $(id).hidden = !on;
   if (one) return renderFollowed(f);
   $('follow-note').textContent = !F.all.length ? '' : F.looking ? 'Looking for new videos' + (F.looking.of > 1 ? ', ' + F.looking.at + ' of ' + F.looking.of : '') + '…'
+    : !on ? 'While they’re paused, godl doesn’t look for new videos.'
     : 'godl looks for new videos ' + everyHours(state.info.settings.follow_hours) + (onIphone() ? ', while it’s open' : '') + '. What was there before you followed is left alone.';
-  const list = $('follow-all').firstElementChild, key = JSON.stringify(F.all.map((g) => [g.id, g.name, g.picture, g.new, g.auto, g.quality, g.error]));
+  const list = $('follow-all').firstElementChild, key = JSON.stringify(F.all.map((g) => [g.id, g.name, g.picture, g.new, g.auto, g.quality, g.error, g.paused && pausedSince(g)]));
   if (list.key === key) return;
   list.key = key;
   list.replaceChildren(...F.all.map((g) => {
-    const says = g.error ? 'Couldn’t look: ' + g.error : joined([g.rss ? 'A feed' : g.playlist ? 'A playlist' : 'New videos', !g.auto ? 'only listed' : g.rss ? words(g) : qualityOf(g).replace('Sound', 'sound')]);
+    const says = g.paused ? pausedSince(g) : g.error ? 'Couldn’t look: ' + g.error : joined([g.rss ? 'A feed' : g.playlist ? 'A playlist' : 'New videos', !g.auto ? 'only listed' : g.rss ? words(g) : qualityOf(g).replace('Sound', 'sound')]);
     return el('li', { class: 'row' }, face(g), el('a', { class: 'x', href: address('watch', 'follow', g.id) }, el('b', { text: g.name }), el('span', { text: says })),
       g.new ? news(g.new) : null, el('span', { class: 'rb on-to', 'aria-hidden': 'true' }, icon('next')));
   }));
@@ -114,6 +128,10 @@ function renderFollowPage() {
 
 function renderFollowed(f) {
   if (F.shown !== f.id) { F.shown = f.id; renderHead(); }
+  if (f.paused) {
+    $('follow-paused').querySelector('span').textContent = pausedSince(f);
+    $('follow-paused').querySelector('small').textContent = f.rss ? 'godl doesn’t look for what’s new.' : 'godl doesn’t look for new videos.';
+  }
   $('follow-auto').checked = f.auto;
   $('follow-auto').parentNode.querySelector('b').firstChild.data = f.rss ? 'Download what’s new' : 'Download new videos';
   $('follow-auto').parentNode.querySelector('small').textContent = f.auto ? '' : 'They’re only listed here.';
@@ -125,6 +143,7 @@ function renderFollowed(f) {
   $('follow-dir').querySelector('em').textContent = f.output || !state.info.settings.sort ? folderName(f.output) : folderName(kindFolder('film'));
   $('follow-keep').querySelector('small').textContent = f.keep ? 'Older ones are deleted by themselves' : '';
   $('follow-keep').querySelector('em').textContent = keepIs(f.keep);
+  $('follow-note').hidden = !!f.paused;
   $('follow-note').textContent = F.looking ? 'Having a look…' : joined([f.error ? 'Couldn’t look ' + ago(f.checked) + ': ' + f.error : f.checked ? 'Looked ' + ago(f.checked) : 'It’ll have its first look soon',
     !f.videos.length && 'What was there before you followed is left alone']) + (f.error ? '' : '.');
 
@@ -157,8 +176,8 @@ function leaveFollowed() {
 
 addPage('watch', 'follow', {
   title: ([id]) => (id ? (followOf(id) || { name: 'Following' }).name : 'Following'),
-  tools: ([id]) => (id ? [round('More', 'more', (e) => followMenu(e.currentTarget, id), 'gl')]
-    : [round('Refresh', 'retry', () => lookNow(F.all), 'gl follow-again'), round('Follow another', 'plus', followAnother, 'gl')]),
+  tools: ([id]) => (id ? [round('Pause', 'pause', () => pauseOrResume(), 'gl follow-pause'), round('More', 'more', (e) => followMenu(e.currentTarget, id), 'gl')]
+    : [round('Refresh', 'retry', () => lookNow(going()), 'gl follow-again'), round('Pause all', 'pause', (e) => pauseOrResume(e.currentTarget), 'gl follow-pause'), round('Follow another', 'plus', followAnother, 'gl')]),
   open: ([id]) => {
     if (F.shown && F.shown !== id) leaveFollowed();
     renderFollowPage();
@@ -170,12 +189,42 @@ function followMenu(by, id) {
   const f = followOf(id);
   if (!f) return;
   openMenu(by, [
-    { text: 'Look for new videos now', icon: 'retry', do: () => lookNow([f]) },
+    f.paused ? { text: 'Resume', icon: 'play', do: () => resumeFollow([f]) } : { text: 'Look for new videos now', icon: 'retry', do: () => lookNow([f]) },
+    !f.paused && { text: 'Pause', icon: 'pause', do: () => pauseFollow(f) },
     { text: 'Open its page', icon: 'open', now: true, do: () => window.open(f.link, '_blank', 'noopener') },
     null,
     { text: 'Stop following', icon: 'close', bad: true, do: () => unfollow(f) },
-  ]);
+  ].filter((it) => it !== false));
 }
+
+// ---------- pausing ----------
+
+// Of the one that's open, or else of all of them. If only some are paused
+// either may be meant.
+function pauseOrResume(by) {
+  const f = followOf(here.at[1]), off = F.all.filter((g) => g.paused);
+  if (f) return f.paused ? resumeFollow([f]) : pauseFollow(f);
+  if (!off.length) return pauseFollow(null);
+  if (off.length === F.all.length) return resumeFollow(F.all);
+  openMenu(by, [{ text: 'Pause all', icon: 'pause', do: () => pauseFollow(null) }, { text: 'Resume all', icon: 'play', note: off.length + ' paused', do: () => resumeFollow(off) }]);
+}
+
+async function pauseFollow(f) {
+  if (await followDo({ do: 'pause', id: f ? f.id : '' })) toast(f ? f.name + ' is paused' : 'All are paused, and so are their downloads');
+}
+
+async function resumeFollow(some) {
+  const one = some.length === 1 ? some[0] : null, listed = some.every((f) => !f.auto);
+  const how = await ask('Resume ' + (one ? one.name : 'all ' + some.length) + '?',
+    (listed ? 'From where you paused, godl tells you of what came out meanwhile, too.' : 'From where you paused, what came out meanwhile is downloaded, too. From now, it’s only listed here.')
+    + ' Half-finished downloads go on either way.',
+    [['Continue from where I paused', 'then', 'cta'], ['Continue from now', 'now', 'chip']]);
+  if (!how) return;
+  const from_now = how === 'now';
+  // All of them are more than those that are paused, which is the same here.
+  if (await followDo({ do: 'resume', id: one ? one.id : '', from_now })) toast(one ? one.name + ' goes on' : 'All of them go on');
+}
+$('follow-paused').querySelector('button').addEventListener('click', () => pauseOrResume());
 
 // One after another, as godl does it too: all in one go could take longer
 // than a browser waits for an answer.

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     disk, downloader, format,
-    store::Job,
+    store::{Job, JobOptions},
     torbox::{self, ApiError, Client, File, Torrent},
     torrent::Selection,
 };
@@ -55,6 +55,9 @@ impl Daemon {
         let client = self.torbox()?;
         let sel = Selection::parse(&j.options.torrent_files)?;
         let t = self.wait_ready(&client, j, rt).await?;
+        if j.options.torbox_only {
+            return self.torbox_is_at(j, rt, &t);
+        }
         let parts = Parts::new(self.torbox_parts(&t, j, &sel).await?);
         if !parts.files.iter().any(|f| f.selected) {
             bail!("--files {:?} matched none of the torrent's {} file(s)", j.options.torrent_files, parts.files.len());
@@ -93,7 +96,7 @@ impl Daemon {
         };
         self.fetch_parts(j, rt, parts, FILES_AT_ONCE, have, fetch).await?;
         // Frees the slot in the account; the files are here now.
-        if !self.settings().torbox_keep
+        if !self.stays_in_torbox(&self.store.job(&j.id)?)
             && let Ok(Ok(())) = tokio::time::timeout(Duration::from_secs(30), client.delete(t.id)).await
         {
             self.store.modify_job(&j.id, |job| job.options.torbox_id = 0)?;
@@ -141,11 +144,21 @@ impl Daemon {
             match client.torrent(id).await {
                 Ok(t) => {
                     patience = Patience::default();
+                    // What's to be there is added again, where trying again
+                    // deletes what goes wrong otherwise.
+                    if t.failed() && !t.ready() && !added && j.options.torbox_stays {
+                        client.delete(id).await?;
+                        id = 0;
+                        continue;
+                    }
                     if t.failed() {
                         bail!("TorBox couldn't download this torrent ({})", t.download_state);
                     }
-                    if t.ready() && !t.files.is_empty() {
+                    if t.ready() && (j.options.torbox_only || !t.files.is_empty()) {
                         return Ok(t);
+                    }
+                    if j.options.torbox_only {
+                        self.torbox_is_at(j, rt, &t)?;
                     }
                     rt.set_phase(phase(&t));
                 }
@@ -232,6 +245,8 @@ impl Daemon {
         if j.options.torbox_id == 0 {
             return None;
         }
+        // Where it'd go is settled once it's downloaded.
+        let j = &Job { options: JobOptions { sort: j.options.sort && !j.options.torbox_only, ..j.options.clone() }, ..j.clone() };
         let t = self.torbox().ok()?.torrent(j.options.torbox_id).await.ok().filter(|t| !t.files.is_empty())?;
         let sel = Selection::parse(&j.options.torrent_files).ok()?;
         let parts = Parts::new(self.torbox_parts(&t, j, &sel).await.ok()?);
@@ -242,7 +257,7 @@ impl Daemon {
     /// unless they're meant to stay there.
     pub(super) fn forget_torbox(&self, j: &Job) -> Option<impl Future<Output = ()> + use<>> {
         let id = j.options.torbox_id;
-        if !j.options.torbox() || id == 0 || self.settings().torbox_keep {
+        if !j.options.torbox() || id == 0 || self.stays_in_torbox(j) {
             return None;
         }
         let client = self.torbox().ok()?;
@@ -274,6 +289,9 @@ fn phase(t: &Torrent) -> String {
     }
     if t.seeds > 0 {
         s += &format!(" · {} seeds", t.seeds);
+    }
+    if t.download_speed > 0.0 && t.eta >= 1.0 {
+        s += &format!(" · {}", format::left(t.eta as i64));
     }
     s
 }

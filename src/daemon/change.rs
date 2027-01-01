@@ -221,6 +221,9 @@ impl Daemon {
         // Or it could begin or end meanwhile.
         let _none_starts = self.starting.lock().unwrap();
         let job = self.job(id)?;
+        if job.options.torbox_only {
+            bail!("it's only in your TorBox account; download it here to rename it");
+        }
         let here = job.status.finished() || job.options.ended != 0;
         if job.kind == JobType::Torrent
             && !job.options.torbox()

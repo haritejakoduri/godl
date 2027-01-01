@@ -419,6 +419,8 @@ pub(super) struct AddForm {
     pub seed_time: String,
     /// "torbox", "p2p", or "" for whichever the settings say.
     pub via: String,
+    /// TorBox is to have it, and nothing of it comes here.
+    pub torbox_only: bool,
     /// When to start: a time, only over Wi-Fi, or whatever the settings say.
     pub start_at: i64,
     pub wifi: bool,
@@ -594,6 +596,7 @@ impl AddForm {
                     seed_ratio: self.seed_ratio,
                     seed_time_sec: seconds(self.seed_time.trim())?,
                     via: self.via,
+                    torbox_only: self.torbox_only,
                     ..Default::default()
                 };
                 let outputs = vec![jobreq::output_path(output, "")?; links.len()];
@@ -740,6 +743,8 @@ struct Action {
     ids: Vec<String>,
     action: String,
     purge: bool,
+    /// Delete it from the TorBox account too.
+    from_torbox: bool,
     /// The user was asked about what an earlier try answered with.
     sure: bool,
     /// The new name, the new link, or which one to go before.
@@ -753,6 +758,7 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
         "retry" => Cmd::Retry,
         "cancel" => Cmd::Cancel,
         "remove" => Cmd::Remove,
+        "download-here" => Cmd::DownloadHere,
         "seen" => Cmd::Seen,
         "rename" => Cmd::Rename,
         "move" => Cmd::Move,
@@ -764,14 +770,20 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
         }
         "pause-all" | "resume-all" => {
             let cmd = if a.action == "pause-all" { Cmd::PauseAll } else { Cmd::ResumeAll };
-            w.ask(Request::new(cmd)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
-            return Ok(json(json!({ "ok": 0, "failed": [] })));
+            let r = w.ask(Request::new(cmd)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
+            return Ok(json(json!({ "ok": 0, "failed": [], "note": r.note })));
         }
         other => return Err(anyhow!("unknown action {other:?}")).or_status(BAD_REQUEST),
     };
     let (mut ok, mut failed) = (0, vec![]);
     for id in a.ids {
-        let req = Request { purge: a.purge && cmd == Cmd::Remove, sure: a.sure, source: a.to.clone(), ..Request::job(cmd, &id) };
+        let req = Request {
+            purge: a.purge && cmd == Cmd::Remove,
+            from_torbox: a.from_torbox,
+            sure: a.sure,
+            source: a.to.clone(),
+            ..Request::job(cmd, &id)
+        };
         match w.d.handle(req).await {
             r if r.ok => ok += 1,
             r => failed.push(json!({ "source": id, "error": r.error, "ask": r.ask })),
@@ -885,6 +897,9 @@ impl Daemon {
     /// first, or what a finished job left on disk.
     async fn playable(self: &Arc<Self>, id: &str) -> Result<Vec<Playable>> {
         let job = self.job(id)?;
+        if job.options.torbox_only {
+            bail!("it's only in your TorBox account; download it here first");
+        }
         if !job.status.finished() {
             if job.kind != JobType::Torrent {
                 bail!("this download hasn't finished yet — it can be played once it has");

@@ -477,6 +477,9 @@ pub struct Torrent {
     /// Download it through TorBox (needs your TorBox API key in Settings)
     #[arg(long)]
     torbox: bool,
+    /// Only store it in your TorBox account, without downloading it here
+    #[arg(long)]
+    torbox_only: bool,
     /// Download it straight from peers, even with "Fetch torrents through TorBox" on
     #[arg(long)]
     p2p: bool,
@@ -523,8 +526,8 @@ impl Torrent {
         if self.seed_ratio < 0.0 {
             bail!("--seed-ratio and --seed-time can't be negative");
         }
-        let via = match (self.torbox, self.p2p) {
-            (true, true) => bail!("pick one of --torbox and --p2p"),
+        let via = match (self.torbox || self.torbox_only, self.p2p) {
+            (true, true) => bail!("pick one of --torbox{} and --p2p", if self.torbox_only { "-only" } else { "" }),
             (true, false) if self.seed_ratio > 0.0 || !self.seed_time.is_zero() => {
                 bail!("a torrent sent through TorBox isn't seeded from here; drop --seed-ratio/--seed-time")
             }
@@ -532,12 +535,16 @@ impl Torrent {
             (false, true) => VIA_P2P,
             (false, false) => "",
         };
+        if self.torbox_only && !self.files.is_empty() {
+            bail!("TorBox stores the whole torrent; drop --files");
+        }
         let output = jobreq::output_path(&save_to(self.output).await?, "")?;
         let options = JobOptions {
             torrent_files: self.files,
             seed_ratio: self.seed_ratio,
             seed_time_sec: self.seed_time.as_secs() as i64,
             via: via.into(),
+            torbox_only: self.torbox_only,
             ..Default::default()
         };
         let reqs = all.into_iter().map(|source| Request {

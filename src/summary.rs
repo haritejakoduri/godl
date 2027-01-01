@@ -27,10 +27,16 @@ pub struct Summary {
 impl Summary {
     pub fn of(jobs: &[JobView]) -> Self {
         let mut s = Self { daemon_up: true, left: Some(0), ..Default::default() };
+        let mut here = false;
         for j in jobs {
             match j.job.status {
                 JobStatus::Active => {
                     s.active += 1;
+                    // None of that one comes here.
+                    if j.job.options.torbox_only {
+                        continue;
+                    }
+                    here = true;
                     s.speed_bps += j.speed_bps;
                     s.left = s.left.filter(|_| j.eta_seconds >= 0).map(|t| t.max(j.eta_seconds));
                     if j.job.bytes_total > 0 {
@@ -44,7 +50,7 @@ impl Summary {
                 _ => {}
             }
         }
-        s.left = s.left.filter(|_| s.active > 0);
+        s.left = s.left.filter(|_| here);
         s
     }
 
@@ -91,6 +97,12 @@ impl Summary {
 /// What to tell of a job that's just finished: that it's here, then its size
 /// and the folder it's in.
 pub fn is_here(job: &Job) -> (String, String) {
+    if job.options.torbox_only {
+        return (
+            format!("{} is in your TorBox account", job.name()),
+            if job.bytes_total > 0 { format::bytes(job.bytes_total) } else { String::new() },
+        );
+    }
     let folder = match (job.kind, job.resolved_paths.first()) {
         // The rest are saved into the folder they're given.
         (JobType::Url, _) | (_, None) => parent(&job.output),

@@ -100,6 +100,8 @@ impl Daemon {
     /// Whether anything is being downloaded, or going to be by itself.
     fn is_busy(&self) -> bool {
         let to_come = |j: crate::store::Job| match j.status {
+            // TorBox goes on without this device.
+            JobStatus::Active if j.options.torbox_only && j.options.torbox_id != 0 => false,
             JobStatus::Active | JobStatus::Queued => true,
             JobStatus::Failed => j.options.again || self.retrying.lock().unwrap().contains_key(&j.id),
             _ => false,

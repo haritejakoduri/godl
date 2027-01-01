@@ -36,6 +36,9 @@ pub(super) struct Runtime {
     pub ended: CancellationToken,
     /// It's stopped to wait again, and not by the user.
     pub again: AtomicBool,
+    /// TorBox does the work, and nothing comes here: it takes no place,
+    /// room or drive.
+    pub elsewhere: bool,
     pub live: Mutex<Live>,
 }
 
@@ -80,6 +83,7 @@ impl Runtime {
             cancel: CancellationToken::new(),
             ended: CancellationToken::new(),
             again: AtomicBool::new(false),
+            elsewhere: j.options.torbox_only,
             live: Mutex::new(live),
         })
     }
@@ -125,9 +129,12 @@ impl Daemon {
         // One attempt per job: if the store can't record a job as active
         // it stays queued, and would be offered again for ever.
         let mut tried = HashSet::new();
-        while !self.full() {
+        loop {
+            let full = self.full();
             let Ok(queued) = self.store.queued_jobs() else { return };
-            let next = queued.into_iter().find(|j| !tried.contains(&j.id) && self.runtime(&j.id).is_none() && self.held(j).is_none());
+            let next = queued.into_iter().find(|j| {
+                (!full || j.options.torbox_only) && !tried.contains(&j.id) && self.runtime(&j.id).is_none() && self.held(j).is_none()
+            });
             let Some(j) = next else { return };
             tried.insert(j.id.clone());
             self.launch(j);
@@ -152,7 +159,7 @@ impl Daemon {
 
     fn full(&self) -> bool {
         let max = self.settings.read().unwrap().max_concurrent;
-        max > 0 && self.running.lock().unwrap().len() >= max as usize
+        max > 0 && self.running.lock().unwrap().values().filter(|rt| !rt.elsewhere).count() >= max as usize
     }
 
     fn launch(self: &Arc<Self>, j: Job) {
@@ -173,6 +180,9 @@ impl Daemon {
         tokio::spawn(async move {
             // One job hitting a bug mustn't take the others down.
             let work = async {
+                if rt.elsewhere {
+                    return d.run(&d.store.job(&j.id)?, &rt).await;
+                }
                 d.has_drive(&j)?;
                 if !j.options.unpacking {
                     d.name_back(&j.id);

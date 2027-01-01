@@ -123,6 +123,8 @@ enum Question {
         ids: Vec<String>,
         what: String,
         purge: bool,
+        /// None of it is here, only in the TorBox account.
+        torbox: bool,
     },
     /// There's no bin for these.
     ForGood {
@@ -150,7 +152,12 @@ impl Question {
         };
         let cancel = ("esc", "Cancel");
         let (title, line, keys) = match self {
-            Self::Remove { ids, what, purge: false } => (
+            Self::Remove { ids, what, torbox: true, .. } => (
+                format!("Remove {what}?"),
+                format!("Taking {} off the list leaves {0} in your TorBox account.", if ids.len() == 1 { "it" } else { "them" }),
+                vec![("y", "Remove from the list"), cancel],
+            ),
+            Self::Remove { ids, what, purge: false, .. } => (
                 format!("Remove {what}?"),
                 format!("Taking {} off the list leaves the files where they are. {to_bin}", if ids.len() == 1 { "it" } else { "them" }),
                 vec![("y", "Remove from the list"), ("D", "Remove and delete the files"), cancel],
@@ -571,8 +578,8 @@ impl Model {
     /// Carries out what was asked about, if that was a yes.
     fn decide(&mut self, q: Question, code: KeyCode) -> Option<Effect> {
         match (q, code) {
-            (Question::Remove { ids, what, purge: false }, KeyCode::Char('D')) => {
-                self.question = Some(Question::Remove { ids, what, purge: true });
+            (Question::Remove { ids, what, purge: false, torbox: false }, KeyCode::Char('D')) => {
+                self.question = Some(Question::Remove { ids, what, purge: true, torbox: false });
                 None
             }
             (q, KeyCode::Char('y' | 'Y')) => match q {
@@ -675,7 +682,8 @@ impl Model {
             [one] => format!("“{}”", one.job.name()),
             many => count(many.len(), "download"),
         };
-        let here = views.iter().any(|v| v.job.status == JobStatus::Completed);
+        let here = views.iter().any(|v| v.job.status == JobStatus::Completed && !v.job.options.torbox_only);
+        let torbox = views.iter().all(|v| v.job.options.torbox_only);
         let cmd = match code {
             KeyCode::Char(' ') => {
                 let (cmd, _, ids) = self.step()?;
@@ -688,7 +696,7 @@ impl Model {
                 return Some(play);
             }
             KeyCode::Char(c @ ('d' | 'D')) => {
-                self.question = Some(Question::Remove { ids, what, purge: c == 'D' });
+                self.question = Some(Question::Remove { ids, what, purge: c == 'D' && !torbox, torbox });
                 return None;
             }
             KeyCode::Char('R') if here => {

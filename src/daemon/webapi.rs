@@ -762,6 +762,10 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
             let r = w.ask(Request::new(Cmd::RetryRefused)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
             return Ok(json(json!({ "ok": r.jobs.len(), "failed": [] })));
         }
+        "seen-all" => {
+            let n = w.d.seen_all().or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
+            return Ok(json(json!({ "ok": n, "failed": [] })));
+        }
         "pause-all" | "resume-all" => {
             let cmd = if a.action == "pause-all" { Cmd::PauseAll } else { Cmd::ResumeAll };
             w.ask(Request::new(cmd)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;

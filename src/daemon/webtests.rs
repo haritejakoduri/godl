@@ -158,6 +158,14 @@ async fn downloading_and_playing_from_the_page() {
         assert_eq!(b.call("POST", "/api/jobs/action", act(all)).await, (200, json!({ "ok": 0, "failed": [] })));
     }
     assert_eq!(b.call("POST", "/api/jobs/action", act("seen")).await.1["ok"], 1);
+
+    // All of them at once, whichever those are.
+    rig.store.modify_job(&id, |j| j.options.fresh = true).unwrap();
+    assert!(String::from_utf8(rig.web_payload()).unwrap().contains(r#""fresh":true"#));
+    for n in [1, 0] {
+        assert_eq!(b.call("POST", "/api/jobs/action", json!({ "action": "seen-all" })).await, (200, json!({ "ok": n, "failed": [] })));
+        assert!(!rig.store.job(&id).unwrap().options.fresh && !String::from_utf8(rig.web_payload()).unwrap().contains("fresh"));
+    }
     let (_, r) = b.call("POST", "/api/jobs/action", act("remove")).await;
     assert!(r["ok"] == 1 && r["failed"][0]["source"] == "nope", "{r}");
     assert!(!rig.out("clip.mp4").exists());

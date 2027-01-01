@@ -688,6 +688,25 @@ impl Store {
         Ok(j)
     }
 
+    /// Notes that the user knows of all that has finished, in one go.
+    pub fn seen_all(&self) -> Result<usize> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let ids: Vec<String> = tx
+            .prepare(r#"SELECT id FROM jobs WHERE options LIKE '%"fresh":true%'"#)?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut n = 0;
+        for id in ids {
+            let Some(mut j) = get(&tx, &id)?.filter(|j| j.options.fresh && j.status.finished()) else { continue };
+            j.options.fresh = false;
+            write_job(&tx, &mut j)?;
+            n += 1;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
     pub fn update_job(&self, j: &mut Job) -> Result<()> {
         write_job(&self.db(), j)
     }

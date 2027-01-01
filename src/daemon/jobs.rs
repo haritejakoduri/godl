@@ -248,6 +248,12 @@ impl Daemon {
         if job.options.fresh { self.store.modify_job(id, |j| j.options.fresh = false) } else { Ok(job) }
     }
 
+    /// The same of all there are at once.
+    pub(super) fn seen_all(&self) -> Result<usize> {
+        self.follower.changed();
+        self.store.seen_all()
+    }
+
     pub(super) fn resume(self: &Arc<Self>, id: &str) -> Result<Job> {
         let job = self.job(id)?;
         match job.status {

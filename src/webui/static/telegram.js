@@ -24,7 +24,6 @@ function showTelegram(s) {
   $('tg-about').hidden = s.state === 'on';
   $('tg-code').hidden = s.state !== 'code';
   $('tg-on').hidden = s.state !== 'on';
-  $('tg-off').hidden = s.state === 'off';
   const wrong = s.error ? sentence({ message: s.error }) : '';
   if (s.state === 'off') {
     $('tg-about').textContent = 'Your own bot sends what you download to your Telegram, so that you can watch it on any device. Up to 2 GB a file.';

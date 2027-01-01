@@ -75,7 +75,9 @@ fn moved(by: isize) -> AuthKey {
     AuthKey::from_bytes(std::array::from_fn(|i| k.get((i as isize + by) as usize).copied().unwrap_or_default()))
 }
 
-fn raw(parts: &[&dyn Fn(&mut Vec<u8>)]) -> Vec<u8> {
+type Put<'a> = &'a dyn Fn(&mut Vec<u8>);
+
+fn raw(parts: &[Put]) -> Vec<u8> {
     let mut out = vec![];
     parts.iter().for_each(|p| p(&mut out));
     out

@@ -324,10 +324,7 @@ impl Upkeep {
                 Next::Stay
             }
             Self::Load(l) => l.key(code),
-            Self::Telegram(t) => match t.key(k) {
-                Some(next) => next,
-                None => return None,
-            },
+            Self::Telegram(t) => t.key(k)?,
             Self::Update(known) => {
                 let Some(Ok(v)) = known else { return Some(Next::Stay) };
                 let action = match &v.text("step")[..] {

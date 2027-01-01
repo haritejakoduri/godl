@@ -937,8 +937,7 @@ impl Model {
                     self.say("Connect Telegram first: press 6, then choose Telegram.");
                     return None;
                 }
-                let (path, said) =
-                    if views.iter().all(|v| waits(&v)) { ("stop", "It isn’t sent") } else { ("send", "On its way to Telegram") };
+                let (path, said) = if views.iter().all(waits) { ("stop", "It isn’t sent") } else { ("send", "On its way to Telegram") };
                 let ids: Vec<&String> = views.iter().map(|v| &v.job.id).collect();
                 let body = serde_json::json!({ "ids": ids });
                 self.selected.clear();

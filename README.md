@@ -507,6 +507,51 @@ channels and playlists you have at YouTube, in whatever language. Nothing
 in it is followed or downloaded unless you say so. Of channels only new
 videos come; of a playlist all of them, one after another.
 
+### `godl telegram` — watch it anywhere, from your own Telegram
+
+```sh
+godl telegram connect                    # asks for your bot, then shows a code
+godl telegram status                     # where files go, and how many wait
+godl telegram send <job id>…             # what's here already
+godl telegram stop <job id>…             # leaves them out again
+godl telegram connect --again            # another channel, with the same bot
+godl telegram off                        # signs the bot out and forgets it
+godl follow set <name> --telegram no     # leaves one channel you follow out
+```
+
+A bot of your own sends finished downloads to a private channel of yours,
+or to your chat with it, and you watch them wherever you have Telegram. It
+takes a few minutes, once:
+
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather). It
+   gives you the bot's **token**.
+2. Sign in at [my.telegram.org](https://my.telegram.org), open *API
+   development tools* and fill in the form. It gives you an **API ID** and
+   an **API hash**. They're free, and what lets a file be up to 2 GB
+   instead of 50 MB.
+3. Make a private channel, and add your bot to it as an admin that may post
+   messages. Or leave that out, to have files in your chat with the bot.
+4. Type the three in under *Settings → Telegram*, in the terminal or on the
+   page. godl shows a code. Post it in the channel, or send it to the bot.
+   That's how godl knows where to send; it does nothing anyone else says.
+
+*Send by itself* says what goes there without being asked: only what's from
+channels you follow, everything, or nothing. Anything else you send by hand:
+`S` in the terminal, *Send to Telegram* on the page. *Delete here once it's
+sent* keeps everything (as it is at first), or deletes what was sent by
+itself, all of it or only what's from channels you follow. It only does so
+once every file of a download is there; what you send by hand stays.
+
+Files go one after another, and wait as long as Telegram says when it's too
+much at once. Videos can be played there while they load, for which godl
+may repackage a copy without changing the picture. What's larger than 2 GB
+isn't sent, and godl says so. H.264 up to 1080p plays on about any phone;
+VP9 and AV1, which YouTube has above that, not on every one.
+
+The token and the sign-in stay on your computer. They aren't in a backup:
+connect again after you've loaded one. What you send is kept by Telegram
+under its rules, and isn't end-to-end encrypted.
+
 ### `godl torrent` — BitTorrent downloads
 
 Takes a magnet link, a `.torrent` file or a link to one.
@@ -734,6 +779,7 @@ characters; in one of 100 by 30 there's room for all of it.
 | `x` `R` | Cancel it, start it over |
 | `v` `V` | Choose several, or all; the keys above are then for all of them |
 | `A` | Try all again that a video site refused |
+| `S` | Send it to your [Telegram](#godl-telegram--watch-it-anywhere-from-your-own-telegram), or don't after all |
 | `z` | Sleep or shut down when everything is done |
 | `/` | Search by name, link or folder |
 | `t` `T` | Sort by something else, the other way round |
@@ -1259,6 +1305,8 @@ src/
   selfupdate ghrelease   `godl update`
   remote           FTP, FTPS and SFTP links, and their logins
   series           links with a range in them
+  telegram         a bot that sends files to its owner; when it does is in
+                   daemon/telegram.rs
   sponsor          sponsor parts in YouTube videos: SponsorBlock, and the
                    script that has mpv skip them
   bin_it           deleting into the Recycle Bin or Trash

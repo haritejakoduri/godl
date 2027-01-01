@@ -18,6 +18,7 @@ use super::{
     Daemon, pace,
     parts::{Limits, Part, Parts, under},
     queue::Runtime,
+    songs::{self, Wanted, is_song},
 };
 use crate::{
     browsers,
@@ -26,7 +27,10 @@ use crate::{
     limiter::Limiter,
     paths, process,
     progress::Emit,
-    proxy, refusal, remote, reqhdr, social, song,
+    proxy,
+    refusal::{self, Refused},
+    remote, reqhdr, social, song,
+    songs::{KNOWN, Known, number},
     store::{Job, JobOptions, JobStatus, JobType, Song},
     torrent::Selection,
     webdav,
@@ -46,6 +50,9 @@ pub(super) fn lower_rate(a: i64, b: i64) -> i64 {
         _ => b.max(0),
     }
 }
+
+/// How long lyrics may take once all songs are here.
+const LYRICS_LATE: Duration = Duration::from_secs(60);
 
 impl Daemon {
     pub(super) fn limits(&self, j: &Job) -> Limits {
@@ -236,7 +243,13 @@ impl Daemon {
     }
 
     async fn run_social(&self, j: &Job, rt: &Runtime) -> Result<()> {
-        let r = if j.options.pictures { self.download_pictures(j, rt).await } else { self.download_video_of(j, rt).await };
+        let work = async {
+            if j.options.pictures {
+                return self.download_pictures(j, rt).await;
+            }
+            self.download_video_of(&self.in_its_folder(j, rt).await?, rt).await
+        };
+        let r = work.await;
         if let Err(e) = &r {
             self.log(&j.id, &format!("error: {e:#}"));
         }
@@ -270,16 +283,25 @@ impl Daemon {
         let ours = AtomicBool::new(!j.options.begun.is_empty() || !j.resolved_paths.is_empty());
         let mut cmd = Command::new(exe);
         cmd.args(self.ytdlp_args(j, cover).await?);
-        if j.options.listed > 0 {
-            cmd.arg("-a").arg(self.listed(&j.id))
-        } else {
-            cmd.arg(&j.source)
+        let wanted = self.wanted(j)?;
+        match &wanted {
+            Wanted::Links(file) => cmd.arg("-a").arg(file),
+            Wanted::Places(all) => cmd.args(["-I", &all.iter().map(i64::to_string).collect::<Vec<_>>().join(",")]).arg(&j.source),
+            Wanted::All => cmd.arg(&j.source),
         };
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         proxy::lend(cmd.as_std_mut());
         let (mut child, _group) = process::spawn_group(&mut cmd).context("starting yt-dlp")?;
-        let named = AtomicBool::new(!j.options.title.is_empty());
-        let errors = Mutex::new(Vec::<String>::new());
+        // A list isn't called like its first one.
+        let named = AtomicBool::new(!j.options.title.is_empty() || j.is_list());
+        let list_named = AtomicBool::new(!j.is_list() || j.options.listed > 0 || j.options.folder.is_some());
+        // Those of a list that it has begun, by their place and link. What
+        // comes before the first is the list itself.
+        let reached = Mutex::new(Vec::<(i64, String)>::new());
+        let songs = Mutex::new(Vec::<(String, Known)>::new());
+        let (come, coming) = tokio::sync::mpsc::unbounded_channel();
+        let come = Mutex::new((is_song(j) && j.options.part.is_none()).then_some(come));
+        let errors = Mutex::new(Vec::<(String, usize)>::new());
         let resting = AtomicBool::new(false);
         let (asked, had) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let length = j.options.part.map_or(0.0, |[from, to]| to - from);
@@ -288,7 +310,24 @@ impl Daemon {
             if rests != resting.swap(rests, Ordering::Relaxed) {
                 rt.set_phase(if rests { "a short break before the next one" } else { "" });
             }
-            let another = j.options.listed > 0 && line.contains("] Extracting URL: ") && asked.fetch_add(1, Ordering::Relaxed) > 0;
+            if let Some(n) = pace::item_of_list(line) {
+                reached.lock().unwrap().push((wanted.place(n), String::new()));
+            } else if let Some((_, link)) = line.split_once("] Extracting URL: ") {
+                let mut reached = reached.lock().unwrap();
+                // One may lead to another.
+                let at = if matches!(wanted, Wanted::Links(_)) { 0 } else { reached.last().map_or(-1, |(at, _)| *at) };
+                if reached.last().is_some_and(|(at, had)| *at > 0 && had.is_empty()) {
+                    reached.pop();
+                }
+                reached.push((at, link.trim().into()));
+            } else if let Some(name) = line.strip_prefix("[download] Downloading playlist: ")
+                && name != "NA"
+                && !list_named.swap(true, Ordering::Relaxed)
+            {
+                let _ = self.store.modify_job(&j.id, |j| j.options.title = crate::format::truncate(name.trim(), 200));
+            }
+            let another =
+                matches!(wanted, Wanted::Links(_)) && line.contains("] Extracting URL: ") && asked.fetch_add(1, Ordering::Relaxed) > 0;
             if another || pace::next_of_list(line) {
                 self.another_video(j);
             }
@@ -306,14 +345,24 @@ impl Daemon {
                 // Its last one. Before it there may be a video that goes
                 // once its sound is taken out.
                 if let Some(path) = step.strip_prefix("MoveFiles ") {
+                    let (path, known) = path.split_once('\t').unwrap_or((path, ""));
                     let _ = self.store.append_resolved_path(&j.id, path);
+                    let known: Known = serde_json::from_str(known).unwrap_or_default();
+                    let mut songs = songs.lock().unwrap();
+                    // It says so before and after.
+                    if is_song(j) && !songs.iter().any(|(p, _)| p == path) {
+                        songs.push((path.into(), known.clone()));
+                        if let Some(come) = &*come.lock().unwrap() {
+                            let _ = come.send((path.into(), known));
+                        }
+                    }
                 }
             } else {
                 if let Some(path) = begun(line) {
                     ours.store(true, Ordering::Relaxed);
                     let _ = self.store.begin_file(&j.id, path);
                 } else if let Some(e) = ytdlp_error(line) {
-                    errors.lock().unwrap().push(e.into());
+                    errors.lock().unwrap().push((e.into(), reached.lock().unwrap().len()));
                 } else if line.contains("has already been recorded in the archive") {
                     had.fetch_add(1, Ordering::Relaxed);
                 } else if let Some((_, path)) = line.split_once("] Writing video thumbnail ").and_then(|(_, l)| l.split_once(" to: ")) {
@@ -323,21 +372,52 @@ impl Daemon {
             }
         };
         let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-        tokio::join!(each_line(out, &on_line), each_line(err, &on_line));
-        let status = child.wait().await?;
-        let (errors, had) = (errors.into_inner().unwrap(), had.into_inner());
+        let done = tokio::sync::Notify::new();
+        let work = async {
+            tokio::join!(each_line(out, &on_line), each_line(err, &on_line));
+            come.lock().unwrap().take();
+            let status = child.wait().await;
+            done.notify_one();
+            status
+        };
+        // It looks for them as the songs come, and isn't waited for for long.
+        let lyrics = async {
+            tokio::select! {
+                biased;
+                _ = self.save_lyrics(coming) => {}
+                _ = async {
+                    done.notified().await;
+                    rt.set_phase("looking for lyrics");
+                    tokio::time::sleep(LYRICS_LATE).await;
+                } => {}
+            }
+        };
+        let (status, _) = tokio::join!(work, lyrics);
+        let status = status?;
+        let errors = errors.into_inner().unwrap();
+        let missing = songs::missing(&errors, &reached.into_inner().unwrap());
+        let of_songs = !missing.is_empty();
+        if let Err(e) = self.after_list(j, &songs.into_inner().unwrap(), missing, !status.success()) {
+            crate::log!("{}: noting what's in it: {e:#}", j.name());
+        }
+        let errors: Vec<String> = errors.into_iter().map(|(e, _)| e).collect();
+        let had = had.into_inner();
         let some = had > 0 || !self.store.job(&j.id)?.resolved_paths.is_empty();
         // What isn't there any more won't come by trying again.
         let gone = pace::is_list(j) && some && !errors.is_empty() && errors.iter().all(|e| is_gone(e));
-        if !status.success() && !gone {
+        // What's here of a list is no less so if the rest can't be had again.
+        let bot = errors.iter().any(|e| refusal::of(e) == Some(Refused::Bot));
+        let once_more = some && j.options.only_missing && of_songs && !bot;
+        if !status.success() && !gone && !once_more {
             bail!("yt-dlp: {}", errors.last().cloned().unwrap_or_else(|| status.to_string()));
         }
-        if gone {
-            let n = errors.len();
-            let note = if n == 1 {
-                "One of the videos isn’t there any more.".into()
-            } else {
-                format!("{n} of the videos aren’t there any more.")
+        if gone || once_more && !errors.is_empty() {
+            let (n, what) = (errors.len(), if is_song(j) { "songs" } else { "videos" });
+            let note = match (gone, n) {
+                (true, 1) => format!("One of the {what} isn’t there any more."),
+                (true, n) => format!("{n} of the {what} aren’t there any more."),
+                (_, 1) => format!("One of the {what} couldn’t be had."),
+                (_, n) => format!("{n} of the {what} couldn’t be had."),
             };
             self.store.modify_job(&j.id, |j| j.options.note = note)?;
         }
@@ -407,7 +487,7 @@ impl Daemon {
         gallerydl::ensure(emit).await
     }
 
-    async fn ytdlp(&self, emit: Emit<'_>) -> Result<PathBuf> {
+    pub(super) async fn ytdlp(&self, emit: Emit<'_>) -> Result<PathBuf> {
         #[cfg(test)]
         if let Some(exe) = self.follower.exe.get() {
             return Ok(exe.clone());
@@ -427,6 +507,7 @@ impl Daemon {
 
     async fn ytdlp_args(&self, j: &Job, cover: bool) -> Result<Vec<String>> {
         let emit = |line: &str| self.log(&j.id, line);
+        let digits = j.options.folder.as_ref().map_or(0, |f| f.digits);
         let mut args: Vec<String> = vec![
             "--newline".into(),
             // On Windows it leaves out what the system's code page doesn't
@@ -434,11 +515,11 @@ impl Daemon {
             "--encoding".into(),
             "utf-8".into(),
             "-P".into(),
-            j.output.clone(),
+            paths::to_string(&j.folder()),
             // yt-dlp's usual name, but no longer than a file's can be: that's
             // counted in bytes, and in many scripts a letter has three.
             "-o".into(),
-            format!("%(title).180B [%(id)s]{}.%(ext)s", j.options.part.map(in_name).unwrap_or_default()),
+            format!("{}%(title).180B [%(id)s]{}.%(ext)s", number(digits), j.options.part.map(in_name).unwrap_or_default()),
             "--progress-template".into(),
             format!(
                 "download:{PROGRESS_PREFIX}%(progress.status)s|%(progress.downloaded_bytes)s|\
@@ -448,7 +529,10 @@ impl Daemon {
             // after_move:" says it too but silently turns the progress
             // lines off.
             "--progress-template".into(),
-            format!("postprocess:{FILE_PREFIX}%(progress.postprocessor)s %(info.filepath)s"),
+            format!(
+                "postprocess:{FILE_PREFIX}%(progress.postprocessor)s %(info.filepath)s{}",
+                if is_song(j) { format!("\t{KNOWN}") } else { String::new() }
+            ),
         ];
         if cfg!(target_os = "android") {
             // It doesn't know that names are as limited there.
@@ -467,8 +551,11 @@ impl Daemon {
         if j.options.single {
             args.push("--no-playlist".into());
         }
-        let song =
+        let mut song =
             if j.format == social::AUDIO { song::ytdlp_args(j.options.song.as_ref().unwrap_or(&Song::default()), cover) } else { vec![] };
+        if digits > 0 {
+            song.extend(song::album_args());
+        }
         args.extend(self.breaks(j));
         args.extend(self.auth_args(&j.options));
         #[cfg(test)]

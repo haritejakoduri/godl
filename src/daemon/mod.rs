@@ -27,6 +27,9 @@ mod queue;
 mod room;
 mod run;
 mod settings;
+mod songs;
+#[cfg(all(test, unix))]
+mod songtests;
 mod sources;
 #[cfg(all(test, unix))]
 mod sourcetests;
@@ -139,6 +142,7 @@ pub struct Daemon {
     /// Archives that are being opened with a password.
     unlocking: Mutex<std::collections::HashSet<String>>,
     library: library::Library,
+    lyrics: crate::lyrics::Service,
     room: room::Room,
     usage: usage::Usage,
     /// Has [`Daemon::keep_hours`] look at what waits.
@@ -202,6 +206,7 @@ impl Daemon {
             torrents,
             tv: tv::Tv::new(&data_dir),
             library: library::Library::new(&data_dir),
+            lyrics: Default::default(),
             keys: Arc::new(remote::Keys::at(data_dir.join("logins.json"))),
             when_done: Default::default(),
             data_dir,

@@ -220,7 +220,7 @@ pub fn usable(name: &str) -> String {
 }
 
 /// With those characters replaced the way yt-dlp does it.
-fn with_look_alikes(name: &str) -> String {
+pub fn with_look_alikes(name: &str) -> String {
     let look_alike = |c| match c {
         '"' | '*' | ':' | '<' | '>' | '?' | '|' => char::from_u32(c as u32 + 0xfee0).unwrap_or('_'),
         '\\' => '⧹',

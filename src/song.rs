@@ -39,6 +39,13 @@ pub fn ytdlp_args(song: &Song, cover: bool) -> Vec<String> {
     all
 }
 
+/// The same of each song of an album: its number, and what the album is called
+/// where the site doesn't say so of the song.
+pub fn album_args() -> Vec<String> {
+    let album = r"%(album&=|)s%(playlist_title)s:^(?!=)(?:(?:Album|Single|EP) - )?(?P<meta_album>.+)$";
+    ["--parse-metadata", r"%(playlist_index)s:^(?P<meta_track>\d+)$", "--parse-metadata", album].map(String::from).into()
+}
+
 /// The middle of a picture, as ffmpeg takes it out. yt-dlp splits what it's
 /// given as a shell would, and ffmpeg has a use for quotes and commas too.
 const SQUARE: &str = r"crop=min(iw\\,ih):min(iw\\,ih)";
@@ -75,18 +82,33 @@ pub async fn write(ffmpeg: &Path, file: &Path, song: &Song, cover: Option<Vec<u8
         _ => None,
     };
     let new = beside(&format!("new.{ext}"));
-    let first = rewrite(ffmpeg, file, song, cover, &new.0).await;
+    let whole = [("title", &song.title), ("artist", &song.artist), ("album", &song.album), ("date", &song.date)];
+    let tags: Vec<_> = whole.into_iter().filter(|(_, v)| !v.trim().is_empty()).map(|(n, v)| (n, one_line(v))).collect();
+    let first = rewrite(ffmpeg, file, &tags, cover, &new.0).await;
     if first.is_err() && cover.is_some() {
-        rewrite(ffmpeg, file, song, None, &new.0).await?;
+        rewrite(ffmpeg, file, &tags, None, &new.0).await?;
     } else {
         first?;
     }
+    take(&new.0, file)
+}
+
+/// Writes a song's lyrics into an M4A or FLAC.
+pub async fn write_lyrics(ffmpeg: &Path, file: &Path, lyrics: &str) -> Result<()> {
+    let name = file.file_name().context("no file")?.to_string_lossy();
+    let new = TempFile(file.with_file_name(format!(".{name}.new.{}", kinds::extension(&name))));
+    rewrite(ffmpeg, file, &[("lyrics", lyrics.into())], None, &new.0).await?;
+    take(&new.0, file)
+}
+
+/// Puts what ffmpeg made of a file in its place.
+fn take(new: &Path, file: &Path) -> Result<()> {
     // Not less than what it was: ffmpeg may have thrown something away.
     let size = |p: &Path| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-    if size(&new.0) < size(file) / 10 * 9 {
+    if size(new) < size(file) / 10 * 9 {
         bail!("what ffmpeg made of it is too small");
     }
-    fs::rename(&new.0, file)?;
+    fs::rename(new, file)?;
     Ok(())
 }
 
@@ -102,7 +124,7 @@ fn path(p: &Path) -> String {
     format!("file:{}", p.display())
 }
 
-async fn rewrite(ffmpeg: &Path, file: &Path, song: &Song, cover: Option<&PathBuf>, to: &Path) -> Result<()> {
+async fn rewrite(ffmpeg: &Path, file: &Path, tags: &[(&str, String)], cover: Option<&PathBuf>, to: &Path) -> Result<()> {
     let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-y", "-i"].map(String::from).into();
     args.push(path(file));
     if let Some(cover) = cover {
@@ -112,12 +134,11 @@ async fn rewrite(ffmpeg: &Path, file: &Path, song: &Song, cover: Option<&PathBuf
     if cover.is_some() {
         args.extend(["-disposition:v:0", "attached_pic", "-metadata:s:v", "comment=Cover (front)"].map(String::from));
     }
-    let whole = [("title", &song.title), ("artist", &song.artist), ("album", &song.album), ("date", &song.date)];
     // Ogg has them with the sound, and not with the file.
     let ogg = matches!(&kinds::extension(&file.to_string_lossy())[..], "ogg" | "opus" | "oga");
     let at = if ogg { "-metadata:s:a:0" } else { "-metadata" };
-    for (name, value) in whole.into_iter().filter(|(_, v)| !v.trim().is_empty()) {
-        args.extend([at.into(), format!("{name}={}", one_line(value))]);
+    for (name, value) in tags {
+        args.extend([at.into(), format!("{name}={value}")]);
     }
     args.extend(["-id3v2_version", "3", "-movflags", "+faststart"].map(String::from).into_iter().filter(|_| !ogg));
     args.push(path(to));

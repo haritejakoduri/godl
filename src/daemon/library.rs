@@ -111,10 +111,17 @@ fn files_of(j: &Job) -> Vec<(String, PathBuf, i64)> {
     for root in files::roots(j) {
         let mut inside = vec![];
         files::walk(&root, &mut inside);
-        all.extend(inside.into_iter().map(|(p, size)| {
-            let rel = root.parent().and_then(|dir| p.strip_prefix(dir).ok()).unwrap_or(&p);
-            (files::slashed(rel), p.clone(), size)
-        }));
+        all.extend(inside.into_iter().map(|(p, size)| (files::name_in(j, &root, &p), p, size)));
+    }
+    all
+}
+
+/// What's known of them by their names. Of a playlist they're in the order
+/// that it has.
+fn read(j: &Job) -> Vec<File> {
+    let mut all = library::read(files_of(j), &j.id, &j.name());
+    if j.options.folder.as_ref().is_some_and(|f| f.digits == 0) {
+        all.iter_mut().zip(1..).for_each(|(f, n)| f.turn = n);
     }
     all
 }
@@ -137,7 +144,7 @@ impl Daemon {
             for j in jobs.iter().filter(|j| j.status.finished()) {
                 let stamp = stamp(j);
                 let known = before.remove(&j.id).filter(|(s, _)| !anew && *s == stamp);
-                let (_, files) = known.unwrap_or_else(|| (stamp.clone(), Arc::new(library::read(files_of(j), &j.id, &j.name()))));
+                let (_, files) = known.unwrap_or_else(|| (stamp.clone(), Arc::new(read(j))));
                 seen.jobs.insert(j.id.clone(), (stamp, files.clone()));
                 all.push(files);
             }
@@ -225,7 +232,7 @@ impl Daemon {
     /// Of one job, without looking at any other.
     pub(super) fn all_files_of(&self, j: &Job) -> Arc<Vec<File>> {
         let known = self.library.seen.lock().unwrap().jobs.get(&j.id).filter(|(s, _)| *s == stamp(j)).map(|(_, f)| f.clone());
-        known.unwrap_or_else(|| Arc::new(disk::wait(|| library::read(files_of(j), &j.id, &j.name()))))
+        known.unwrap_or_else(|| Arc::new(disk::wait(|| read(j))))
     }
 
     /// A small picture of a file, made now if there's none.

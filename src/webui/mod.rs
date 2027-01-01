@@ -211,6 +211,8 @@ const STATIC: &[(&str, &str, &[u8])] = assets! {
     "room.css": "text/css; charset=utf-8",
     "move.js": "text/javascript; charset=utf-8",
     "move.css": "text/css; charset=utf-8",
+    "songs.js": "text/javascript; charset=utf-8",
+    "songs.css": "text/css; charset=utf-8",
     // With "nosniff", a browser ignores one served as anything else.
     "manifest.webmanifest": "application/manifest+json",
     "font.woff2": "font/woff2",

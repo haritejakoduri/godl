@@ -377,6 +377,16 @@ the page, which links to YouTube Music start out with, or `-p audio`. It's
 the best sound the site has, kept as it is and not converted. With YouTube
 Music Premium, signing in with a browser gets its higher quality.
 
+An album goes in a folder of its own, `Artist - Album`, with its songs
+numbered, and a playlist in one that's called like it. In there is also a
+playlist file (`.m3u8`) with the songs in their order, for other players. If
+some of the songs couldn't be had, the download says which and why, and
+**Try these again** asks for only those. Lyrics are saved with songs where
+there are any: in the song itself, and with their times in an `.lrc` file
+beside it. For that, the title and artist of each song are sent to
+[LRCLIB](https://lrclib.net), a free service; **Save lyrics with songs** in
+Settings turns it off.
+
 **Only a part, or a post's pictures:**
 
 ```sh
@@ -1147,7 +1157,8 @@ src/
   devices/         sending to one's other devices, and the browser button
   follow           channels and playlists that are followed
   feed takeout     RSS and Atom feeds, and exports from Google Takeout
-  song             what's written into the file of a song
+  song lyrics      what's written into the file of a song, and its lyrics
+  songs            an album's or playlist's folder and its playlist file
   backup           a backup's format and its lock; what goes in one is in
                    daemon/backup/sections.rs
   tailscale        whether Tailscale runs here, and what it calls this

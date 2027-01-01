@@ -506,10 +506,11 @@ let feed = null;
 // and what the page was told when it opened.
 // `onNew` comes after the form for a new download was drawn, `onJob` adds to
 // what's asked for with it.
-// `onDetail` is told of the download that's open, `onSettings` when they changed.
+// `onDetail` is told of the download that's open, `onSettings` when they changed,
+// `onPlay` of what the player plays, or of nothing once it's over.
 // `onRow` hears of each row of what's on the way, `onForm` gets what's about
 // to be sent. `onEnded` comes when what's played has come to its end.
-const onFeed = [], onStart = [], onNew = [], onJob = [], onDetail = [], onSettings = [], onRow = [], onForm = [], onEnded = [];
+const onFeed = [], onStart = [], onNew = [], onJob = [], onDetail = [], onSettings = [], onRow = [], onForm = [], onEnded = [], onPlay = [];
 function leaveFeed() {
   if (feed) feed.close();
   feed = null;
@@ -792,6 +793,7 @@ function jobFrom(j) {
 }
 
 function jobKind(j) {
+  if (j.sound) return 'note';
   const type = typeOf(jobName(j));
   if (j.type === 'social') return type || (j.files > 1 ? 'folder' : 'film');
   if (type) return type;
@@ -827,7 +829,7 @@ function seen(j) {
 function phoneFile(j) {
   if (!inApp() || j.status !== 'completed') return '';
   if (j.unpacked) return '';
-  return j.type === 'url' ? j.output : typeOf(jobName(j)) ? j.output + '/' + jobName(j) : '';
+  return j.type === 'url' ? j.output : typeOf(jobName(j)) ? j.output + '/' + (j.folder ? j.folder + '/' : '') + jobName(j) : '';
 }
 // All of its files, if they're as many as anyone means to send at once. Of
 // more than one that's only known of the download that's opened.
@@ -884,7 +886,7 @@ function jobLine(j, wide) {
     default: return unseen(j) ? unseenLine(j) : joined([j.from ? 'from ' + j.from : sortedTo(j), sizeIs(j), (j.note && j.note[0].toUpperCase() + j.note.slice(1).replace(/: .*/, '')) || ((j.fresh || !sizeIs(j)) && ago(j.ended || j.created))]);
   }
 }
-const unseenLine = (j) => left(unseen(j)).replace(/ left$/, ' left to ') + (typeOf(jobName(j)) === 'note' ? 'hear' : 'watch');
+const unseenLine = (j) => left(unseen(j)).replace(/ left$/, ' left to ') + (jobKind(j) === 'note' ? 'hear' : 'watch');
 
 // One that failed part of the way goes on from there; trying again starts
 // it over.
@@ -1711,7 +1713,7 @@ function renderFiles() {
   const others = j.type === 'torrent' && !choosing && !(whole && files.length);
   if (!choosing) D.picks.clear();
   // One file with the download's own name says nothing new.
-  const known = files.length === 1 && base(files[0].path) === jobName(j), note = (D.choice || D.data).note;
+  const known = files.length === 1 && base(files[0].path) === jobName(j) && !j.missing, note = (D.choice || D.data).note;
   box.hidden = !choosing && !others && (known || (!files.length && (!note || j.type !== 'torrent')));
   const wants = (f) => (D.picks.has(f.index) ? D.picks.get(f.index) : !f.skipped);
   const want = (f, v) => { if (v === !f.skipped) D.picks.delete(f.index); else D.picks.set(f.index, v); };
@@ -2804,7 +2806,7 @@ let saving = Promise.resolve();
 function save(change) {
   saving = saving.then(async () => {
     const s = state.info.settings, body = { webui_password: '', torbox_api_key: '', torbox_key_clear: false };
-    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'download_dir', 'sign_in_with', 'site_gentle', 'site_at_once', 'site_gap', 'site_hourly', 'hours_days', 'slow_on', 'slow_from', 'slow_to', 'slow_days', 'slow_rate', 'proxy_sites', 'min_free', 'clean_on', 'clean_days', 'look_up_names', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
+    for (const k of ['max_concurrent', 'default_rate_limit', 'global_rate_limit', 'auto_retry', 'auto_retry_max_attempts', 'notify_on_complete', 'show_tray', 'wifi_only', 'hours_on', 'hours_from', 'hours_to', 'unpack', 'unpack_clean', 'sort', 'sort_folders', 'follow_hours', 'download_dir', 'sign_in_with', 'site_gentle', 'site_at_once', 'site_gap', 'site_hourly', 'hours_days', 'slow_on', 'slow_from', 'slow_to', 'slow_days', 'slow_rate', 'proxy_sites', 'min_free', 'clean_on', 'clean_days', 'look_up_names', 'save_lyrics', 'webui', 'webui_port', 'webui_network', 'webui_username', 'torbox_default', 'torbox_keep']) body[k] = s[k];
     state.info.settings = await api('PUT', 'api/settings', Object.assign(body, change));
     if (change.download_dir !== undefined) await downloadsMoved();
   });
@@ -3033,11 +3035,13 @@ function reset() {
 // Where there's more than one to play, another can be chosen.
 async function loadFiles(jobID) {
   try {
-    const { files } = await api('GET', 'api/jobs/' + encodeURIComponent(jobID) + '/files');
+    const { files, listed } = await api('GET', 'api/jobs/' + encodeURIComponent(jobID) + '/files');
     if (files.length < 2 || !P.req || P.req.job !== jobID) return;
     const dir = commonFolder(files.map((f) => f.name));
-    P.files = files.map((f) => ({ file: f.name, name: f.name.slice(dir.length) })).sort((a, b) => collator.compare(a.name, b.name));
-    P.main = files.reduce((a, b) => (b.size > a.size ? b : a)).name;
+    P.files = files.map((f) => ({ file: f.name, name: f.name.slice(dir.length) }));
+    // An album or a playlist has an order of its own, and begins with its first.
+    if (!listed) P.files.sort((a, b) => collator.compare(a.name, b.name));
+    P.main = listed ? files[0].name : files.reduce((a, b) => (b.size > a.size ? b : a)).name;
     $('p-file').replaceChildren(...P.files.map((f) => el('option', { value: f.file, text: f.name })));
     showFiles();
   } catch { /* the main file still plays */ }
@@ -3061,6 +3065,7 @@ $('p-file').addEventListener('change', () => playFile($('p-file').value));
 async function startSession() {
   const req = P.req;
   reset();
+  onPlay.forEach((hear) => hear(null));
   playerWait(req.kind === 'link' ? 'Looking the video up…' : 'Opening…');
   let r;
   try {
@@ -3084,6 +3089,7 @@ async function startSession() {
   $('p-subs-wrap').hidden = r.subs.length === 0;
   showTime();
   showArriving();
+  onPlay.forEach((hear) => hear(r));
   if (r.live) { tuneIn(); return; }
 
   const v = r.video;

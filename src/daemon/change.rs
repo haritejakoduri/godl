@@ -14,7 +14,7 @@ use super::{
     jobs::{delete_files, start_over},
 };
 use crate::{
-    bin_it, disk, downloader, jobreq, kinds, paths, remote, reqhdr,
+    bin_it, disk, downloader, jobreq, kinds, paths, remote, reqhdr, songs,
     store::{Job, JobStatus, JobType},
 };
 
@@ -147,6 +147,7 @@ fn moves(job: &Job, name: &str) -> Result<Vec<(PathBuf, PathBuf)>> {
             own_folder(&main, name);
             all.push(beside(&main, name));
         }
+        JobType::Social if own_folder_of(job).is_some() => all.push(beside(&job.folder(), name)),
         JobType::Social => {
             let main = Path::new(job.resolved_paths.first().context("it has no file yet")?);
             // With it go its subtitles and the like.
@@ -154,12 +155,21 @@ fn moves(job: &Job, name: &str) -> Result<Vec<(PathBuf, PathBuf)>> {
             for p in job.resolved_paths.iter().map(Path::new) {
                 let own = paths::base_name(&paths::to_string(p));
                 let rest = own.strip_prefix(stem(&old)).filter(|r| r.starts_with('.') && p.parent() == main.parent()).context(SEVERAL)?;
-                all.push(beside(p, &if own == old { name.to_string() } else { format!("{}{rest}", stem(name)) }));
+                let to = p.with_file_name(if own == old { name.to_string() } else { format!("{}{rest}", stem(name)) });
+                if super::songs::is_song(job) {
+                    all.push((songs::lyrics_of(p), songs::lyrics_of(&to)));
+                }
+                all.push((p.to_path_buf(), to));
             }
         }
     }
     all.retain(|(from, to)| from != to && there(from));
     Ok(all)
+}
+
+/// The name of the folder that an album or a playlist is in.
+fn own_folder_of(job: &Job) -> Option<&str> {
+    job.options.folder.as_ref().filter(|_| job.is_list()).map(|f| &f.name[..]).filter(|n| !n.is_empty())
 }
 
 /// The file or folder that all of a folder's files are in.
@@ -175,6 +185,7 @@ fn called(job: &Job) -> Option<String> {
     let name = |p: PathBuf| paths::base_name(&paths::to_string(&p));
     match job.kind {
         JobType::Url => Some(name(job.output.clone().into())),
+        JobType::Social if own_folder_of(job).is_some() => own_folder_of(job).map(Into::into),
         JobType::Torrent | JobType::Social => job.resolved_paths.first().map(|p| paths::base_name(p)),
         JobType::WebDav => top_of(job).map(name),
     }
@@ -215,7 +226,45 @@ fn moved(job: &mut Job, moves: &[(PathBuf, PathBuf)]) {
     }
 }
 
+/// The folder that a job's songs are in has another name.
+fn in_folder(job: &mut Job, name: &str) {
+    if let Some(f) = job.options.folder.as_mut().filter(|f| !f.name.is_empty() && Path::new(&job.output).join(name).is_dir()) {
+        (f.name, f.file) = (name.into(), format!("{name}.m3u8"));
+    }
+}
+
+/// And the playlist file in it goes by what's called what now.
+fn follow_list(was: &Job, now: &Job) {
+    let (Some(old), Some(new)) = (&was.options.folder, &now.options.folder) else { return };
+    let dir = now.folder();
+    let done = if old.file != new.file {
+        songs::call(&dir, &old.file, &new.file, &new.name)
+    } else {
+        was.resolved_paths
+            .iter()
+            .zip(&now.resolved_paths)
+            .filter(|(a, b)| a != b)
+            .try_for_each(|(a, b)| songs::renamed(&dir, &new.file, &paths::base_name(a), &paths::base_name(b)))
+    };
+    if let Err(e) = done {
+        crate::log!("{}: {e:#}", new.file);
+    }
+}
+
 impl Daemon {
+    /// The other jobs with songs in the folder that's to be renamed with this
+    /// one.
+    fn songs_beside(&self, job: &Job) -> Result<Vec<String>> {
+        let Some(name) = own_folder_of(job) else { return Ok(vec![]) };
+        let out = Path::new(&job.output);
+        let same = |o: &Job| o.id != job.id && Path::new(&o.output) == out && o.options.folder.as_ref().is_some_and(|f| f.name == name);
+        let all: Vec<String> = self.store.jobs()?.into_iter().filter(same).map(|o| o.id).collect();
+        if all.iter().any(|id| self.runtime(id).is_some()) {
+            bail!("another song is just being saved in that folder. Rename it once that’s here");
+        }
+        Ok(all)
+    }
+
     /// Gives a download another name: at once, or as soon as that's safe.
     pub(super) fn rename(&self, id: &str, name: &str) -> Result<Job> {
         // Or it could begin or end meanwhile.
@@ -230,7 +279,13 @@ impl Daemon {
         }
         // What it's going to be called may not be known yet.
         let old = called(&job).unwrap_or_default();
-        let folder = !old.is_empty() && disk::wait(|| files::roots(&job).first().is_some_and(|r| r.is_dir()));
+        // A list without a folder is only called something here.
+        if job.is_list() && (here || !super::songs::is_song(&job)) && own_folder_of(&job).is_none() {
+            let name = cleaned(name, "", true)?;
+            return self.store.modify_job(id, |j| j.options.title = name);
+        }
+        let folder =
+            own_folder_of(&job).is_some() || !old.is_empty() && disk::wait(|| files::roots(&job).first().is_some_and(|r| r.is_dir()));
         let name = cleaned(name, &old, folder)?;
         // What's being written stays as it is till it's here.
         if self.runtime(id).is_some() || (job.kind != JobType::Url && !here) {
@@ -254,9 +309,11 @@ impl Daemon {
             if job.kind == JobType::Url && !there(Path::new(&job.output)) && there(&to) {
                 bail!("there’s already something called “{name}” in that folder");
             }
+            let its = self.songs_beside(job)?;
             move_all(&all)?;
-            anyhow::Ok(all)
+            anyhow::Ok((all, its))
         })?;
+        let (moves, its) = moves;
         let stored = self.store.modify_job(&job.id, |j| {
             let old = called(j);
             moved(j, &moves);
@@ -267,8 +324,22 @@ impl Daemon {
             if j.kind == JobType::Torrent && j.options.was.is_empty() {
                 j.options.was = old.unwrap_or_default();
             }
+            if own_folder_of(j).is_some() {
+                j.options.title = name.into();
+                in_folder(j, name);
+            }
             j.options.rename.clear();
         });
+        // Those of a playlist that came one by one.
+        for o in its {
+            let _ = self.store.modify_job(&o, |j| {
+                moved(j, &moves);
+                in_folder(j, name);
+            });
+        }
+        if let Ok(now) = &stored {
+            disk::wait(|| follow_list(job, now));
+        }
         if stored.is_err() {
             let back: Vec<_> = moves.into_iter().rev().map(|(a, b)| (b, a)).collect();
             let _ = disk::wait(|| move_all(&back));
@@ -299,7 +370,7 @@ impl Daemon {
         if job.options.rename.is_empty() {
             return;
         }
-        let folder = disk::wait(|| files::roots(&job).first().is_some_and(|r| r.is_dir()));
+        let folder = own_folder_of(&job).is_some() || disk::wait(|| files::roots(&job).first().is_some_and(|r| r.is_dir()));
         let done = cleaned(&job.options.rename, &called(&job).unwrap_or_default(), folder).and_then(|n| self.rename_now(&job, &n));
         if let Err(e) = done {
             let _ = self.store.modify_job(id, |j| {

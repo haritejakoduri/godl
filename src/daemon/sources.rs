@@ -219,13 +219,22 @@ impl Daemon {
         self.archive(&format!("{id}.list"))
     }
 
+    /// What its site has said is in a list of songs.
+    pub(super) fn kept_songs(&self, id: &str) -> PathBuf {
+        self.archive(&format!("{id}.songs"))
+    }
+
     /// Has that list ready for a job that starts.
     pub(super) fn archive_for(&self, j: &Job) -> Result<PathBuf> {
         let path = self.archive(&j.id);
         paths::create_private_dir(path.parent().unwrap())?;
         // One that was deleted since is wanted again.
         let there = crate::disk::wait(|| j.resolved_paths.iter().all(|p| Path::new(p).is_file()));
-        let mut known = if super::pace::is_list(j) && there { fs::read_to_string(&path).unwrap_or_default() } else { String::new() };
+        let mut known = if super::pace::is_list(j) && (there || j.options.only_missing) {
+            fs::read_to_string(&path).unwrap_or_default()
+        } else {
+            String::new()
+        };
         if j.options.only_new
             && let Some(kind) = Kind::of(j)
         {

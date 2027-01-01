@@ -111,10 +111,10 @@ impl Showing {
 }
 
 /// Sponsor parts are skipped, and only files say where they are.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 struct NoneKept;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Marks for NoneKept {
     fn on(&self) -> bool {
         true

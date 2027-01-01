@@ -36,6 +36,30 @@ pub struct Follow {
     pub fails: i64,
     pub error: String,
     pub feed: Feed,
+    pub pause: Pause,
+}
+
+/// Whether it's paused, and what's left to do about a pause that's over.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pause {
+    /// Since when it is, in Unix time, or 0.
+    #[serde(skip_serializing_if = "naught")]
+    pub since: i64,
+    /// It hasn't been looked at since one ended: there may be more than
+    /// usual.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub behind: bool,
+    /// What came out between these times isn't wanted, which the next look
+    /// that works sees to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skip: Vec<[i64; 2]>,
+}
+
+impl Pause {
+    pub fn on(&self) -> bool {
+        self.since > 0
+    }
 }
 
 /// Its public feed, which is quicker to read than its page and which
@@ -151,7 +175,7 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             UNIQUE (follow, id)
         );",
     )?;
-    for (table, column, def) in [("follows", "feed", "'{}'"), ("follow_videos", "about", "'{}'")] {
+    for (table, column, def) in [("follows", "feed", "'{}'"), ("follow_videos", "about", "'{}'"), ("follows", "pause", "'{}'")] {
         let there = db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name=?")?.exists([table, column])?;
         if !there {
             db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT {def}"))?;
@@ -161,11 +185,11 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
 }
 
 const COLUMNS: &str =
-    "id, link, name, playlist, picture, auto, format, keep, tell, output, options, created, checked, due, fails, error, feed";
+    "id, link, name, playlist, picture, auto, format, keep, tell, output, options, created, checked, due, fails, error, feed, pause";
 const VIDEO_COLUMNS: &str = "n, id, link, title, duration, found, seen, job, kept, about";
 
 fn follow(r: &Row) -> rusqlite::Result<Follow> {
-    let (options, feed): (String, String) = (r.get(10)?, r.get(16)?);
+    let (options, feed, pause): (String, String, String) = (r.get(10)?, r.get(16)?, r.get(17)?);
     Ok(Follow {
         id: r.get(0)?,
         link: r.get(1)?,
@@ -184,6 +208,7 @@ fn follow(r: &Row) -> rusqlite::Result<Follow> {
         fails: r.get(14)?,
         error: r.get(15)?,
         feed: serde_json::from_str(&feed).unwrap_or_default(),
+        pause: serde_json::from_str(&pause).unwrap_or_default(),
     })
 }
 
@@ -216,10 +241,11 @@ fn write(db: &Connection, f: &Follow) -> Result<()> {
     // In place, or it'd move to the end.
     db.execute(
         &format!(
-            "INSERT INTO follows ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            "INSERT INTO follows ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                  link=excluded.link, name=excluded.name, playlist=excluded.playlist, picture=excluded.picture, auto=excluded.auto,
                  format=excluded.format, keep=excluded.keep, tell=excluded.tell, output=excluded.output, options=excluded.options,
-                 checked=excluded.checked, due=excluded.due, fails=excluded.fails, error=excluded.error, feed=excluded.feed"
+                 checked=excluded.checked, due=excluded.due, fails=excluded.fails, error=excluded.error, feed=excluded.feed,
+                 pause=excluded.pause"
         ),
         params![
             f.id,
@@ -238,7 +264,8 @@ fn write(db: &Connection, f: &Follow) -> Result<()> {
             f.due,
             f.fails,
             f.error,
-            serde_json::to_string(&f.feed)?
+            serde_json::to_string(&f.feed)?,
+            serde_json::to_string(&f.pause)?
         ],
     )?;
     Ok(())
@@ -252,11 +279,14 @@ impl Store {
         Ok(q.query_map([], follow)?.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Their IDs and when each is due, without all the rest.
+    /// Their IDs and when each is due, without all the rest and without those
+    /// that are paused.
     pub fn follow_dues(&self) -> Result<Vec<(String, i64)>> {
         let db = self.db();
-        let mut q = db.prepare_cached("SELECT id, due FROM follows ORDER BY created, rowid")?;
-        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+        let mut q = db.prepare_cached("SELECT id, due, pause FROM follows ORDER BY created, rowid")?;
+        let all = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let on = |pause: &str| serde_json::from_str::<Pause>(pause).is_ok_and(|p| p.on());
+        Ok(all.into_iter().filter(|(.., pause)| !on(pause)).map(|(id, due, _)| (id, due)).collect())
     }
 
     pub fn follow(&self, id: &str) -> Result<Follow> {
@@ -350,6 +380,9 @@ mod tests {
         f.feed = Feed { rss: true, last: vec!["1".into()], ..Default::default() };
         s.save_follow(&f).unwrap();
         s.save_follow(&Follow { id: "l".into(), created: 5, ..Default::default() }).unwrap();
+        f.pause = Pause { since: 7, skip: vec![[1, 2]], ..Default::default() };
+        s.save_follow(&f).unwrap();
+        assert_eq!(s.follow_dues().unwrap(), [("l".to_string(), 0)], "one that's paused is never due");
         f = s.modify_follow("k", |f| f.name = "Kitchen Diaries".into()).unwrap();
         assert_eq!(s.follow("k").unwrap(), f);
         assert_eq!(s.follows().unwrap().iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["k", "l"]);

@@ -78,6 +78,7 @@ async fn used() -> Rig {
         Follow { id: "f".into(), link: "https://v.test/@k".into(), name: "Kitchen".into(), auto: true, keep: 2, ..Default::default() };
     f.options.headers = vec!["Cookie: cookie-secret".into()];
     f.picture = "data:image/png;base64,AAAA".into();
+    f.pause.since = 1_700_000_000;
     a.store.save_follow(&f).unwrap();
     let videos = (0..70).map(|i| Video {
         id: format!("v{i}"),
@@ -153,6 +154,7 @@ async fn moves_to_another_computer() {
     assert!(b.store.had("youtube gone", Had::Song).unwrap().is_some());
     let f = follows.iter().find(|f| f.name == "Kitchen").unwrap();
     assert_eq!((f.name.as_str(), f.auto, f.keep, f.options.headers.len()), ("Kitchen", true, 2, 1));
+    assert_eq!(f.pause.since, 1_700_000_000);
     assert!(f.due > Local::now().timestamp() && f.output.is_empty() && !f.picture.is_empty());
     let videos = b.store.follow_videos(&f.id, 100).unwrap();
     assert_eq!((videos.len(), videos[0].id.as_str(), videos[69].id.as_str()), (70, "v69", "v0"));

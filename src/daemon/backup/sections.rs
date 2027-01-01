@@ -22,7 +22,7 @@ use crate::{
     jobreq, kinds, paths, reqhdr,
     store::{
         self, Job, JobOptions, JobStatus, JobType, Settings, Song, VIA_TORBOX, Watched,
-        follow::{About, Feed, Follow, Video},
+        follow::{About, Feed, Follow, Pause, Video},
         had::Kind as Had,
         library::{Called, Known},
     },
@@ -582,6 +582,7 @@ struct Followed {
     rss: bool,
     with: String,
     without: String,
+    pause: Pause,
     /// The newest first, and the IDs of those before them.
     videos: Vec<Clip>,
     older: Vec<String>,
@@ -643,6 +644,7 @@ impl Section for Follows {
                 rss: f.feed.rss,
                 with: f.feed.with,
                 without: f.feed.without,
+                pause: f.pause,
                 videos,
                 older,
                 headers: headers(f.options.headers, out.secrets),
@@ -712,6 +714,7 @@ impl Section for Follows {
                 checked: when(f.checked).timestamp(),
                 due: d.look_after(following::now(), 0, ""),
                 feed,
+                pause: Pause { since: f.pause.since.clamp(0, following::now()), ..f.pause },
                 ..Default::default()
             })?;
             to.added += 1;

@@ -13,6 +13,7 @@ mod drives;
 mod files;
 mod find;
 mod follow;
+mod followpause;
 #[cfg(test)]
 mod formtests;
 mod hold;
@@ -292,6 +293,7 @@ impl Daemon {
                 // The download itself is done; seeding doesn't outlive
                 // the daemon.
                 JobStatus::Seeding => JobStatus::Completed,
+                JobStatus::Active | JobStatus::Queued if self.is_held(&j) => JobStatus::Paused,
                 JobStatus::Active => JobStatus::Queued,
                 _ => continue,
             };

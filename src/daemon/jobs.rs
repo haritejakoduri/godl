@@ -88,6 +88,7 @@ impl Daemon {
             job.options.again = false;
             match &result {
                 Ok(()) => {
+                    job.options.held = false;
                     job.status = JobStatus::Completed;
                     job.retry_count = 0;
                     job.options.fresh = true;
@@ -235,8 +236,23 @@ impl Daemon {
         Ok(())
     }
 
+    /// Has everything that's paused go on, except what belongs to a channel
+    /// that is: that goes on along with it.
     pub(super) fn resume_all(self: &Arc<Self>) -> Result<()> {
-        self.store.move_all(JobStatus::Paused, JobStatus::Queued)?;
+        let follows = self.paused_follows()?;
+        if follows.is_empty() {
+            self.store.move_all(JobStatus::Paused, JobStatus::Queued)?;
+        } else {
+            for j in self.store.jobs()?.iter().filter(|j| j.status == JobStatus::Paused) {
+                self.store.modify_job(&j.id, |j| {
+                    j.options.held = follows.contains(&j.options.follow);
+                    if !j.options.held && j.status == JobStatus::Paused {
+                        j.status = JobStatus::Queued;
+                        j.error_msg.clear();
+                    }
+                })?;
+            }
+        }
         self.start_queued();
         Ok(())
     }
@@ -253,7 +269,10 @@ impl Daemon {
         match job.status {
             JobStatus::Paused | JobStatus::Failed => {
                 self.ask_at_once(&job);
-                self.store.update_status(id, JobStatus::Queued, "")?;
+                self.store.modify_job(id, |j| {
+                    (j.status, j.options.held) = (JobStatus::Queued, false);
+                    j.error_msg.clear();
+                })?;
                 self.start_queued();
             }
             // Asked for by itself, one that waits needn't any longer.
@@ -367,7 +386,7 @@ pub(super) fn start_over(job: &mut Job) {
     job.resume_offset = 0;
     (job.options.fresh, job.options.ended) = (false, 0);
     job.options.watched.clear();
-    (job.options.again, job.options.turn) = (false, 0);
+    (job.options.again, job.options.held, job.options.turn) = (false, false, 0);
     job.error_msg.clear();
     job.status = JobStatus::Queued;
     if matches!(job.kind, JobType::Url | JobType::WebDav) {

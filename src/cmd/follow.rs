@@ -33,6 +33,15 @@ pub enum Action {
     Remove { name: String },
     /// Look for new videos now, of one or of all
     Check { name: Option<String> },
+    /// Stop looking for new videos for a while and pause what's downloading, of one or of all
+    Pause { name: Option<String> },
+    /// Go on from where it was paused, for one or for all
+    Resume {
+        name: Option<String>,
+        /// Leave out what came out during the pause
+        #[arg(long)]
+        from_now: bool,
+    },
 }
 
 #[derive(Args)]
@@ -188,12 +197,21 @@ fn one<'a>(all: &'a [View], name: &str) -> Result<&'a View> {
     }
 }
 
+/// The ID of the one with that name, or none for all.
+async fn id_or_all(name: Option<String>) -> Result<String> {
+    match name {
+        Some(n) => id_of(&n).await,
+        None => Ok(String::new()),
+    }
+}
+
 async fn id_of(name: &str) -> Result<String> {
     Ok(one(&call(Ask::List).await?, name)?.id.clone())
 }
 
 fn found(f: &View) -> String {
     let what = match (f.new, f.error.as_str()) {
+        _ if f.paused > 0 => "paused".into(),
         (_, e) if !e.is_empty() => format!("couldn't look: {e}"),
         (0, _) => "nothing new".into(),
         (1, _) => "1 new video".into(),
@@ -204,8 +222,11 @@ fn found(f: &View) -> String {
 
 fn row(f: &View) -> Vec<String> {
     let quality = if f.quality.is_empty() { &f.format } else { &f.quality };
-    let at =
-        DateTime::from_timestamp(f.checked, 0).filter(|_| f.checked > 0).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string());
+    let when = |at: i64| DateTime::from_timestamp(at, 0).map(|t| t.with_timezone(&Local).format("%d %b %H:%M").to_string());
+    let at = match f.paused {
+        0 => when(f.checked).filter(|_| f.checked > 0),
+        since => when(since).map(|t| format!("paused since {t}")),
+    };
     vec![
         f.id.clone(),
         f.name.clone(),
@@ -254,15 +275,26 @@ impl Action {
                 }
             }
             Self::Check { name } => {
-                let id = match name {
-                    Some(n) => id_of(&n).await?,
-                    None => String::new(),
-                };
-                let all = call(Ask::Check { id }).await?;
+                let all = call(Ask::Check { id: id_or_all(name).await? }).await?;
                 if all.is_empty() {
                     println!("You don't follow anyone yet. Try \"godl follow add <link>\".");
                 }
                 all.iter().for_each(|f| println!("{}", found(f)));
+            }
+            Self::Pause { name } => {
+                let some = call(Ask::Pause { id: id_or_all(name).await? }).await?;
+                if some.is_empty() {
+                    println!("There's nothing to pause.");
+                }
+                some.iter().for_each(|f| println!("Paused {}, until you say \"godl follow resume\"", f.name));
+            }
+            Self::Resume { name, from_now } => {
+                let some = call(Ask::Resume { id: id_or_all(name).await?, from_now }).await?;
+                if some.is_empty() {
+                    println!("Nothing was paused.");
+                }
+                let from = if from_now { "now" } else { "where it was paused" };
+                some.iter().for_each(|f| println!("{} goes on from {from}", f.name));
             }
         }
         Ok(())

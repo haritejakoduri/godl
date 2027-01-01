@@ -301,9 +301,10 @@ impl Daemon {
         }
         // In case what went wrong was TorBox's copy. Waited for, or it
         // could take the copy about to be added with it.
-        if let Some(forget) = self.forget_torbox(&job) {
-            forget.await;
-        }
+        let forgotten = match self.forget_torbox(&job) {
+            Some(forget) => forget.await,
+            None => false,
+        };
         // What's here, or was all had before, is downloaded again.
         if job.status == JobStatus::Completed || (job.options.only_new && job.resolved_paths.is_empty()) {
             self.forget_archive(id);
@@ -311,8 +312,9 @@ impl Daemon {
         self.store.modify_job(id, |j| {
             j.options.only_new &= j.status != JobStatus::Completed && !j.resolved_paths.is_empty();
             start_over(j);
-            if !j.options.torbox_stays {
-                j.options.torbox_id = 0;
+            // If it's still there, it goes on with that one.
+            if forgotten {
+                (j.options.torbox_id, j.options.torbox_own) = (0, false);
             }
             j.options.now = false;
             j.retry_count = 0;

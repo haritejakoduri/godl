@@ -538,8 +538,9 @@ same place godl's own client would put them. `--files` works the same
 way, and so does changing the choice later. Pause/resume
 picks up the same TorBox torrent and keeps finished files. Once the
 files are here godl deletes the torrent from your TorBox account to
-free the slot, unless "Keep them in my TorBox account" is on. TorBox torrents
-aren't seeded or streamed from godl.
+free the slot, unless "Keep them in my TorBox account" is on. One that was
+in the account before stays, and so does one where TorBox can't say. TorBox
+torrents aren't seeded or streamed from godl.
 
 With "Only store it in TorBox" (`--torbox-only`) nothing comes to this
 device: godl adds the torrent, shows how far TorBox is, and is done once

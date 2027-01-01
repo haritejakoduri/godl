@@ -111,6 +111,10 @@ pub struct JobOptions {
     /// TorBox is to have it, and nothing of it comes here.
     #[serde(skip_serializing_if = "is_false")]
     pub torbox_only: bool,
+    /// godl added it to the account, where it wasn't before. Only then may
+    /// godl take it out again; not set if that couldn't be told.
+    #[serde(skip_serializing_if = "is_false")]
+    pub torbox_own: bool,
     /// The user put it in the account to have it there, so that godl never
     /// takes it out by itself, not even once it has been downloaded.
     #[serde(skip_serializing_if = "is_false")]

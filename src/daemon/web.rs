@@ -367,7 +367,7 @@ impl Daemon {
             fresh: v.job.options.fresh && v.job.status.finished(),
             watched: v.job.options.watched.pop(),
             torbox_only: v.job.options.torbox_only,
-            torbox_stays: v.job.options.torbox_stays,
+            torbox_stays: v.job.options.torbox_stays || (v.job.options.torbox_id != 0 && !v.job.options.torbox_own),
             via: v.job.options.via,
             phase: v.phase,
             from: v.job.options.from,

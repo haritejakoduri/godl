@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 
-use super::{Daemon, queue::Runtime};
+use super::{Daemon, queue::Runtime, torbox::goes_on};
 use crate::{
     store::{Job, JobOptions, JobStatus, VIA_P2P, VIA_TORBOX},
     torbox::{ApiError, Torrent},
@@ -25,7 +25,7 @@ pub(super) fn settle(o: &mut JobOptions) -> Result<()> {
     }
     o.via = VIA_TORBOX.into();
     (o.seed_ratio, o.seed_time_sec) = (0.0, 0);
-    (o.torbox_stays, o.torbox_id) = (true, 0);
+    (o.torbox_stays, o.torbox_own, o.torbox_id) = (true, false, 0);
     Ok(())
 }
 
@@ -57,13 +57,15 @@ impl Daemon {
     }
 
     /// Whether a job's torrent is to stay in the account: for the setting,
-    /// or as the user put it there to have it there, be it by another job.
-    /// TorBox has the same torrent only once.
+    /// as it was there before, or as the user put it there to have it there
+    /// or another job isn't done with it. TorBox has the same torrent only
+    /// once.
     pub(super) fn stays_in_torbox(&self, j: &Job) -> bool {
         let id = j.options.torbox_id;
-        let of_another = |o: &Job| o.id != j.id && o.options.torbox_stays && o.options.torbox_id == id;
+        let of_another = |o: &Job| o.id != j.id && o.options.torbox_id == id && (o.options.torbox_stays || goes_on(o));
         // If that can't be told, better not to delete anything.
-        self.settings().torbox_keep || j.options.torbox_stays || self.store.jobs().map_or(true, |all| all.iter().any(of_another))
+        let kept = self.settings().torbox_keep || j.options.torbox_stays || !j.options.torbox_own;
+        kept || self.store.jobs().map_or(true, |all| all.iter().any(of_another))
     }
 
     /// Downloads one to this device after all, or only some of its files.
@@ -99,7 +101,7 @@ impl Daemon {
             Err(e) if e.downcast_ref::<ApiError>().is_some_and(|e| e.status == 404) => {}
             r => r?,
         }
-        self.store.modify_job(id, |j| j.options.torbox_id = 0)?;
+        self.store.modify_job(id, |j| (j.options.torbox_id, j.options.torbox_own) = (0, false))?;
         Ok(())
     }
 }
@@ -129,6 +131,24 @@ mod tests {
         all: Vec<(i64, &'static str)>,
         next: i64,
         did: Vec<String>,
+        /// Something else takes the only slot, so that new ones wait.
+        full: bool,
+        queue: Vec<i64>,
+        /// The lists can't be had.
+        deaf: bool,
+        /// How often the lists were asked for.
+        lists: usize,
+    }
+
+    impl Account {
+        /// The slot is free again.
+        fn free(&mut self) {
+            self.full = false;
+            for _ in std::mem::take(&mut self.queue) {
+                self.all.push((42 + self.next, "completed"));
+                self.next += 1;
+            }
+        }
     }
 
     type Shared = Arc<Mutex<Account>>;
@@ -140,6 +160,25 @@ mod tests {
             let ok = |data: String| Reply::ok(format!(r#"{{"success":true,"data":{data}}}"#));
             let mut a = its.lock().unwrap();
             match r.path.trim_start_matches("/torrents/") {
+                "mylist" | "/queued/getqueued" if !r.query.contains("id=") => {
+                    a.lists += 1;
+                    if a.deaf {
+                        return Reply::status(500);
+                    }
+                    if r.path.ends_with("getqueued") {
+                        return ok(a.queue.iter().map(|id| format!(r#"[{{"id":{id},"hash":"ABC"}}]"#)).next().unwrap_or("[]".into()));
+                    }
+                    let other = a.full.then(|| r#"{"id":7,"hash":"other","active":true}"#.to_string());
+                    let all = a.all.iter().map(|(id, s)| format!(r#"{{"id":{id},"hash":"ABC","download_finished":{}}}"#, *s == "completed"));
+                    ok(format!("[{}]", all.chain(other).collect::<Vec<_>>().join(",")))
+                }
+                "createtorrent" if a.full => {
+                    a.did.push("add".into());
+                    if a.queue.is_empty() {
+                        a.queue.push(5);
+                    }
+                    ok(r#"{"queued_id":5,"hash":"abc"}"#.into())
+                }
                 "createtorrent" => {
                     a.did.push("add".into());
                     // The same torrent isn't there twice.
@@ -294,6 +333,121 @@ mod tests {
         assert_eq!(did(&a), "add delete add");
         rig.cancel(&id).await.unwrap();
         assert_eq!((rig.job(&id).unwrap().status, did(&a).as_str()), (JobStatus::Canceled, ""));
+    }
+
+    async fn through(rig: &Rig, out: &str) -> String {
+        rig.add(Cmd::AddTorrent, MAGNET, &rig.out(out), |r| r.options.via = VIA_TORBOX.into()).await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_what_godl_added_is_deleted() {
+        let rig = rig().await;
+        let (_srv, a) = account(&rig).await;
+        rig.set(|s| s.auto_retry = false);
+        // An ordinary one, also after a pause. That it's new takes one call.
+        let id = through(&rig, "a").await;
+        rig.until(&id, "began", |v| v.job.options.torbox_id == 42).await;
+        assert_eq!(a.lock().unwrap().lists, 1);
+        rig.pause(&id).await.unwrap();
+        rig.resume(&id).unwrap();
+        is(&a, "completed");
+        let j = rig.completed(&id).await;
+        assert_eq!((did(&a).as_str(), j.options.torbox_id, j.options.torbox_own), ("add delete", 0, false));
+
+        // One that went wrong is added anew, and still godl's.
+        rig.remove(&id, true).await.unwrap();
+        let id = through(&rig, "b").await;
+        rig.until(&id, "began", |v| v.job.options.torbox_id == 43).await;
+        is(&a, "error");
+        rig.ended(&id).await;
+        rig.retry(&id).await.unwrap();
+        rig.until(&id, "was added again", |v| v.job.options.torbox_id == 44).await;
+        is(&a, "completed");
+        rig.completed(&id).await;
+        assert_eq!(did(&a), "add delete add delete");
+
+        // The user had this one, and it stays whatever becomes of the job.
+        rig.remove(&id, true).await.unwrap();
+        a.lock().unwrap().all.push((9, "completed"));
+        let id = through(&rig, "c").await;
+        let j = rig.completed(&id).await;
+        assert_eq!((j.options.torbox_id, j.options.torbox_own), (9, false));
+        rig.retry(&id).await.unwrap();
+        rig.completed(&id).await;
+        rig.remove(&id, true).await.unwrap();
+        // Also if it went wrong there.
+        is(&a, "error");
+        let id = through(&rig, "c").await;
+        rig.ended(&id).await;
+        rig.retry(&id).await.unwrap();
+        rig.ended(&id).await;
+        rig.remove(&id, true).await.unwrap();
+        // And one that was only to be stored, once its job is gone.
+        is(&a, "completed");
+        let id = only(&rig).await;
+        rig.completed(&id).await;
+        rig.remove(&id, false).await.unwrap();
+        let id = through(&rig, "d").await;
+        rig.completed(&id).await;
+        rig.remove(&id, true).await.unwrap();
+        // Nor is one deleted that godl can't tell about.
+        a.lock().unwrap().all.clear();
+        a.lock().unwrap().deaf = true;
+        let id = through(&rig, "e").await;
+        rig.until(&id, "began", |v| v.job.options.torbox_id == 45).await;
+        is(&a, "completed");
+        rig.completed(&id).await;
+        rig.remove(&id, true).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!did(&a).contains("delete"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_downloads_share_a_torrent() {
+        let rig = rig().await;
+        let (_srv, a) = account(&rig).await;
+        let one = through(&rig, "a").await;
+        rig.until(&one, "began", |v| v.job.options.torbox_id == 42).await;
+        let two = through(&rig, "b").await;
+        rig.until(&two, "began", |v| v.job.options.torbox_id == 42).await;
+        rig.pause(&two).await.unwrap();
+        is(&a, "completed");
+        rig.completed(&one).await;
+        assert_eq!(did(&a), "add add", "the other one still needs it");
+        rig.resume(&two).unwrap();
+        rig.completed(&two).await;
+        assert_eq!(did(&a), "delete", "it was godl's all along");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_that_waits_for_a_slot() {
+        let rig = rig().await;
+        let (_srv, a) = account(&rig).await;
+        // Its own, also if it gets its turn while godl isn't running.
+        a.lock().unwrap().full = true;
+        let id = through(&rig, "a").await;
+        rig.until(&id, "waits", |v| v.phase.contains("free slot")).await;
+        rig.pause(&id).await.unwrap();
+        rig.resume(&id).unwrap();
+        rig.until(&id, "waits again", |v| v.phase.contains("free slot")).await;
+        rig.pause(&id).await.unwrap();
+        a.lock().unwrap().free();
+        rig.resume(&id).unwrap();
+        rig.completed(&id).await;
+        assert_eq!(did(&a), "add delete");
+
+        // The user had queued this one.
+        {
+            let mut a = a.lock().unwrap();
+            (a.full, a.queue) = (true, vec![5]);
+        }
+        let id = through(&rig, "b").await;
+        rig.until(&id, "waits", |v| v.phase.contains("free slot")).await;
+        a.lock().unwrap().free();
+        rig.completed(&id).await;
+        rig.remove(&id, true).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(did(&a), "add");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -1,5 +1,5 @@
 //! Lyrics of songs, from LRCLIB, which anyone may ask without an account.
-//! It learns the title and artist of each, and nothing else.
+//! It learns the title, artist, album and length of each, and nothing else.
 
 mod tags;
 

@@ -65,7 +65,11 @@ enum At {
     /// Looking for a device to connect.
     Find(usize),
     /// Sending to this device: what's ticked, and the current line.
-    Send { to: String, ticked: Vec<String>, cursor: usize },
+    Send {
+        to: String,
+        ticked: Vec<String>,
+        cursor: usize,
+    },
     Away(Option<Result<Value, String>>),
 }
 
@@ -209,12 +213,6 @@ impl Devices {
         Some(Pop::menu(format!("Is that your {}?", ask.text("name")), items).about(line))
     }
 
-    /// Opens a saved server by its name, as from a search.
-    pub fn open_named(&mut self, name: &str) -> Option<usize> {
-        self.at = None;
-        self.servers.conns.iter().position(|c| c.name == name)
-    }
-
     fn share(&mut self) -> Next {
         self.at = Some(At::Sharing);
         if self.sharing.closed() { Next::Ask(Ask::Downloads) } else { Next::Stay }
@@ -293,7 +291,15 @@ impl Devices {
                 let yes = move |_: &mut Model, _| {
                     Some(Web::new("DELETE", format!("/api/devices/{id}"), Value::Null, |m, r| m.done(r, "Disconnected")).into())
                 };
-                Next::Pop(Pop::ask(format!("Disconnect “{name}”?"), "You can’t send each other anything until you connect it again.", "disconnect", yes).no("keep"))
+                Next::Pop(
+                    Pop::ask(
+                        format!("Disconnect “{name}”?"),
+                        "You can’t send each other anything until you connect it again.",
+                        "disconnect",
+                        yes,
+                    )
+                    .no("keep"),
+                )
             }
             Entry::Coming(id) => stop_move(&id),
             Entry::Button(id) => {
@@ -317,7 +323,9 @@ impl Devices {
                 // What's not been compared by then isn't going to be.
                 return if pairing { Next::run(same(false)) } else { Next::Stay };
             }
-            KeyCode::Enter if pairing => return if d["pairing"]["stage"] == "compare" { Next::Pop(compare(&d["pairing"])) } else { Next::Stay },
+            KeyCode::Enter if pairing => {
+                return if d["pairing"]["stage"] == "compare" { Next::Pop(compare(&d["pairing"])) } else { Next::Stay };
+            }
             KeyCode::Char('i') if !pairing => {
                 let line = "Such as 192.168.1.20, as that device shows it.";
                 return Next::Pop(Pop::field("Its address", line, "", "connect", |_, said| {
@@ -376,9 +384,8 @@ impl Devices {
             }
             KeyCode::Char('x') => return moving(&["active", "waiting"]).map_or(Next::Stay, |id| stop_move(&id)),
             KeyCode::Char('r') => {
-                return moving(&["failed", "stopped"]).map_or(Next::Stay, |id| {
-                    Next::run(Web::post(format!("/api/moves/{id}/again"), Value::Null, |m, r| quietly(r, m)))
-                });
+                return moving(&["failed", "stopped"])
+                    .map_or(Next::Stay, |id| Next::run(Web::post(format!("/api/moves/{id}/again"), Value::Null, |m, r| quietly(r, m))));
             }
             code => *cursor = moved(code, *cursor, all.len(), cx.page()).unwrap_or(*cursor),
         }
@@ -390,7 +397,9 @@ impl Devices {
         let known = known.as_ref().and_then(|k| k.as_ref().ok());
         match (plain(k), known) {
             (KeyCode::Esc, _) => self.at = None,
-            (KeyCode::Char('c'), Some(v)) if !v.text("link").is_empty() => return Next::Run("Address copied".into(), Effect::Copy(v.text("link"))),
+            (KeyCode::Char('c'), Some(v)) if !v.text("link").is_empty() => {
+                return Next::Run("Address copied".into(), Effect::Copy(v.text("link")));
+            }
             (KeyCode::Enter | KeyCode::Char(' '), Some(v)) if v.is("open") => return Next::run(open_page(None)),
             (KeyCode::Enter | KeyCode::Char(' '), Some(v)) => {
                 let name = Some(v.text("username")).filter(|n| !n.is_empty()).unwrap_or("godl".into());
@@ -398,7 +407,9 @@ impl Devices {
                 return Next::Pop(Pop::field("Open godl’s page to your devices", line, &name, "next", |m, said| {
                     let name = said.text.trim().to_string();
                     let line = "Nothing keeps the one there is, if you chose one before.";
-                    m.pop = Some(Pop::field("And a password", line, "", "open it", move |_, said| Some(open_page(Some((name, said.text))))).masked());
+                    m.pop = Some(
+                        Pop::field("And a password", line, "", "open it", move |_, said| Some(open_page(Some((name, said.text))))).masked(),
+                    );
                     None
                 }));
             }
@@ -409,7 +420,15 @@ impl Devices {
 
     fn draw_all(&self, page: &mut Page, cx: &Context) {
         page.title("Devices", "");
-        page.keys(&[("enter", "open"), ("a", "add a server"), ("+", "a device"), ("h", "share"), ("m", "menu"), ("?", "help"), ("q", "quit")]);
+        page.keys(&[
+            ("enter", "open"),
+            ("a", "add a server"),
+            ("+", "a device"),
+            ("h", "share"),
+            ("m", "menu"),
+            ("?", "help"),
+            ("q", "quit"),
+        ]);
         let d = &cx.also.devices;
         let all = self.entries(cx);
         let at = self.cursor.min(all.len() - 1);
@@ -444,7 +463,12 @@ impl Devices {
                     Entry::Device(id) => {
                         let it = of(d, id).cloned().unwrap_or_default();
                         let near = it.is("near");
-                        (if near { dot() } else { blank }, it.text("name").into(), if near { "here now" } else { "away" }.into(), it.text("os"))
+                        (
+                            if near { dot() } else { blank },
+                            it.text("name").into(),
+                            if near { "here now" } else { "away" }.into(),
+                            it.text("os"),
+                        )
                     }
                     Entry::AddDevice => (blank, soft("Add a device…"), String::new(), String::new()),
                     Entry::Coming(id) => {
@@ -484,8 +508,13 @@ impl Devices {
                 let who = if c.username.is_empty() { "nobody".into() } else { c.username.clone() };
                 ("Chosen".into(), vec![bold(c.name.clone()).into(), fact("address", address(c)), fact("signed in", who)])
             }
-            Entry::AddServer => ("Good to know".into(), say("WebDAV, FTP and SFTP: a NAS, a seedbox or another computer. You go through its folders and take what you want.")),
-            Entry::Share => ("Good to know".into(), say("Others open it in any browser, or as a drive. It ends when you quit this terminal.")),
+            Entry::AddServer => (
+                "Good to know".into(),
+                say("WebDAV, FTP and SFTP: a NAS, a seedbox or another computer. You go through its folders and take what you want."),
+            ),
+            Entry::Share => {
+                ("Good to know".into(), say("Others open it in any browser, or as a drive. It ends when you quit this terminal."))
+            }
             Entry::Device(id) => {
                 let it = of(d, id)?;
                 let near = if it.is("near") { "here now, on this network" } else { "away; it gets files when it’s back" };
@@ -493,11 +522,16 @@ impl Devices {
             }
             Entry::AddDevice | Entry::Visible | Entry::Pairing | Entry::Coming(_) => {
                 let name = d.text("name");
-                let line = format!("This computer is called {}. Files go straight between your devices, encrypted, and never through the internet.", if name.is_empty() { "like you named it".into() } else { name });
+                let line = format!(
+                    "This computer is called {}. Files go straight between your devices, encrypted, and never through the internet.",
+                    if name.is_empty() { "like you named it".into() } else { name }
+                );
                 ("Good to know".into(), vec![soft(line).into()])
             }
             Entry::Button(_) => ("Good to know".into(), say("The godl button of that browser sends links here.")),
-            Entry::Away => ("Good to know".into(), say("Through Tailscale, without touching your router. Only your own devices can reach it.")),
+            Entry::Away => {
+                ("Good to know".into(), say("Through Tailscale, without touching your router. Only your own devices can reach it."))
+            }
             Entry::Tv => ("Chosen".into(), vec![fact("plays", cx.also.cast.text("title"))]),
         })
     }
@@ -530,7 +564,15 @@ impl Devices {
         let d = &cx.also.devices;
         let it = of(d, to).cloned().unwrap_or_default();
         page.title(format!("Send to {}", it.text("name")), if it.is("near") { "here now" } else { "away; it gets them when it’s back" });
-        page.keys(&[("space", "tick"), ("enter", "send"), ("f", "a folder"), ("p", "a path"), ("x", "stop"), ("?", "help"), ("esc", "back")]);
+        page.keys(&[
+            ("space", "tick"),
+            ("enter", "send"),
+            ("f", "a folder"),
+            ("p", "a path"),
+            ("x", "stop"),
+            ("?", "help"),
+            ("esc", "back"),
+        ]);
         let moves: Vec<&Value> = d.all("moves").iter().filter(|m| m.is("out") && m["device"] == *to).collect();
         if !moves.is_empty() {
             page.row(Line::from(dim("On its way")));
@@ -541,7 +583,13 @@ impl Devices {
                     "failed" => bad("!"),
                     _ => " ".into(),
                 };
-                page.row(Row { mark: Some(mark), left: vec![m.text("name").into()], right: vec![soft(move_line(m))], bar, ..Default::default() });
+                page.row(Row {
+                    mark: Some(mark),
+                    left: vec![m.text("name").into()],
+                    right: vec![soft(move_line(m))],
+                    bar,
+                    ..Default::default()
+                });
             }
             page.heading("From your downloads");
         }
@@ -571,7 +619,12 @@ impl Devices {
             Some(Ok(v)) => v,
         };
         let (on, open, link) = (v["state"] == "on", v.is("open"), v.text("link"));
-        page.keys(&[("enter", if open { "switch it off" } else { "open the page" }), ("c", "copy address"), ("?", "help"), ("esc", "back")]);
+        page.keys(&[
+            ("enter", if open { "switch it off" } else { "open the page" }),
+            ("c", "copy address"),
+            ("?", "help"),
+            ("esc", "back"),
+        ]);
         let lines = if link.is_empty() {
             vec![soft("The address shows here once the first and the last are done.").into()]
         } else {

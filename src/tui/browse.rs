@@ -110,7 +110,8 @@ impl Browse {
             Field::text("Name", "").help("What to call it here. Letters, digits, - and _.").check(named),
             Field::text("Username", ""),
             Field::new("Password", Value::Secret(String::new())),
-            Field::new("Skip the certificate check", Value::Toggle(false)).help("For a server of your own that made its certificate itself."),
+            Field::new("Skip the certificate check", Value::Toggle(false))
+                .help("For a server of your own that made its certificate itself."),
             Field::new("Save server", Value::Button { main: true }),
             Field::new("Try it", Value::Button { main: false }),
         ]);
@@ -216,7 +217,15 @@ fn connection(f: &Form) -> Result<Connection> {
     if name.is_empty() {
         bail!("It needs a name.");
     }
-    Ok(Connection { name, kind: if ftp { Kind::Ftp } else { Kind::WebDav }, url, username, password: f.text(3), insecure: f.on(4), created_at: Default::default() })
+    Ok(Connection {
+        name,
+        kind: if ftp { Kind::Ftp } else { Kind::WebDav },
+        url,
+        username,
+        password: f.text(3),
+        insecure: f.on(4),
+        created_at: Default::default(),
+    })
 }
 
 pub struct Folder {
@@ -436,8 +445,10 @@ impl Folder {
         let said = sort::said(sort::kind_name(&self.order.only), by, self.order.reversed);
         page.title(format!("{}:{}", self.conn.name, self.path), said.unwrap_or_default());
         page.keys(&match self.selected.len() {
-            0 => [("enter", "open"), ("space", "choose"), ("d", "download"), ("left", "up"), ("/", "search"), ("?", "help"), ("esc", "back")]
-                .to_vec(),
+            0 => {
+                [("enter", "open"), ("space", "choose"), ("d", "download"), ("left", "up"), ("/", "search"), ("?", "help"), ("esc", "back")]
+                    .to_vec()
+            }
             _ => [("d", "download"), ("space", "choose"), ("enter", "open"), ("left", "up"), ("?", "help"), ("esc", "back")].to_vec(),
         });
         if let Some(e) = self.current() {

@@ -72,7 +72,8 @@ pub fn when(v: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
 
 /// "1:02:30" or "90", in seconds.
 fn seconds(v: &str) -> Option<f64> {
-    let parts: Vec<f64> = v.trim().split(':').map(|p| p.trim().parse().ok().filter(|n: &f64| *n >= 0.0 && n.is_finite())).collect::<Option<_>>()?;
+    let parts: Vec<f64> =
+        v.trim().split(':').map(|p| p.trim().parse().ok().filter(|n: &f64| *n >= 0.0 && n.is_finite())).collect::<Option<_>>()?;
     (parts.len() <= 3).then(|| parts.iter().fold(0.0, |all, p| all * 60.0 + p))
 }
 

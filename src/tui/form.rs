@@ -232,7 +232,8 @@ impl Form {
     pub fn draw_if(&self, page: &mut Page, on: bool) {
         let shown = || self.fields.iter().enumerate().filter(|(_, f)| f.shown);
         let plain = |f: &&Field| !matches!(f.value, Value::Button { .. });
-        let wide = shown().map(|(_, f)| f).filter(plain).map(|f| f.label.width()).max().unwrap_or(0).min(page.inner().saturating_sub(7)) + 3;
+        let wide =
+            shown().map(|(_, f)| f).filter(plain).map(|f| f.label.width()).max().unwrap_or(0).min(page.inner().saturating_sub(7)) + 3;
         let room = page.inner().saturating_sub(wide).max(4);
         let mut buttons = false;
         for (i, f) in shown() {

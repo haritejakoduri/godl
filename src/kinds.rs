@@ -28,7 +28,7 @@ pub const TYPES: &[(&str, &str)] = &[
 ];
 
 /// Those with a folder of their own, and what it's called.
-const FOLDERS: &[(&str, &str)] =
+pub const FOLDERS: &[(&str, &str)] =
     &[("film", "Videos"), ("note", "Music"), ("picture", "Pictures"), ("doc", "Documents"), ("app", "Apps"), ("zip", "Archives")];
 
 /// Source files are called this too: a device tree is a .dts, and

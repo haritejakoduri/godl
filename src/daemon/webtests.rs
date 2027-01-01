@@ -328,7 +328,8 @@ async fn the_new_download_form() {
     assert!(o.title == "A talk" && o.single);
     // Each of several albums comes in full, whichever of its songs the link is to.
     let album = "https://music.youtube.com/watch?v=1&list=OLAK5uy_";
-    let links = [&format!("{album}a")[..], &format!("{album}b"), "https://youtube.com/watch?v=1&list=PL2", "https://youtube.com/playlist?list=PL2"];
+    let links =
+        [&format!("{album}a")[..], &format!("{album}b"), "https://youtube.com/watch?v=1&list=PL2", "https://youtube.com/playlist?list=PL2"];
     let alone = async |single| {
         let all = AddForm { single, ..form("social", &links) }.requests().await.unwrap();
         all.iter().map(|r| r.options.single).collect::<Vec<_>>()

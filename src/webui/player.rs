@@ -105,6 +105,12 @@ pub struct OpenRequest {
     pub hls: bool,
 }
 
+impl OpenRequest {
+    pub fn of_job(job: String, file: String) -> Self {
+        Self { kind: "job".into(), job, file, ..Default::default() }
+    }
+}
+
 /// Finds what any request but a "link" means.
 type Resolve = Box<dyn Fn(OpenRequest) -> BoxFuture<'static, Result<Source>> + Send + Sync>;
 /// Keeps where a job's file was left, of how many seconds.

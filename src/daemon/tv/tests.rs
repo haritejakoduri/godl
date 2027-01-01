@@ -53,8 +53,8 @@ async fn records_until_it_is_stopped() {
     tools(&rig, "printf abc; sleep 0.1");
     let id = with_channel(&rig, "http://127.0.0.1:1/x").await;
     let dir = rig.dir.path().join("out");
-    let j = rig.record(id, 0, "The 5 o'clock: news", dir.to_str().unwrap()).unwrap();
-    assert_eq!(rig.record(id, 0, "", "").unwrap().id, j.id, "it's being recorded already");
+    let j = rig.record(id, 0, 0, "The 5 o'clock: news", dir.to_str().unwrap()).unwrap();
+    assert_eq!(rig.record(id, 0, 0, "", "").unwrap().id, j.id, "it's being recorded already");
     let name = paths::base_name(&j.output);
     assert!(name.starts_with("City News - The 5 o'clock news 20") && name.ends_with(".mp4"), "{name}");
     until("it has gone on after breaking off", || std::fs::metadata(unfinished(&j)).is_ok_and(|m| m.len() >= 6)).await;
@@ -75,9 +75,29 @@ async fn a_recording_ends_on_time() {
     let rig = rig().await;
     tools(&rig, "printf abc; exec sleep 60");
     let id = with_channel(&rig, "http://127.0.0.1:1/x").await;
-    let j = rig.record(id, now() + 2, "", rig.dir.path().to_str().unwrap()).unwrap();
+    let j = rig.record(id, 0, now() + 2, "", rig.dir.path().to_str().unwrap()).unwrap();
     until("its time is over", || rig.store.job(&j.id).unwrap().status == JobStatus::Completed).await;
     assert_eq!(std::fs::read_to_string(&j.output).unwrap(), "keptabc");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_programme_to_come_waits_for_its_time_and_for_nothing_else() {
+    let rig = rig().await;
+    tools(&rig, "printf abc; exec sleep 60");
+    let id = with_channel(&rig, "http://127.0.0.1:1/x").await;
+    let out = rig.dir.path().to_str().unwrap().to_string();
+    rig.set(|s| (s.max_concurrent, s.hours_on, s.hours_from, s.hours_to) = (1, true, 0, 0));
+    let (from, to) = (now() + 3, now() + 6);
+    let j = rig.record(id, from, to, "Weather", &out).unwrap();
+    assert_eq!((j.status, rig.record(id, from, to, "Weather", &out).unwrap().id), (JobStatus::Queued, j.id.clone()));
+    assert_eq!(planned(&rig)[0]["start"], from);
+    assert!(recording(&rig).as_object().unwrap().is_empty());
+    // What's on now can be recorded all the same, and takes the only place.
+    let other = rig.record(id, 0, 0, "", &out).unwrap();
+    assert_ne!(other.id, j.id);
+    until("it has been recorded", || rig.store.job(&j.id).unwrap().status == JobStatus::Completed).await;
+    assert_eq!(std::fs::read_to_string(&j.output).unwrap(), "keptabc");
+    assert_eq!(rig.store.job(&other.id).unwrap().status, JobStatus::Active);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -87,7 +107,7 @@ async fn what_cannot_be_converted_is_kept_as_it_was_sent() {
     let broken = rig.dir.path().join("tools/ffprobe");
     std::fs::write(&broken, "#!/bin/sh\nexit 1\n").unwrap();
     let id = with_channel(&rig, "http://127.0.0.1:1/x").await;
-    let j = rig.record(id, 0, "", rig.dir.path().to_str().unwrap()).unwrap();
+    let j = rig.record(id, 0, 0, "", rig.dir.path().to_str().unwrap()).unwrap();
     until("there's something", || std::fs::metadata(unfinished(&j)).is_ok_and(|m| m.len() == 3)).await;
     let after = rig.pause(&j.id).await.unwrap();
     assert!(after.output.ends_with(".ts") && after.status == JobStatus::Completed);

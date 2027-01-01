@@ -24,9 +24,9 @@ use crate::{
         self, client, inside,
         protocol::{Cmd, FileEntry, JobView, Request, Response},
     },
-    fileserver, follow,
+    fileserver,
     folders::{Folders, Listing, Private},
-    jobreq, mpv, paths, show, sponsor,
+    follow, jobreq, mpv, paths, show, sponsor,
     store::{Job, JobOptions, JobType, Settings},
     urlname::{self, Look},
     webdav::{self, Client, Entry},
@@ -118,7 +118,12 @@ pub struct Web {
 }
 
 impl Web {
-    pub fn new(method: &str, path: impl Into<String>, body: Value, then: impl FnOnce(&mut Model, Result<Value>) -> Option<Effect> + Send + 'static) -> Self {
+    pub fn new(
+        method: &str,
+        path: impl Into<String>,
+        body: Value,
+        then: impl FnOnce(&mut Model, Result<Value>) -> Option<Effect> + Send + 'static,
+    ) -> Self {
         let ask = inside::Ask { method: method.into(), path: path.into(), body, ..Default::default() };
         Self { ask, after: Duration::ZERO, then: Box::new(then) }
     }
@@ -127,7 +132,11 @@ impl Web {
         Effect::Web(Self::new("GET", path, Value::Null, then))
     }
 
-    pub fn post(path: impl Into<String>, body: Value, then: impl FnOnce(&mut Model, Result<Value>) -> Option<Effect> + Send + 'static) -> Effect {
+    pub fn post(
+        path: impl Into<String>,
+        body: Value,
+        then: impl FnOnce(&mut Model, Result<Value>) -> Option<Effect> + Send + 'static,
+    ) -> Effect {
         Effect::Web(Self::new("POST", path, body, then))
     }
 
@@ -384,10 +393,7 @@ impl Ask {
                 tokio::time::sleep(SETTLED).await;
                 Answer::Settled(n)
             }
-            Self::LookAtFile(link) => Answer::File {
-                found: urlname::look(&link, None).await,
-                link,
-            },
+            Self::LookAtFile(link) => Answer::File { found: urlname::look(&link, None).await, link },
             Self::LookAtServer(link) => {
                 let body = serde_json::json!({ "type": "url", "links": [link] });
                 let ask = inside::Ask { method: "POST".into(), path: "/api/preview".into(), body, ..Default::default() };

@@ -189,7 +189,14 @@ impl Cast {
             _ => "playing",
         };
         page.title(format!("On {}", on["tv"].text("name")), says);
-        page.keys(&[("space", if phase == "paused" { "go on" } else { "pause" }), ("left right", "10 s"), ("- +", "volume"), ("b", "bring it back"), ("x", "stop"), ("esc", "back, it plays on")]);
+        page.keys(&[
+            ("space", if phase == "paused" { "go on" } else { "pause" }),
+            ("left right", "10 s"),
+            ("- +", "volume"),
+            ("b", "bring it back"),
+            ("x", "stop"),
+            ("esc", "back, it plays on"),
+        ]);
         page.note(BAD, &on.text("error"));
         page.text(bold(on.text("title")));
         page.gap();
@@ -201,9 +208,17 @@ impl Cast {
             page.gap();
         }
         if let Some(v) = on["volume"].as_f64() {
-            page.row(Row { left: vec![dim("Volume")], cells: vec![Cell::from(31, soft(format!("{:.0}%", v * 100.0)))], bar: Some((Bar::to(v), 9, 20)), ..Default::default() });
+            page.row(Row {
+                left: vec![dim("Volume")],
+                cells: vec![Cell::from(31, soft(format!("{:.0}%", v * 100.0)))],
+                bar: Some((Bar::to(v), 9, 20)),
+                ..Default::default()
+            });
         }
-        page.aside("Good to know", vec![fact("on", on["tv"].text("name")), soft("It goes on when you leave this screen, or quit the terminal.").into()]);
+        page.aside(
+            "Good to know",
+            vec![fact("on", on["tv"].text("name")), soft("It goes on when you leave this screen, or quit the terminal.").into()],
+        );
     }
 
     fn draw_choice(&self, page: &mut Page, title: &str, on: &Value) {
@@ -213,11 +228,22 @@ impl Cast {
         if !self.going.is_empty() {
             return page.text(format!("Handing it to {}…", self.going));
         }
-        page.row(Row { left: vec!["This computer".into()], right: vec![soft(mpv::name().unwrap_or("no player"))], here: self.cursor == 0, ..Default::default() });
+        page.row(Row {
+            left: vec!["This computer".into()],
+            right: vec![soft(mpv::name().unwrap_or("no player"))],
+            here: self.cursor == 0,
+            ..Default::default()
+        });
         let busy = on["tv"].text("id");
         for (i, tv) in self.tvs.iter().enumerate() {
             let now = !busy.is_empty() && tv.text("id") == busy;
-            let says = if now { "playing now" } else if tv.is("sound_only") { "plays sound" } else { "ready" };
+            let says = if now {
+                "playing now"
+            } else if tv.is("sound_only") {
+                "plays sound"
+            } else {
+                "ready"
+            };
             let mark = if now { vec![tv.text("name").into(), "  ".into(), dot()] } else { vec![tv.text("name").into()] };
             page.row(Row { left: mark, right: vec![soft(says)], here: self.cursor == i + 1, ..Default::default() });
         }

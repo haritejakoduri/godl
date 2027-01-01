@@ -158,7 +158,8 @@ pub fn so_far(v: &JobView) -> String {
     if j.status.finished() {
         return size(j);
     }
-    let left = if j.status == JobStatus::Active && v.eta_seconds >= 0 { format!(", {}", format::left(v.eta_seconds)) } else { String::new() };
+    let left =
+        if j.status == JobStatus::Active && v.eta_seconds >= 0 { format!(", {}", format::left(v.eta_seconds)) } else { String::new() };
     match (j.bytes_done, j.bytes_total) {
         (done @ 1.., total @ 1..) => {
             let (done, all) = (format::bytes(done), format::bytes(total));
@@ -488,7 +489,9 @@ mod tests {
             let (y, m, d, h, min) = then;
             assert_eq!(ago(Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap(), now), want);
         }
-        for (then, want) in [((27, 14, 1), "just now"), ((27, 9, 5), "09:05"), ((26, 9, 0), "yesterday"), ((23, 9, 0), "Wednesday"), ((1, 9, 0), "1 Dec")] {
+        for (then, want) in
+            [((27, 14, 1), "just now"), ((27, 9, 5), "09:05"), ((26, 9, 0), "yesterday"), ((23, 9, 0), "Wednesday"), ((1, 9, 0), "1 Dec")]
+        {
             let (d, h, min) = then;
             assert_eq!(when(Local.with_ymd_and_hms(2026, 12, d, h, min, 0).unwrap(), now), want);
         }

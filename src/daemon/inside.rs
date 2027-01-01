@@ -23,9 +23,8 @@ use super::{Daemon, SNAPSHOT_INTERVAL, whendone};
 use crate::{
     folders,
     httpserve::Peer,
-    iptv,
+    iptv, paths,
     store::{JobOptions, nullable},
-    paths,
     webui::{self, Broadcaster, Input, OpenRequest, OrStatus, Player, Reply, media},
 };
 
@@ -75,9 +74,7 @@ impl Daemon {
         // What's under way comes over the socket by itself.
         let events = Broadcaster::new(SNAPSHOT_INTERVAL, Default::default);
         let player = Arc::new(self.player());
-        self.page_routes(events, false, player)
-            .merge(routes(self.clone()))
-            .layer(Extension(Peer(std::net::Ipv4Addr::LOCALHOST.into())))
+        self.page_routes(events, false, player).merge(routes(self.clone())).layer(Extension(Peer(std::net::Ipv4Addr::LOCALHOST.into())))
     }
 
     /// The page's player, which finds what's here by its job.
@@ -171,7 +168,7 @@ struct One {
 
 /// Where one of a job's files is, and where it was left.
 async fn file(State(d): This, Query(o): Query<One>) -> Reply {
-    let ask = OpenRequest { kind: "job".into(), job: o.job, file: o.file, ..Default::default() };
+    let ask = OpenRequest::of_job(o.job, o.file);
     let found = d.resolve_media(ask).await.or_status(StatusCode::NOT_FOUND)?;
     let path = match found.input {
         media::Input::File(p) => paths::to_string(&p),

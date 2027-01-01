@@ -14,7 +14,7 @@ use super::{
     form::{Field, Form, Pressed, Value},
     model::{Context, Model, Next, Over, capital, plain},
     page::{Key, Page, Row, colored, dim, moved, soft, tick},
-    paint::{BAD, PAUSED, SOFT},
+    paint::{BAD, PAUSED},
     pop::Pop,
     times,
     words::{self, count, joined},
@@ -442,7 +442,9 @@ impl Add {
 
     /// Asks about each of several links.
     pub fn look_at_all(&self) -> Option<Effect> {
-        Effect::all(self.many.iter().enumerate().filter(|(_, i)| i.name.is_empty() && i.err.is_empty()).map(|(n, i)| look_at(n, &i.link)).collect())
+        Effect::all(
+            self.many.iter().enumerate().filter(|(_, i)| i.name.is_empty() && i.err.is_empty()).map(|(n, i)| look_at(n, &i.link)).collect(),
+        )
     }
 
     fn looked(&mut self, link: &str, r: Result<Json>) {
@@ -455,7 +457,13 @@ impl Add {
                 item.name = v["name"].as_str().unwrap_or_default().into();
                 item.size = v["size"].as_i64().or_else(|| v["sizes"]["best"].as_i64()).unwrap_or(0);
                 let video = v["count"].is_number() || v["playlist"] == "video";
-                item.what = if video { "video" } else if v["folder"].is_array() { "folder" } else { "file" };
+                item.what = if video {
+                    "video"
+                } else if v["folder"].is_array() {
+                    "folder"
+                } else {
+                    "file"
+                };
                 if v["page"] == true {
                     (item.err, item.on) = ("a web page".into(), false);
                 }
@@ -522,7 +530,9 @@ impl Add {
         }
         if !typing && plain(k) == KeyCode::Char('T') && remote::is(&before) && matches!(self.found, Found::Failed(_)) {
             let then = |m: &mut Model, r| {
-                let Some(Over::Add(a)) = m.over.as_mut().filter(|_| matches!(r, Ok::<Json, anyhow::Error>(_))) else { return m.done(r, "") };
+                let Some(Over::Add(a)) = m.over.as_mut().filter(|_| matches!(r, Ok::<Json, anyhow::Error>(_))) else {
+                    return m.done(r, "");
+                };
                 let ask = a.look()?;
                 Some(Effect::Ask(m.opened, ask))
             };
@@ -815,7 +825,16 @@ impl Add {
             (n, w) => format!("{n} are fine · {w} need a look"),
         };
         let long = line.chars().count() > 40;
-        page.popup(title, if !self.many.is_empty() { fine } else if long { String::new() } else { joined([name.clone(), line.clone()]) });
+        page.popup(
+            title,
+            if !self.many.is_empty() {
+                fine
+            } else if long {
+                String::new()
+            } else {
+                joined([name.clone(), line.clone()])
+            },
+        );
         page.keys(&if self.typing() {
             vec![("enter", "done"), ("down", "next"), ("esc", "leave it")]
         } else if self.at < self.many.len() {
@@ -840,7 +859,13 @@ impl Add {
             let name = if item.name.is_empty() { item.link.clone() } else { item.name.clone() };
             let size = if item.size > 0 { format::bytes(item.size) } else { String::new() };
             let what = if item.err.is_empty() { item.what } else { "needs a look" };
-            page.row(Row { mark: Some(mark), left: vec![name.into()], columns: vec![size.into(), dim(what)], here: n == self.at, ..Default::default() });
+            page.row(Row {
+                mark: Some(mark),
+                left: vec![name.into()],
+                columns: vec![size.into(), dim(what)],
+                here: n == self.at,
+                ..Default::default()
+            });
             if n == self.at && !item.err.is_empty() {
                 page.below(BAD, &item.err);
             }

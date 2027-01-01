@@ -149,6 +149,10 @@ pub(super) fn hold(j: &Job, s: &Settings, metered: bool, now: DateTime<Local>) -
     if o.start_at > now.timestamp() {
         return Local.timestamp_opt(o.start_at, 0).single().map(Hold::Until);
     }
+    // A programme won't wait for anything.
+    if o.channel != 0 {
+        return None;
+    }
     // One with a time of its own goes by that.
     if o.start_at == 0
         && let Some(h) = Hours::open(s).filter(|h| !h.include(now))

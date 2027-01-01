@@ -246,7 +246,6 @@ pub fn plain(k: KeyEvent) -> KeyCode {
     if k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) { KeyCode::Null } else { k.code }
 }
 
-
 /// The context, borrowing only what's not a screen of its own.
 macro_rules! cx {
     ($m:expr) => {
@@ -374,7 +373,11 @@ impl Model {
             Msg::Web(then, answer) => return then(self, answer),
             Msg::Called(then, answer) => return then(self, *answer),
             Msg::Then(f) => return f(self),
-            Msg::Sound(now) => return self.sound.heard(now),
+            Msg::Sound(now) => {
+                let next = self.sound.heard(now);
+                let lyrics = self.watch.follow(&self.sound);
+                return Effect::all(next.into_iter().chain(lyrics).collect());
+            }
             Msg::Say(s, wrong) => {
                 if !s.is_empty() {
                     self.note = (s, wrong);
@@ -619,6 +622,11 @@ impl Model {
             if plain(k) == KeyCode::Char('m') && self.menu() {
                 return None;
             }
+            if plain(k) == KeyCode::Char('y') && section && self.section != Section::Watch && self.sound.now().is_some() {
+                let shown = self.show(Section::Watch);
+                let lyrics = self.watch.sing(&self.sound);
+                return Effect::all(shown.into_iter().chain(lyrics).collect());
+            }
         }
         match plain(k) {
             KeyCode::Char('?') if !typing => {
@@ -744,6 +752,8 @@ impl Model {
     fn chosen(&mut self, what: Use, dir: String, whole_of_it: bool) -> Option<Effect> {
         match (what, &mut self.over) {
             (Use::Settings, Some(Over::Settings(o))) => return o.chosen(dir).map(|a| Effect::Ask(self.opened, a)),
+            (Use::Kind, _) => return self.put_kind(dir),
+            (Use::Backup, Some(Over::Settings(o))) => o.upkeep.iter_mut().for_each(|u| u.save_in(&dir)),
             (Use::Save, Some(Over::Add(o))) => o.save_in(&dir),
             (Use::Follow, _) => self.following.save_in(&dir),
             (Use::Send, _) => return self.devices.send_folder(dir),
@@ -760,6 +770,12 @@ impl Model {
         None
     }
 
+    /// Has a kind of file go to this folder.
+    pub fn put_kind(&mut self, dir: String) -> Option<Effect> {
+        let Some(Over::Settings(o)) = &mut self.over else { return None };
+        o.put_kind(dir).map(|a| Effect::Ask(self.opened, a))
+    }
+
     /// The keys that only move about the list, or lead away from it.
     fn list_key(&mut self, k: KeyEvent) -> Option<Effect> {
         let was = self.search.query.clone();
@@ -772,7 +788,8 @@ impl Model {
         }
         let half = usize::from(self.size.1) / 4;
         let code = plain(k);
-        let ordering = std::mem::replace(&mut self.ordering, matches!(code, KeyCode::Char('K' | 'J' | 'j' | 'k') | KeyCode::Up | KeyCode::Down));
+        let ordering =
+            std::mem::replace(&mut self.ordering, matches!(code, KeyCode::Char('K' | 'J' | 'j' | 'k') | KeyCode::Up | KeyCode::Down));
         self.ordering &= ordering || matches!(code, KeyCode::Char('K' | 'J'));
         match code {
             KeyCode::Char('n' | 'a') => return self.open(Over::Add(Add::new("")), Some(Ask::Settings)),
@@ -896,16 +913,16 @@ impl Model {
                 let (id, name) = (v.job.id.clone(), v.job.name());
                 let (stem, ending) = ending(&name);
                 let end = ending.to_string();
-                let rename = move |_: &mut Self, said: super::pop::Said| Some(Effect::Rename { id, name: said.text.trim().to_string() + &end });
+                let rename =
+                    move |_: &mut Self, said: super::pop::Said| Some(Effect::Rename { id, name: said.text.trim().to_string() + &end });
                 let line = "The file on the disk gets the new name too.";
                 self.pop = Some(Pop::field("Rename", line, stem, "rename", rename).after(ending));
                 return None;
             }
             KeyCode::Char('l') => {
                 let id = one?.job.id.clone();
-                let go = move |_: &mut Self, said: super::pop::Said| {
-                    Some(Effect::NewLink { id, link: said.text.trim().into(), sure: false })
-                };
+                let go =
+                    move |_: &mut Self, said: super::pop::Said| Some(Effect::NewLink { id, link: said.text.trim().into(), sure: false });
                 let line = "godl goes on from where it stopped if it’s the same file.";
                 self.pop = Some(Pop::field("Go on from a new link", line, "", "go on", go));
                 return None;
@@ -978,7 +995,7 @@ impl Model {
             }
         };
         let song = |file: String| Song { job: job.into(), title: sound::title(&file), file };
-        let mut songs: Vec<Song> = files.into_iter().filter(|f| words::is_sound(f)).map(song).collect();
+        let mut songs: Vec<Song> = files.into_iter().filter(|f| crate::kinds::is_sound(f)).map(song).collect();
         if songs.is_empty() {
             // The only one there is, whatever it's called.
             let title = self.snapshot.iter().find(|v| v.job.id == job).map(|v| sound::title(&v.job.name()));
@@ -1060,7 +1077,8 @@ impl Model {
         // At rest the unit most speeds have.
         let unit = if self.anim.speed() > 0.0 { unit } else { "MiB" };
         let (also, size) = (&self.also, |n: i64| format::bytes(n));
-        let left: i64 = self.snapshot.iter().filter(|v| matches!(v.job.status, JobStatus::Active | JobStatus::Queued)).map(words::to_come).sum();
+        let left: i64 =
+            self.snapshot.iter().filter(|v| matches!(v.job.status, JobStatus::Active | JobStatus::Queued)).map(words::to_come).sum();
         let done_in = s.left.map(|t| format::left(t).trim_end_matches(" left").to_string());
         let at_once = match also.at_once {
             0 => (if s.active > 0 { 1.0 } else { 0.0 }, format!("{}, no limit", s.active)),
@@ -1078,7 +1096,11 @@ impl Model {
             speed: (n.into(), format!("{unit}/s")),
             graph: if self.anim.busy() { self.anim.graph(None, 2 * dots_wide) } else { vec![] },
             meters: vec![
-                ("disk", format::fraction(also.disk - also.free, also.disk), if also.disk > 0 { format!("{} free", size(also.free)) } else { String::new() }),
+                (
+                    "disk",
+                    format::fraction(also.disk - also.free, also.disk),
+                    if also.disk > 0 { format!("{} free", size(also.free)) } else { String::new() },
+                ),
                 ("at once", at_once.0, at_once.1),
                 ("today", format::fraction(also.today, also.today + left), size(also.today)),
             ],
@@ -1121,7 +1143,7 @@ impl Model {
             }
             (Some(Over::Settings(o)), _) => {
                 o.draw(&mut page, &cx);
-                super::settings::KEYS
+                o.keys()
             }
             (Some(Over::Cast(o)), _) if !o.choosing() => {
                 o.draw(&mut page, &cx);

@@ -184,9 +184,7 @@ fn ask(ask: Ask, said: &'static str) -> Effect {
 
 /// What came while they were paused can be had, or left.
 fn resume(id: String, name: &str) -> Pop {
-    let go = |id: String, from_now| {
-        move |_: &mut Model, _| Some(ask(Ask::Resume { id, from_now }, "Looked for again"))
-    };
+    let go = |id: String, from_now| move |_: &mut Model, _| Some(ask(Ask::Resume { id, from_now }, "Looked for again"));
     let items = vec![
         Item::new(KeyCode::Char('1'), "Get what came while it was paused", go(id.clone(), false)),
         Item::new(KeyCode::Char('2'), "Go on from now, and only list that", go(id, true)),
@@ -197,10 +195,6 @@ fn resume(id: String, name: &str) -> Pop {
 impl Following {
     pub fn any_new(&self) -> bool {
         self.all.iter().any(|v| v.new > 0)
-    }
-
-    pub fn all(&self) -> &[View] {
-        &self.all
     }
 
     /// Opens one of them, as from a search.
@@ -323,7 +317,10 @@ impl Following {
         if going.is_empty() {
             return if self.all.is_empty() { Next::Stay } else { Next::Pop(resume(String::new(), &format!("all {}", self.all.len()))) };
         }
-        let coming = jobs.iter().filter(|v| !v.job.options.follow.is_empty() && matches!(v.job.status, JobStatus::Active | JobStatus::Queued)).count();
+        let coming = jobs
+            .iter()
+            .filter(|v| !v.job.options.follow.is_empty() && matches!(v.job.status, JobStatus::Active | JobStatus::Queued))
+            .count();
         let line = match coming {
             0 => "godl won’t look for new videos until you resume them.".into(),
             1 => "godl won’t look for new videos, and the one that’s downloading from them pauses too.".into(),
@@ -652,7 +649,16 @@ impl Following {
             return;
         }
         let p = if going().next().is_some() { "pause all" } else { "resume all" };
-        page.keys(&[("enter", "open"), ("a", "follow"), ("r", "look now"), ("space", "pause"), ("p", p), ("m", "menu"), ("?", "help"), ("q", "quit")]);
+        page.keys(&[
+            ("enter", "open"),
+            ("a", "follow"),
+            ("r", "look now"),
+            ("space", "pause"),
+            ("p", p),
+            ("m", "menu"),
+            ("?", "help"),
+            ("q", "quit"),
+        ]);
         if let Some(v) = self.current() {
             let mut lines = vec![bold(v.name.clone()).into()];
             if !v.error.is_empty() {
@@ -662,7 +668,10 @@ impl Following {
                 let long = if w.duration > 0.0 { format!(", {}", super::sound::clock(w.duration)) } else { String::new() };
                 lines.push(fact("newest", w.title.clone() + &long));
             }
-            lines.push(fact("gets", if v.auto { format!("new videos in {}", quality(v)) } else { "nothing by itself, it only lists them".into() }));
+            lines.push(fact(
+                "gets",
+                if v.auto { format!("new videos in {}", quality(v)) } else { "nothing by itself, it only lists them".into() },
+            ));
             lines.push(fact("keeps", if v.keep > 0 { format!("the newest {}", v.keep) } else { "all of them".into() }));
             lines.push(fact("into", into(v)));
             page.aside("Chosen", lines);
@@ -739,10 +748,15 @@ impl Filled {
             Field::text("Link", "").help("To a channel, a playlist or a podcast, or to any video of a channel."),
             Field::new("Download new videos", form::Value::Toggle(v.is_none_or(|v| v.auto))).help("Otherwise they’re only listed here."),
             Field::new("Quality", form::Value::Choice(qualities, picked)),
-            Field::new("Keep the newest", form::Value::Choice(names, kept)).help("Older ones are deleted by themselves, but for those you keep with +."),
+            Field::new("Keep the newest", form::Value::Choice(names, kept))
+                .help("Older ones are deleted by themselves, but for those you keep with +."),
             Field::new("Save to", form::Value::More(text(|v| &v.output))).empty("Your download folder"),
-            Field::text("Only names with", &text(|v| &v.with)).empty("Any").help("Of a podcast or another feed: only what has one of these words in its name. Put commas between them."),
-            Field::text("No names with", &text(|v| &v.without)).empty("Any").help("Of a podcast or another feed: nothing that has one of these words in its name."),
+            Field::text("Only names with", &text(|v| &v.with))
+                .empty("Any")
+                .help("Of a podcast or another feed: only what has one of these words in its name. Put commas between them."),
+            Field::text("No names with", &text(|v| &v.without))
+                .empty("Any")
+                .help("Of a podcast or another feed: nothing that has one of these words in its name."),
             Field::new("Tell me when one is here", form::Value::Toggle(v.is_none_or(|v| v.tell))),
             Field::new(if v.is_some() { "Save" } else { "Follow" }, form::Value::Button { main: true }),
             Field::new("Import from Google Takeout", form::Value::Button { main: false }),
@@ -750,7 +764,15 @@ impl Filled {
         (form.fields[LINK].shown, form.fields[IMPORT].shown) = (v.is_none(), v.is_none());
         (form.fields[WITH].shown, form.fields[WITHOUT].shown) = (feed, feed);
         form.cursor = if v.is_some() { AUTO } else { LINK };
-        Self { form, id: v.map(|v| v.id.clone()), about: v.map(|v| v.name.clone()).unwrap_or_default(), busy: false, own, keep, importing: false }
+        Self {
+            form,
+            id: v.map(|v| v.id.clone()),
+            about: v.map(|v| v.name.clone()).unwrap_or_default(),
+            busy: false,
+            own,
+            keep,
+            importing: false,
+        }
     }
 
     /// How those of an import are followed.
@@ -887,7 +909,9 @@ impl Screen for Following {
             (KeyCode::Char('i'), _) => return self.take_out(),
             (KeyCode::Char('/'), _) => self.search.begin(),
             (KeyCode::Char('p'), _) => return self.pause_all(cx.jobs),
-            (KeyCode::Char('R'), _) => return Next::Run("Looking at all of them…".into(), ask(Ask::Check { id: String::new() }, "Looked just now")),
+            (KeyCode::Char('R'), _) => {
+                return Next::Run("Looking at all of them…".into(), ask(Ask::Check { id: String::new() }, "Looked just now"));
+            }
             (KeyCode::Enter | KeyCode::Right, Some(v)) => self.open = Some((v.id.clone(), 0)),
             (KeyCode::Char('r'), Some(v)) => {
                 return Next::Run(format!("Looking at “{}”…", v.name), ask(Ask::Check { id: v.id.clone() }, "Looked just now"));

@@ -193,12 +193,8 @@ impl Pop {
             KeyCode::Enter => "enter".into(),
             _ => String::new(),
         };
-        let choice = |i: &Item| Choice {
-            text: i.text.clone(),
-            tick: i.tick,
-            beside: i.beside.clone(),
-            key: i.key.map(name).unwrap_or_default(),
-        };
+        let choice =
+            |i: &Item| Choice { text: i.text.clone(), tick: i.tick, beside: i.beside.clone(), key: i.key.map(name).unwrap_or_default() };
         let mut field = self.input.as_ref().map(|i| i.spans(40)).unwrap_or_default();
         if !field.is_empty() && !self.after.is_empty() {
             field.push(soft(self.after.clone()));

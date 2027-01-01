@@ -7,8 +7,8 @@ use crossterm::event::{KeyCode, KeyEvent};
 use super::{
     effects::{Answer, Ask},
     files::Files,
-    model::{Context, Next, plain},
     list::{color, fact},
+    model::{Context, Next, plain},
     page::{Bar, Cell, Key, Page, Row, bad, bold, colored, cut, dim, soft},
     paint::{BAD, PAUSED, SOFT},
     words,
@@ -219,7 +219,9 @@ impl Details {
                 } else {
                     "starts it with that".into()
                 };
-                page.text(soft(format!("If the link doesn’t work any more, get a new one from where you found it. Press l to paste it, and godl {on}.")));
+                page.text(soft(format!(
+                    "If the link doesn’t work any more, get a new one from where you found it. Press l to paste it, and godl {on}."
+                )));
             }
             page.gap();
         }
@@ -258,7 +260,8 @@ impl Details {
             _ if !self.err.is_empty() => &self.err,
             _ => &self.note,
         };
-        let files = self.listed().filter(|f| !matches!(&f.all[..], [only] if paths::base_name(&only.path) == j.name()) && !f.all.is_empty());
+        let files =
+            self.listed().filter(|f| !matches!(&f.all[..], [only] if paths::base_name(&only.path) == j.name()) && !f.all.is_empty());
         if let Some(f) = files {
             let here = f.all.iter().filter(|f| f.length > 0 && f.done >= f.length).count();
             let some = if here > 0 && here < f.all.len() { format!(" · {here} of them here") } else { String::new() };

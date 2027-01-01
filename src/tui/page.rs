@@ -803,9 +803,8 @@ impl Page {
             keys.remove(keys.len() - 3);
         }
         let blue = Style::new().fg(WATER).add_modifier(Modifier::BOLD);
-        keys.into_iter().fold(x, |x, (key, does)| {
-            self.put(buf, x, y, &[Span::styled(key, blue), " ".into(), soft(does)], end.saturating_sub(x)) + 2
-        });
+        keys.into_iter()
+            .fold(x, |x, (key, does)| self.put(buf, x, y, &[Span::styled(key, blue), " ".into(), soft(does)], end.saturating_sub(x)) + 2);
     }
 
     fn draw_sheet(&self, buf: &mut Buffer, sheet: &Sheet) {
@@ -826,7 +825,10 @@ impl Page {
                 rows.push(Row::default());
             }
         };
-        let plain = |l: &Line<'static>| Line { spans: l.spans.iter().cloned().map(|s| Span { style: Style::new().fg(SOFT).patch(s.style), ..s }).collect(), ..l.clone() };
+        let plain = |l: &Line<'static>| Line {
+            spans: l.spans.iter().cloned().map(|s| Span { style: Style::new().fg(SOFT).patch(s.style), ..s }).collect(),
+            ..l.clone()
+        };
         rows.extend(sheet.lines.iter().flat_map(|l| wrap(&plain(l), inner)).map(Row::from));
         if !sheet.choices.is_empty() {
             part(&mut rows);
@@ -837,7 +839,8 @@ impl Page {
             if here {
                 focus = rows.len();
             }
-            let right = [soft(c.beside.clone()), "   ".into(), Span::styled(c.key.clone(), Style::new().fg(WATER).add_modifier(Modifier::BOLD))];
+            let right =
+                [soft(c.beside.clone()), "   ".into(), Span::styled(c.key.clone(), Style::new().fg(WATER).add_modifier(Modifier::BOLD))];
             let right = match (c.beside.is_empty(), c.key.is_empty()) {
                 (_, true) => right[..1].to_vec(),
                 (true, _) => right[2..].to_vec(),
@@ -859,7 +862,8 @@ impl Page {
             rows.push(Row::from(if does.is_empty() {
                 Line::from(dim(key.clone()))
             } else {
-                vec![Span::styled(format!("{key:widest$}"), Style::new().fg(WATER).add_modifier(Modifier::BOLD)), does.clone().into()].into()
+                vec![Span::styled(format!("{key:widest$}"), Style::new().fg(WATER).add_modifier(Modifier::BOLD)), does.clone().into()]
+                    .into()
             }));
         }
         let under = if sheet.keys.is_empty() { 0 } else { 2 };

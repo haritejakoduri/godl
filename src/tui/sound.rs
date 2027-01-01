@@ -166,10 +166,13 @@ impl Sound {
                 // None of them, and it'd go round and round.
                 if self.failed >= self.songs.len().max(1) {
                     let stop = self.stop();
-                    return Effect::all(vec![stop, Effect::then(move |m| {
-                        m.fail(&anyhow!("It couldn’t be played: {why}"));
-                        None
-                    })]);
+                    return Effect::all(vec![
+                        stop,
+                        Effect::then(move |m| {
+                            m.fail(&anyhow!("It couldn’t be played: {why}"));
+                            None
+                        }),
+                    ]);
                 }
                 return self.step(false);
             }
@@ -258,14 +261,28 @@ pub async fn run(what: Do) -> Msg {
 trait Pipe: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Pipe for T {}
 
-/// A way to talk to an mpv: its address, and what has to stay for as long.
-fn address() -> Result<(String, Option<tempfile::TempDir>)> {
-    if cfg!(windows) {
-        let n: u64 = rand::random();
-        return Ok((format!(r"\\.\pipe\godl-mpv-{n:x}"), None));
+/// A folder that's gone again afterwards.
+struct Dir(std::path::PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
-    let dir = tempfile::Builder::new().prefix("godl-mpv").tempdir()?;
-    Ok((crate::paths::to_string(&dir.path().join("mpv")), Some(dir)))
+}
+
+/// A way to talk to an mpv: its address, and what has to stay for as long.
+#[cfg(windows)]
+fn address() -> Result<(String, Option<Dir>)> {
+    Ok((format!(r"\\.\pipe\godl-mpv-{:x}", rand::random::<u64>()), None))
+}
+
+/// The same. Nobody else may come into the folder.
+#[cfg(unix)]
+fn address() -> Result<(String, Option<Dir>)> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = std::env::temp_dir().join(format!("godl-mpv-{:x}", rand::random::<u64>()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    Ok((crate::paths::to_string(&dir.join("mpv")), Some(Dir(dir))))
 }
 
 /// It takes mpv a moment to be there.
@@ -319,7 +336,7 @@ impl Talk {
 struct Player {
     child: tokio::process::Child,
     talk: Talk,
-    _dir: Option<tempfile::TempDir>,
+    _dir: Option<Dir>,
 }
 
 impl Player {

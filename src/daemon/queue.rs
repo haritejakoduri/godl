@@ -133,7 +133,10 @@ impl Daemon {
             let full = self.full();
             let Ok(queued) = self.store.queued_jobs() else { return };
             let next = queued.into_iter().find(|j| {
-                (!full || j.options.torbox_only) && !tried.contains(&j.id) && self.runtime(&j.id).is_none() && self.held(j).is_none()
+                (!full || j.options.torbox_only || j.options.channel != 0)
+                    && !tried.contains(&j.id)
+                    && self.runtime(&j.id).is_none()
+                    && self.held(j).is_none()
             });
             let Some(j) = next else { return };
             tried.insert(j.id.clone());

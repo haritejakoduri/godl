@@ -7,10 +7,12 @@ use super::{
     effects::{Answer, Ask},
     folders::Use,
     form::{Field, Form, Pressed, Value},
+    input::Search,
     model::{Context, Next},
     page::{Key, Page},
     paint::BAD,
     times::{clock, minute},
+    upkeep::{Part, Upkeep},
 };
 use crate::{
     browsers, limiter, paths, sponsor,
@@ -19,6 +21,8 @@ use crate::{
 
 pub const KEYS: &[Key] = &[
     ("enter", "Change it, or switch it on or off"),
+    ("/", "Find a setting by its name, or what it does"),
+    ("g  G", "To the top, or the end"),
     ("esc", "While typing, leave it as it was"),
 ];
 
@@ -32,6 +36,8 @@ pub enum Edit {
     Folder(fn(&mut Settings) -> &mut String),
     /// Never shown. Leaving it empty keeps what's saved, "-" removes it.
     Secret(fn(&mut Settings) -> &mut String),
+    /// Leads to a screen of its own.
+    Open(Part),
 }
 
 pub struct Setting {
@@ -202,6 +208,11 @@ pub const ALL: &[Setting] = &[
             Edit::Text(|s| s.min_free.to_string(), |s, v| whole(v, 0, 1000, "a whole number from 0 to 1000").map(|n| s.min_free = n)),
         )
     },
+    Setting {
+        empty: "What takes the most",
+        ..setting("Make room", "What takes the most, and what could go. Nothing is deleted without asking.", Edit::Open(Part::Room))
+    },
+    Setting { empty: "By week and month", ..setting("Data used", "What godl downloaded to this computer.", Edit::Open(Part::Used)) },
     setting(
         "Delete watched videos",
         "Those you watched to the end in godl’s page, some days later. You’re told the day before.",
@@ -242,6 +253,11 @@ pub const ALL: &[Setting] = &[
         )
     },
     setting("Sort into folders", "Videos, music, documents and so on.", Edit::Toggle(|s| &mut s.sort)),
+    Setting {
+        empty: "Videos, Music, Documents…",
+        shown: |s| s.sort,
+        ..setting("Choose the folders", "Where each kind of file goes.", Edit::Open(Part::Kinds))
+    },
     Setting {
         heading: "Channels you follow",
         ..setting(
@@ -400,6 +416,16 @@ pub const ALL: &[Setting] = &[
             Edit::Toggle(|s| &mut s.torbox_keep),
         )
     },
+    Setting {
+        heading: "Keep it safe",
+        empty: "",
+        ..setting("Back up", "One file with your settings, servers, channels and the list.", Edit::Open(Part::Backup))
+    },
+    Setting {
+        empty: "",
+        ..setting("Load a backup", "Shows what’s in it first. Nothing changes until you say so.", Edit::Open(Part::Load))
+    },
+    Setting { empty: "", ..setting("Updates", "Whether there’s a newer godl, and getting it.", Edit::Open(Part::Update)) },
 ];
 
 impl Setting {
@@ -419,6 +445,7 @@ impl Setting {
             }
             Edit::Folder(at) => Value::More(at(s).clone()),
             Edit::Secret(at) => Value::Kept { saved: !at(s).is_empty(), typed: String::new() },
+            Edit::Open(_) => Value::More(String::new()),
         };
         let mut f = Field::new(self.label, value).help(self.help).empty(self.empty).under(self.heading);
         if let Edit::Text(_, set) = self.edit {
@@ -454,6 +481,19 @@ impl Setting {
     }
 }
 
+/// All of them as fields, or those that are looked for.
+fn fields(s: &mut Settings, search: &Search) -> Vec<Field> {
+    let all = ALL.iter().map(|a| {
+        let mut f = a.field(s);
+        if !search.query.is_empty() {
+            f.shown &= search.finds(&format!("{} {} {}", a.label, a.help, a.heading));
+            f = f.under("");
+        }
+        f
+    });
+    all.collect()
+}
+
 pub struct SettingsTab {
     /// What the daemon last said, and that to change; `None` until it has.
     pub current: Option<(Settings, Form)>,
@@ -462,15 +502,36 @@ pub struct SettingsTab {
     /// Something else was changed meanwhile.
     again: bool,
     err: String,
+    search: Search,
+    /// The one to begin at, by its name.
+    begin: String,
+    pub upkeep: Option<Upkeep>,
 }
 
 impl SettingsTab {
     pub fn new() -> Self {
-        Self { current: None, busy: false, again: false, err: String::new() }
+        Self { current: None, busy: false, again: false, err: String::new(), search: Search::default(), begin: String::new(), upkeep: None }
+    }
+
+    /// Begins at one of them, as from a search.
+    pub fn at(label: &str) -> Self {
+        Self { begin: label.into(), ..Self::new() }
+    }
+
+    fn arrange(&mut self) {
+        if let Some((s, form)) = &mut self.current {
+            form.fill(fields(s, &self.search));
+            if !form.fields[form.cursor].shown {
+                form.cursor = form.fields.iter().position(|f| f.shown).unwrap_or(form.cursor);
+            }
+        }
     }
 
     pub fn typing(&self) -> bool {
-        self.current.as_ref().is_some_and(|(_, f)| f.typing())
+        match &self.upkeep {
+            Some(u) => u.typing(),
+            None => self.search.typing() || self.current.as_ref().is_some_and(|(_, f)| f.typing()),
+        }
     }
 
     pub fn answer(&mut self, answer: Answer) -> Option<Ask> {
@@ -478,7 +539,8 @@ impl SettingsTab {
         self.busy = false;
         match (result, &mut self.current) {
             (Ok(mut s), None) => {
-                let form = Form::new(ALL.iter().map(|a| a.field(&mut s)).collect());
+                let mut form = Form::new(fields(&mut s, &self.search));
+                form.cursor = ALL.iter().position(|a| a.label == self.begin).filter(|i| form.fields[*i].shown).unwrap_or(0);
                 self.current = Some((s, form));
             }
             (Ok(s), Some((current, form))) => {
@@ -487,13 +549,13 @@ impl SettingsTab {
                 if std::mem::take(&mut self.again) {
                     return self.save();
                 }
-                form.fill(ALL.iter().map(|a| a.field(current)).collect());
+                form.fill(fields(current, &self.search));
                 form.said = "Saved";
             }
             (Err(e), None) => self.err = format!("{e:#}"),
             (Err(e), Some((current, form))) => {
                 self.again = false;
-                form.fill(ALL.iter().map(|a| a.field(current)).collect());
+                form.fill(fields(current, &self.search));
                 form.err = format!("{e:#}");
             }
         }
@@ -518,14 +580,49 @@ impl SettingsTab {
         Some(Ask::Save(Box::new(s)))
     }
 
-    pub fn key(&mut self, k: KeyEvent, _: &Context) -> Next {
-        let Some((_, form)) = &mut self.current else {
+    /// Has a kind of file go to this folder, or with none to its usual one.
+    pub fn put_kind(&mut self, dir: String) -> Option<Ask> {
+        let kind = self.upkeep.as_ref()?.kind()?;
+        let (s, _) = self.current.as_ref().filter(|_| !self.busy)?;
+        let mut s = s.clone();
+        s.sort_folders.remove(kind);
+        if !dir.is_empty() {
+            s.sort_folders.insert(kind.into(), dir);
+        }
+        self.busy = true;
+        Some(Ask::Save(Box::new(s)))
+    }
+
+    pub fn keys(&self) -> &'static [Key] {
+        self.upkeep.as_ref().map_or(KEYS, Upkeep::keys)
+    }
+
+    pub fn key(&mut self, k: KeyEvent, cx: &Context) -> Next {
+        let Some((s, form)) = &mut self.current else {
             return if k.code == KeyCode::Esc { Next::close() } else { Next::Stay };
         };
+        if let Some(u) = &mut self.upkeep {
+            let next = u.key(k, cx, s);
+            if next.is_none() {
+                self.upkeep = None;
+            }
+            return next.unwrap_or(Next::Stay);
+        }
+        if !form.typing() {
+            if self.search.key(k) {
+                self.arrange();
+                return Next::Stay;
+            }
+            if k.code == KeyCode::Char('/') {
+                self.search.begin();
+                return Next::Stay;
+            }
+        }
         match form.key(k) {
             Pressed::Close => Next::close(),
             Pressed::Changed(_) => self.save().map_or(Next::Stay, Next::Ask),
             Pressed::Go(i) => match &form.fields[i].value {
+                _ if let Edit::Open(part) = ALL[i].edit => Upkeep::open(part),
                 Value::More(dir) => Next::Choose(Use::Settings, dir.clone()),
                 _ => Next::Stay,
             },
@@ -541,10 +638,20 @@ impl SettingsTab {
         self.save()
     }
 
-    pub fn draw(&self, page: &mut Page, _: &Context) {
-        page.keys(&[("enter", if self.typing() { "save" } else { "change" }), ("?", "help"), ("q", "quit")]);
+    pub fn draw(&self, page: &mut Page, cx: &Context) {
+        if let (Some(u), Some((s, form))) = (&self.upkeep, &self.current) {
+            page.note(BAD, &form.err);
+            return u.draw(page, cx, s);
+        }
+        let typing = self.current.as_ref().is_some_and(|(_, f)| f.typing());
+        page.keys(&[("enter", if typing { "save" } else { "change" }), ("/", "find a setting"), ("?", "help"), ("q", "quit")]);
         page.note(BAD, &self.err);
+        if let Some(row) = self.search.row(page.inner()) {
+            page.row(row);
+            page.gap();
+        }
         match &self.current {
+            Some((_, form)) if form.fields.iter().all(|f| !f.shown) => page.text(format!("No setting matches “{}”.", self.search.query)),
             Some((_, form)) => form.draw(page),
             None if self.err.is_empty() => page.text("Opening…"),
             None => {}

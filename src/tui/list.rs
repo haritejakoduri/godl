@@ -17,7 +17,12 @@ use super::{
     sort::{self, JobSort, Show},
     words::{self, Place},
 };
-use crate::{daemon::protocol::JobView, daemon::whendone::What, format, store::{Job, JobStatus}};
+use crate::{
+    daemon::protocol::JobView,
+    daemon::whendone::What,
+    format,
+    store::{Job, JobStatus},
+};
 
 pub const KEYS: &[Key] = &[
     ("space", "Pause, resume, start now or try again"),
@@ -183,7 +188,11 @@ impl Model {
         let color = color(j);
         let part = self.anim.part(&j.id).unwrap_or_else(|| format::fraction(j.bytes_done, j.bytes_total));
         let moving = j.status == JobStatus::Active && words::busy(v).is_empty();
-        let bar = if moving && j.bytes_total <= 0 && j.bytes_done > 0 { Bar { part: self.anim.adrift(), color } } else { Bar::to(part).color(color) };
+        let bar = if moving && j.bytes_total <= 0 && j.bytes_done > 0 {
+            Bar { part: self.anim.adrift(), color }
+        } else {
+            Bar::to(part).color(color)
+        };
         let mut cells = Self::what(v, c);
         let begun = j.bytes_done > 0 || v.speed_bps > 0.0;
         let speed = (moving && v.speed_bps > 0.0).then(|| words::mib(v.speed_bps));
@@ -211,7 +220,13 @@ impl Model {
         cells.push(Cell::to(c.end, colored(shade, cut(&left, space))));
         let here = i == self.cursor;
         let name = j.name();
-        let name = if here { bold(name) } else if waits { soft(name) } else { name.into() };
+        let name = if here {
+            bold(name)
+        } else if waits {
+            soft(name)
+        } else {
+            name.into()
+        };
         let bar = (!only_words).then_some((bar, c.bar.0, c.bar.1));
         Row { mark: self.mark(v), left: vec![name], cells, bar, here, ..Default::default() }
     }

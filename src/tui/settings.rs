@@ -325,6 +325,11 @@ pub const ALL: &[Setting] = &[
             Edit::Toggle(|s| &mut s.look_up_names),
         )
     },
+    setting(
+        "Save lyrics with songs",
+        "Where there are any. The title and artist of each song are sent to LRCLIB, a free service.",
+        Edit::Toggle(|s| &mut s.save_lyrics),
+    ),
     Setting {
         shown: |s| s.look_up_names,
         ..setting(

@@ -90,6 +90,7 @@ impl Daemon {
                 Ok(()) => {
                     job.status = JobStatus::Completed;
                     job.retry_count = 0;
+                    job.options.only_missing = false;
                     job.options.fresh = true;
                     job.options.ended = Local::now().timestamp();
                     // After a restart only the unpacking was still to do.
@@ -335,7 +336,9 @@ impl Daemon {
         }
         self.store.delete_job(id)?;
         self.forget_archive(id);
-        let _ = fs::remove_file(self.listed(id));
+        for list in [self.listed(id), self.listed(&format!("{id}.missing")), self.kept_songs(id)] {
+            let _ = fs::remove_file(list);
+        }
         self.follower.changed();
         self.library.changed();
         self.look_at_room();
@@ -378,6 +381,8 @@ pub(super) fn start_over(job: &mut Job) {
     job.options.unpacking = false;
     job.options.unpacked.clear();
     job.options.note.clear();
+    job.options.missing.clear();
+    job.options.only_missing = false;
     if job.kind == JobType::WebDav {
         job.resolved_paths.clear();
         job.options.begun.clear();
@@ -415,6 +420,7 @@ pub(super) fn delete_files(job: &Job) {
                     unfinished(p).iter().for_each(|p| delete(p));
                 }
             }
+            super::songs::deleted(job);
         }
     }
 }

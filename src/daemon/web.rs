@@ -145,6 +145,15 @@ struct WebJob {
     due: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     note: String,
+    /// Only the sound of a video or a list.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sound: bool,
+    /// The folder in its output that its songs are in.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    folder: String,
+    /// How many of a list couldn't be had.
+    #[serde(skip_serializing_if = "none")]
+    missing: u64,
     /// It's in a folder, and its archive may be gone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unpacked: bool,
@@ -242,6 +251,7 @@ impl Daemon {
         let mut app: Router = webapi::routes(self.clone(), events, key.network)
             .merge(super::tv::routes(self.clone()))
             .merge(super::sources::routes(self.clone()))
+            .merge(super::songs::routes(self.clone()))
             .merge(super::casting::routes(self.clone(), player.clone()))
             .merge(super::devices::routes(self.clone()))
             .merge(super::backup::routes(self.clone()))
@@ -323,6 +333,7 @@ impl Daemon {
     pub(super) fn web_payload(&self) -> Vec<u8> {
         let name = |j: &Job| match (j.kind, j.resolved_paths.first()) {
             (JobType::Url | JobType::WebDav, _) => String::new(),
+            _ if j.is_list() && !j.options.title.is_empty() => j.options.title.clone(),
             (_, Some(p)) => paths::base_name(p),
             _ => j.options.title.clone(),
         };
@@ -339,6 +350,7 @@ impl Daemon {
             why: why(&v.job),
             refused: refusal::of_job(&v.job),
             refusal: refusal::of_job(&v.job).map(|r| refusal(&v.job, r)),
+            sound: super::songs::is_song(&v.job),
             id: v.job.id,
             kind: v.job.kind,
             status: v.job.status,
@@ -362,6 +374,8 @@ impl Daemon {
             from: v.job.options.from,
             due: v.due,
             note: v.job.options.note,
+            folder: v.job.options.folder.map(|f| f.name).unwrap_or_default(),
+            missing: v.job.options.missing.len() as u64,
             unpacked: !v.job.options.unpacked.is_empty(),
             turn: v.job.options.turn,
             rename: v.job.options.rename,

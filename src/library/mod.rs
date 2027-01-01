@@ -28,6 +28,8 @@ pub struct File {
     pub size: i64,
     /// What the name says it is, if it's to watch or to listen to.
     pub named: Option<Named>,
+    /// Its place among the job's, if they aren't to go by their names.
+    pub turn: usize,
 }
 
 /// What's known of a job, for its files.
@@ -66,6 +68,8 @@ pub struct Entry {
     pub keep: bool,
     #[serde(skip)]
     pub ended: i64,
+    #[serde(skip)]
+    turn: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -102,7 +106,7 @@ fn no(b: &bool) -> bool {
 /// Reads the names of a job's files. `job` is what it's called.
 pub fn read(files: Vec<(String, PathBuf, i64)>, id: &str, job: &str) -> Vec<File> {
     let named = |name: &str| kinds::is_media(name).then(|| names::read(name, job));
-    files.into_iter().map(|(name, path, size)| File { job: id.into(), named: named(&name), name, path, size }).collect()
+    files.into_iter().map(|(name, path, size)| File { job: id.into(), named: named(&name), name, path, size, turn: 0 }).collect()
 }
 
 /// What comes with a film to show what it looks like.
@@ -165,10 +169,13 @@ pub fn sort(files: &[File], from: &HashMap<String, From>, known: &[Known]) -> Ve
             seen: k.seen > 0,
             keep: k.keep || whole.keep,
             ended: from.ended,
+            turn: f.turn,
         };
         let said = |kind| k.called.kind == kind;
         let (kind, id, title, year, by, e);
-        if !from.follow.is_empty() && k.called.kind.is_empty() {
+        // What's new in a playlist is with what was there of it.
+        let listed = f.turn > 0 && kinds::is_sound(&f.name);
+        if !from.follow.is_empty() && k.called.kind.is_empty() && !listed {
             (kind, id) = ("channel", from.follow.clone());
             (title, year, by) = (from.from.clone(), 0, String::new());
             e = entry(as_titled(&f.name), 0, 0);
@@ -207,6 +214,8 @@ pub fn sort(files: &[File], from: &HashMap<String, From>, known: &[Known]) -> Ve
         match i.kind {
             "channel" => i.entries.sort_by(|a, b| b.ended.cmp(&a.ended).then_with(|| natural(&a.name, &b.name))),
             "series" => i.entries.sort_by(|a, b| (a.season, a.episode).cmp(&(b.season, b.episode)).then_with(|| natural(&a.file, &b.file))),
+            // A playlist's songs, and then those that came to it later.
+            _ if i.entries.iter().any(|e| e.turn > 0) => i.entries.sort_by_key(|e| (e.ended, e.turn)),
             _ => i.entries.sort_by(|a, b| natural(&a.file, &b.file)),
         }
     }

@@ -233,6 +233,21 @@ pub(crate) fn roots(job: &Job) -> Vec<PathBuf> {
     roots
 }
 
+/// What the player and the library know a file by that's in one of a job's
+/// `roots`: its name, and the folder it came in.
+pub(super) fn name_in(job: &Job, root: &Path, file: &Path) -> String {
+    let out = Path::new(&job.output);
+    let out = if job.options.folder.as_ref().is_some_and(|f| f.name.is_empty()) { out.parent().unwrap_or(out) } else { out };
+    let songs = (job.kind == JobType::Social).then_some(out);
+    let rel = songs.and_then(|o| file.strip_prefix(o).ok()).or_else(|| file.strip_prefix(root.parent()?).ok());
+    slashed(rel.unwrap_or(file))
+}
+
+/// And the file that has such a name.
+pub(super) fn named(job: &Job, name: &str) -> Option<PathBuf> {
+    roots(job).into_iter().find(|r| name_in(job, r, r) == name)
+}
+
 /// A job's files as they are on disk now. A file not known to be whole
 /// gets length 0, so it shows as what has arrived rather than as done.
 pub(super) fn on_disk(job: &Job) -> Vec<FileEntry> {

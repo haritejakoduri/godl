@@ -258,7 +258,7 @@ pub fn step(v: &JobView) -> Option<(Cmd, &'static str)> {
 pub fn play(j: &Job) -> Option<&'static str> {
     let name = j.name();
     let media = is_media(&name) || j.kind == JobType::Social || (j.kind == JobType::Torrent && !j.status.finished());
-    media.then(|| if is_sound(&name) { "listen" } else { "watch" })
+    media.then(|| if is_sound(&name) || j.format == crate::social::AUDIO { "listen" } else { "watch" })
 }
 
 /// Where a job's files went.

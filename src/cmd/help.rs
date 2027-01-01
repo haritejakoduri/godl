@@ -41,6 +41,11 @@ first without downloading anything:
 
 then pass whichever format code or filter you want via -f.
 
+With -p audio, an album or a playlist gets a folder of its own, with an
+.m3u8 playlist of its songs, and songs are saved with their lyrics, which
+are looked up at LRCLIB. "Save lyrics with songs" in the settings turns
+that off.
+
 Login-only, private or age-restricted videos usually just need your
 browser's cookies:
 

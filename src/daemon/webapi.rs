@@ -170,6 +170,7 @@ pub(super) struct WebSettings {
     clean_on: Option<bool>,
     clean_days: Option<i64>,
     look_up_names: Option<bool>,
+    save_lyrics: Option<bool>,
     /// These may hold a login: the page learns whether there is one, and
     /// sends another to change it, or "" to be rid of it.
     #[serde(skip_serializing)]
@@ -231,6 +232,7 @@ impl From<Settings> for WebSettings {
             clean_on: Some(s.clean_on),
             clean_days: Some(s.clean_days),
             look_up_names: Some(s.look_up_names),
+            save_lyrics: Some(s.save_lyrics),
             archive_passwords_set: !s.archive_passwords.is_empty(),
             archive_passwords_count: super::arrive::passwords(&s.archive_passwords).len(),
             film_key_set: !s.film_key.is_empty(),
@@ -288,6 +290,7 @@ impl WebSettings {
         s.clean_on = self.clean_on.unwrap_or(s.clean_on);
         s.clean_days = self.clean_days.unwrap_or(s.clean_days);
         s.look_up_names = self.look_up_names.unwrap_or(s.look_up_names);
+        s.save_lyrics = self.save_lyrics.unwrap_or(s.save_lyrics);
         s.film_key = self.film_key.unwrap_or(s.film_key);
         if self.torbox_key_clear {
             s.torbox_api_key.clear();
@@ -767,6 +770,15 @@ async fn jobs_action(State(w): This, Input(a): Input<Action>) -> Reply {
             w.ask(Request::new(cmd)).await.or_status(StatusCode::INTERNAL_SERVER_ERROR)?;
             return Ok(json(json!({ "ok": 0, "failed": [] })));
         }
+        "retry-missing" => {
+            let mut failed = vec![];
+            for id in &a.ids {
+                if let Err(e) = w.d.retry_missing(id) {
+                    failed.push(json!({ "source": id, "error": e.to_string() }));
+                }
+            }
+            return Ok(json(json!({ "ok": a.ids.len() - failed.len(), "failed": failed })));
+        }
         other => return Err(anyhow!("unknown action {other:?}")).or_status(BAD_REQUEST),
     };
     let (mut ok, mut failed) = (0, vec![]);
@@ -901,15 +913,18 @@ impl Daemon {
         for root in files::roots(&job) {
             let mut inside = vec![];
             files::walk(&root, &mut inside);
-            found.extend(inside.into_iter().map(|(path, size)| {
-                let rel = root.parent().and_then(|dir| path.strip_prefix(dir).ok()).unwrap_or(&path);
-                Playable { name: files::slashed(rel), size, from: Origin::Disk(path) }
+            found.extend(inside.into_iter().map(|(path, size)| Playable {
+                name: files::name_in(&job, &root, &path),
+                size,
+                from: Origin::Disk(path),
             }));
         }
         if found.is_empty() {
             bail!("the downloaded file is no longer where godl saved it");
         }
-        Ok(by_name(found))
+        // A playlist's songs are in its order already.
+        let listed = job.options.folder.as_ref().is_some_and(|f| f.digits == 0);
+        Ok(if listed { found } else { by_name(found) })
     }
 
     /// What the player's "this job" or "that file on this server" means.
@@ -922,7 +937,10 @@ impl Daemon {
                 let last = || files.iter().find(|f| options.watched.last().is_some_and(|w| w.file == f.name)).cloned();
                 let file = match req.file.as_str() {
                     // The one last watched, or else the main one: the
-                    // first of the largest.
+                    // first of the largest, or of an album.
+                    "" if options.folder.is_some() => {
+                        last().or_else(|| media(files).into_iter().next()).context("that job has no files")?
+                    }
                     "" => last().or_else(|| media(files).into_iter().rev().max_by_key(|f| f.size)).context("that job has no files")?,
                     name => files.into_iter().find(|f| f.name == name).with_context(|| format!("that job has no file {name:?}"))?,
                 };
@@ -947,7 +965,9 @@ impl Daemon {
 
 async fn playable_files(State(w): This, Path(id): Path<String>) -> Reply {
     let files = w.d.playable(&id).await.or_status(StatusCode::CONFLICT)?;
-    Ok(json(json!({ "files": media(files) })))
+    let listed = w.d.job(&id).is_ok_and(|j| j.options.folder.is_some());
+    let files = json!({ "files": media(files) });
+    Ok(json(if listed { json!({ "files": files["files"], "listed": true }) } else { files }))
 }
 
 /// What a browser that started a download saves of it: an archive as it is

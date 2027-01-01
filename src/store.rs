@@ -6,7 +6,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fmt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
 
@@ -15,7 +15,7 @@ use chrono::{DateTime, Local, TimeZone};
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Type as SqlType};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::paths;
+use crate::{paths, social};
 
 pub mod follow;
 pub mod had;
@@ -188,6 +188,17 @@ pub struct JobOptions {
     /// What's written into the file (social, url).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub song: Option<Song>,
+    /// The folder below its output that the songs of a list go in (social).
+    /// None for what was begun before there were any, which stays in its
+    /// place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<SongFolder>,
+    /// Those of a list that couldn't be had, and whether only they are tried
+    /// again (social).
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "nullable")]
+    pub missing: Vec<Missing>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub only_missing: bool,
     /// Its place among those that wait, the lowest first. One nobody moved
     /// has 0, and goes by its age.
     #[serde(skip_serializing_if = "is_zero")]
@@ -201,6 +212,36 @@ pub struct JobOptions {
     /// The server's own mark of the file's version (url).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub etag: String,
+}
+
+/// Where an album's or a playlist's songs are kept together.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SongFolder {
+    /// Empty if they're in the output folder itself, which has that name.
+    pub name: String,
+    /// The playlist file in it.
+    pub file: String,
+    /// How many digits an album's songs are numbered with. 0 is no album.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub digits: i64,
+    /// Which list it's of, as another one may have the same name.
+    pub of: String,
+}
+
+/// One of a list that couldn't be downloaded, and why.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Missing {
+    pub id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    pub why: String,
+    /// Its place in the list, counted from 1, or 0 if that isn't known.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub at: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub link: String,
 }
 
 /// What a music app shows of a file. Empty is whatever the site says.
@@ -331,6 +372,19 @@ impl Job {
         }
     }
 
+    /// Whether yt-dlp fetches one video after another for it.
+    pub fn is_list(&self) -> bool {
+        self.kind == JobType::Social && (self.options.listed > 0 || (!self.options.single && social::is_list(&self.source)))
+    }
+
+    /// Where its songs go: a folder of their own, or its output.
+    pub fn folder(&self) -> PathBuf {
+        match &self.options.folder {
+            Some(f) if !f.name.is_empty() => Path::new(&self.output).join(&f.name),
+            _ => PathBuf::from(&self.output),
+        }
+    }
+
     /// What to call it: its file, or the folder or title it goes by.
     pub fn name(&self) -> String {
         let of_source = || {
@@ -340,7 +394,8 @@ impl Job {
         match self.kind {
             JobType::Url if !self.output.is_empty() => paths::base_name(&self.output),
             JobType::Torrent | JobType::Social => match self.resolved_paths.first() {
-                Some(p) if self.options.listed == 0 => paths::base_name(p),
+                // A list isn't called like the first one of it.
+                Some(p) if !(self.is_list() && !self.options.title.is_empty()) => paths::base_name(p),
                 _ if !self.options.title.is_empty() => self.options.title.clone(),
                 // A magnet link has its name in it, and is nothing to read.
                 _ => magnet_name(&self.source).unwrap_or_else(of_source),
@@ -423,6 +478,8 @@ pub struct Settings {
     /// The browser whose sign-in video sites get, as yt-dlp's
     /// --cookies-from-browser takes it. Empty means none.
     pub sign_in_with: String,
+    /// Look up the lyrics of songs at LRCLIB, and save them with those.
+    pub save_lyrics: bool,
     /// Go easy on video sites: so many at once from each, so many seconds
     /// between them, and so many in an hour, 0 being no limit.
     pub site_gentle: bool,
@@ -487,6 +544,7 @@ impl Default for Settings {
             follow_hours: 1,
             download_dir: String::new(),
             sign_in_with: String::new(),
+            save_lyrics: true,
             site_gentle: true,
             site_at_once: 2,
             site_gap: 10,
@@ -559,7 +617,7 @@ impl Settings {
 
     /// Every row the settings table holds, so reading and writing can't
     /// disagree about a key.
-    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 45] {
+    fn rows(&mut self) -> [(&'static str, &mut dyn SettingValue); 46] {
         [
             ("max_concurrent", &mut self.max_concurrent),
             ("default_rate_limit", &mut self.default_rate_limit),
@@ -589,6 +647,7 @@ impl Settings {
             ("follow_hours", &mut self.follow_hours),
             ("download_dir", &mut self.download_dir),
             ("sign_in_with", &mut self.sign_in_with),
+            ("save_lyrics", &mut self.save_lyrics),
             ("site_gentle", &mut self.site_gentle),
             ("site_at_once", &mut self.site_at_once),
             ("site_gap", &mut self.site_gap),

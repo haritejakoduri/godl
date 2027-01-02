@@ -192,7 +192,7 @@ async fn a_removed_album_comes_again() {
     let twice = [add().await, add().await];
     for id in &twice {
         let j = rig.ended(id).await;
-        assert!(j.status == JobStatus::Failed && j.error_msg.starts_with("all of these songs are here already"), "{j:?}");
+        assert!(j.status == JobStatus::Failed && j.error_msg.starts_with("all of these are here already"), "{j:?}");
         assert!(j.retry_count == 0 && !j.error_msg.contains("auto-retry"), "{}", j.error_msg);
     }
     // Each by itself.
@@ -208,8 +208,16 @@ async fn a_removed_album_comes_again() {
     let j = rig.sings(ALBUM, |_| {}).await;
     assert!(j.resolved_paths.len() == 2 && rig.out(song).is_file());
 
+    // Nor is it in the way while it's in the list, if its files are gone. Of
+    // one that's half there, only the rest comes.
+    fs::remove_file(rig.out(song)).unwrap();
+    let half = rig.sings(ALBUM, |_| {}).await;
+    assert!(half.resolved_paths.len() == 1 && rig.out(song).is_file(), "{half:?}");
+    assert!(rig.handle(Request { job_id: half.id, purge: true, ..Request::new(Cmd::Remove) }).await.ok);
+
     // So it is for one that an older godl removed, and still knows.
     rig.remove(&j.id, true).await.unwrap();
+    rig.store.remember(&["youtube a".into(), "youtube b".into()], crate::store::had::Kind::Song, true).unwrap();
     assert!(known().len() == 2 && !rig.out(song).exists());
     let j = rig.sings(ALBUM, |_| {}).await;
     assert!(j.resolved_paths.len() == 2 && rig.out(song).is_file());

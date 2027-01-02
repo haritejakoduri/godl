@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Result, bail};
 use chrono::Local;
 
-use super::{Daemon, Request, queue::Runtime, run::AllHad};
+use super::{Daemon, Request, queue::Runtime, run::AllHere};
 use crate::{
     canceled, disk, downloader, format, limiter, notify, paths, phone,
     refusal::Refused,
@@ -56,7 +56,7 @@ impl Daemon {
             options: req.options,
             ..Job::new(self.store.new_id()?, kind, req.source, req.output)
         };
-        // Of a list, what's here or was here isn't wanted twice.
+        // Of a list, what's here isn't wanted twice.
         j.options.only_new |= kind == JobType::Social && super::pace::is_list(&j);
         self.sort(&mut j, &self.settings());
         self.store.create_job(&mut j)?;
@@ -119,7 +119,7 @@ impl Daemon {
                         // Not after some seconds, and as often as it takes. To
                         // one that needs an account, nothing changes by waiting.
                         job.options.again = settings.auto_retry && refused == Refused::Bot;
-                    } else if settings.auto_retry && !e.is::<AllHad>() && job.retry_count < settings.auto_retry_max_attempts {
+                    } else if settings.auto_retry && !e.is::<AllHere>() && job.retry_count < settings.auto_retry_max_attempts {
                         job.retry_count += 1;
                         let delay = retry_delay(self.timing.retry, job.retry_count);
                         job.error_msg += &format!(
@@ -317,7 +317,7 @@ impl Daemon {
             Some(forget) => forget.await,
             None => false,
         };
-        // What's here, or was all had before, is downloaded again.
+        // What's here is downloaded again.
         if job.status == JobStatus::Completed || (job.options.only_new && job.resolved_paths.is_empty()) {
             self.forget_archive(id);
         }

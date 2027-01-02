@@ -240,12 +240,11 @@ impl Daemon {
         if j.options.only_new
             && let Some(kind) = Kind::of(j)
         {
-            // An album is to be whole, whatever was there once: of songs
-            // only those that still are here are left out. What's imported
-            // goes by what was had.
-            let here = (kind == Kind::Song && j.options.listed == 0).then(|| self.songs_here()).transpose()?;
-            let wanted = |w: &str| here.as_ref().is_some_and(|h| !w.split_once(' ').is_some_and(|(_, id)| h.contains(id)));
-            for what in self.store.all_had(kind)?.into_iter().filter(|w| !wanted(w)) {
+            // Only what's still on the disk is left out: what's gone is
+            // wanted again.
+            let here = self.ids_here(kind)?;
+            let is_here = |w: &String| w.split_once(' ').is_some_and(|(_, id)| here.contains(id));
+            for what in self.store.all_had(kind)?.into_iter().filter(is_here) {
                 known += &what;
                 known.push('\n');
             }
@@ -267,12 +266,24 @@ impl Daemon {
         }
     }
 
-    /// The IDs of the songs that are in the list and on the disk.
-    fn songs_here(&self) -> Result<HashSet<String>> {
+    /// The IDs of the videos or songs whose files exist.
+    fn ids_here(&self, kind: Kind) -> Result<HashSet<String>> {
         let all = self.store.jobs()?;
-        let paths = all.iter().filter(|j| j.kind == JobType::Social && Kind::of(j) == Some(Kind::Song)).flat_map(|j| &j.resolved_paths);
-        let id = |p: &String| crate::songs::id_of(&paths::base_name(p)).map(String::from);
-        Ok(crate::disk::wait(|| paths.filter(|p| Path::new(p).is_file()).filter_map(id).collect()))
+        let mut ids = HashSet::new();
+        crate::disk::wait(|| {
+            for j in all.iter().filter(|j| j.kind == JobType::Social && Kind::of(j) == Some(kind)) {
+                let there: Vec<_> = j.resolved_paths.iter().filter(|p| Path::new(p).is_file()).collect();
+                ids.extend(there.iter().filter_map(|p| crate::songs::id_of(&paths::base_name(p)).map(String::from)));
+                // One that was renamed is known by its link.
+                if !there.is_empty()
+                    && !super::pace::is_list(j)
+                    && let Some((_, id)) = had::key(&j.source).split_once(' ')
+                {
+                    ids.insert(id.into());
+                }
+            }
+        });
+        Ok(ids)
     }
 
     /// The user has removed this one, and may want it again.

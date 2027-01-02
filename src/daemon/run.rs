@@ -52,21 +52,17 @@ pub(super) fn lower_rate(a: i64, b: i64) -> i64 {
     }
 }
 
-/// Nothing of a list was downloaded, as all of it was before. It won't be
+/// Nothing of a list was downloaded, as all its files are here. It won't be
 /// otherwise by itself.
 #[derive(Debug)]
-pub(super) struct AllHad {
-    /// They're songs, which are left out only if they're still here.
-    songs: bool,
-}
+pub(super) struct AllHere;
 
-impl std::fmt::Display for AllHad {
+impl std::fmt::Display for AllHere {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let all = if self.songs { "all of these songs are here already" } else { "you’ve had all of these before" };
-        write!(f, "{all}; “Try again” downloads them anyway")
+        f.write_str("all of these are here already; “Try again” downloads them anyway")
     }
 }
-impl std::error::Error for AllHad {}
+impl std::error::Error for AllHere {}
 
 /// How long lyrics may take once all songs are here.
 const LYRICS_LATE: Duration = Duration::from_secs(60);
@@ -462,7 +458,7 @@ impl Daemon {
         // Separate streams were begun too, and are gone once merged.
         let saved = self.store.modify_job(&j.id, |j| j.options.begun.clear())?.resolved_paths;
         if saved.is_empty() && had > 0 {
-            return Err(AllHad { songs: is_song(j) }.into());
+            return Err(AllHere.into());
         }
         // Its progress counts one stream at a time, and nothing at all if
         // the file was already there. What's on disk is the truth.

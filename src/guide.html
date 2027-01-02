@@ -375,10 +375,11 @@ godl follow remove &lt;name&gt; <span class="c"># its videos stay</span></pre></
 <li>Make a private channel, and add your bot as an admin that may post messages.</li>
 <li>Type the three in under <b>Settings</b>, <b>Telegram</b>. godl shows a code: post it in the channel. Or send it to the bot, to have files in your chat with it.</li>
 </ol>
-<p><b>Send by itself</b> says what goes there without being asked: only what’s from channels you follow, everything, or nothing. A channel can be left out on its own page. Whatever is here already has <b>Send to Telegram</b> when you open it, and when you select several. <b>Delete here once it’s sent</b> can then make room: for what’s from channels you follow, or for all that was sent by itself. What you send by hand stays.</p>
+<p><b>Send by itself</b> says what goes there without being asked: only what’s from channels you follow, everything, or nothing. A channel can be left out on its own page. Once your bot is connected, a new download asks as well: <b>Send to Telegram</b> is for that one only. Whatever is here already has <b>Send to Telegram</b> when you open it, and when you select several. <b>Delete here once it’s sent</b> can then make room: for what’s from channels you follow, or for all that was sent by itself. What you send by hand stays.</p>
 <p>Videos in H.264 up to 1080p play on about any phone; larger ones from YouTube not on every one. Telegram keeps what you send under its rules, without end-to-end encryption.</p>
 <div class="term"><pre>godl telegram connect
 godl telegram send &lt;job id&gt;
+godl social &lt;link&gt; --telegram yes <span class="c"># or no, for this one</span>
 godl follow set &lt;name&gt; --telegram no <span class="c"># leave one out</span></pre></div>
 <h3>Podcasts and other feeds</h3>
 <p>Paste the link of a podcast’s feed, or of a page that has one, and press <b>Follow</b>. New episodes then come like a channel’s videos, and a feed of torrents works the same. <b>Only names with</b> and <b>No names with</b> pick by words. This also works on an iPhone, while godl is open.</p>

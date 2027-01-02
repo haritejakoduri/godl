@@ -256,6 +256,10 @@ pub struct JobOptions {
     /// What became of sending it to the user's Telegram, if it's sent there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub telegram: Option<Sending>,
+    /// Whether it's to be sent there once it's here, where that isn't what
+    /// the settings say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_telegram: Option<bool>,
     /// What's done about a video's sponsor parts, "off", "skip" or "cut",
     /// where that isn't what the settings say (social).
     #[serde(skip_serializing_if = "String::is_empty")]

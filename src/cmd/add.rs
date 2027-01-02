@@ -158,6 +158,14 @@ impl Response {
     }
 }
 
+/// For whatever can be downloaded.
+#[derive(Args)]
+pub struct Sends {
+    /// Whether to send it to my Telegram once it's here: yes or no (default: as in the settings)
+    #[arg(long, value_name = "YES|NO", value_parser = super::follow::yes)]
+    telegram: Option<bool>,
+}
+
 #[derive(Args)]
 #[command(override_usage = "godl url <LINK> [OPTIONS]\n       godl url -i <LINKS-FILE> [OPTIONS]")]
 pub struct Url {
@@ -177,6 +185,8 @@ pub struct Url {
     sha256: String,
     #[command(flatten)]
     pub(super) request: RequestFlags,
+    #[command(flatten)]
+    sends: Sends,
 }
 
 pub fn is_sha256(s: &str) -> bool {
@@ -195,7 +205,7 @@ impl Url {
             }
         }
         let limit_rate = limit_rate(&self.limit_rate)?;
-        let options = self.request.options()?;
+        let options = JobOptions { to_telegram: self.sends.telegram, ..self.request.options()? };
         let headers = HeaderSet::build(&options.headers, &options.cookies_file)?;
         // Named as a playlist, that's what is wanted of it.
         let verbatim = !self.sha256.is_empty() || (all.len() == 1 && urlname::names_playlist(&self.output));
@@ -366,6 +376,8 @@ pub struct Social {
     cookies_from_browser: String,
     #[command(flatten)]
     request: RequestFlags,
+    #[command(flatten)]
+    sends: Sends,
 }
 
 fn time(s: &str) -> Result<f64, String> {
@@ -390,6 +402,7 @@ impl Social {
             cookies_from_browser: self.cookies_from_browser,
             part,
             sponsors: self.sponsors.unwrap_or_default(),
+            to_telegram: self.sends.telegram,
             pictures: self.photos.is_some(),
             chosen,
             single: part.is_some() || self.photos.is_some(),
@@ -488,6 +501,8 @@ pub struct Torrent {
     /// Download it straight from peers, even with "Fetch torrents through TorBox" on
     #[arg(long)]
     p2p: bool,
+    #[command(flatten)]
+    sends: Sends,
 }
 
 /// "1h30m", "45s", "1.5h": numbers, each with its unit.
@@ -550,6 +565,7 @@ impl Torrent {
             seed_time_sec: self.seed_time.as_secs() as i64,
             via: via.into(),
             torbox_only: self.torbox_only,
+            to_telegram: self.sends.telegram,
             ..Default::default()
         };
         let reqs = all.into_iter().map(|source| Request {

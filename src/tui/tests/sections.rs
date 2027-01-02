@@ -567,6 +567,35 @@ fn sends_to_telegram_and_says_how_far_it_is() {
 }
 
 #[test]
+fn a_new_download_asks_about_telegram() {
+    use crate::tui::{add::TELEGRAM, effects::Answer};
+    let form = |connected: bool, which: &str| {
+        let mut ui = Ui::many(1);
+        ui.resize(120, 44);
+        ui.m.also.telegram = connected;
+        ui.press("a");
+        ui.answer(Answer::Settings(Ok(Settings { telegram_send: which.into(), ..Default::default() })));
+        ui.press("https://example.com/a.zip");
+        ui
+    };
+    form(false, "all").lacks("Telegram");
+    let said = |ui: &mut Ui| match &ui.m.over {
+        Some(Over::Add(a)) => a.request().unwrap().options.to_telegram,
+        _ => panic!("no form"),
+    };
+    for (which, other) in [("", true), ("all", false)] {
+        let mut ui = form(true, which);
+        ui.shows("Send it Don’t");
+        assert_eq!(said(&mut ui), None, "as the settings say");
+        ui.code(KeyCode::Tab);
+        let Some(Over::Add(a)) = &mut ui.m.over else { panic!("no form") };
+        a.form.cursor = TELEGRAM;
+        ui.code(KeyCode::Right);
+        assert_eq!(said(&mut ui), Some(other));
+    }
+}
+
+#[test]
 fn a_bot_is_connected_in_the_terminal() {
     let mut ui = settings(Settings::default());
     ui.resize(120, 44);

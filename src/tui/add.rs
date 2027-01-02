@@ -56,17 +56,18 @@ pub const OUTPUT: usize = 11;
 pub const FOLLOW: usize = 12;
 pub const START: usize = 13;
 pub const AT: usize = 14;
-pub const MORE: usize = 15;
-pub const RATE: usize = 16;
-pub const PART: usize = 17;
-pub const BROWSER: usize = 18;
-pub const FORMAT: usize = 19;
-pub const SPONSORS: usize = 20;
-pub const SHA: usize = 21;
-pub const HEADERS: usize = 22;
-pub const SEED: usize = 23;
-pub const GO: usize = 24;
-pub const WATCH: usize = 25;
+pub const TELEGRAM: usize = 15;
+pub const MORE: usize = 16;
+pub const RATE: usize = 17;
+pub const PART: usize = 18;
+pub const BROWSER: usize = 19;
+pub const FORMAT: usize = 20;
+pub const SPONSORS: usize = 21;
+pub const SHA: usize = 22;
+pub const HEADERS: usize = 23;
+pub const SEED: usize = 24;
+pub const GO: usize = 25;
+pub const WATCH: usize = 26;
 
 /// Those that are folded away.
 const FOLDED: std::ops::RangeInclusive<usize> = RATE..=SEED;
@@ -125,6 +126,8 @@ pub struct Add {
     /// Going through those files, instead of the form.
     choosing: bool,
     torbox: bool,
+    /// Whether a bot is connected, and sends everything by itself.
+    telegram: (bool, bool),
     /// Of [`PRESETS`].
     pub quality: usize,
     more: bool,
@@ -176,6 +179,7 @@ impl Add {
             Field::new("Follow it", Value::Toggle(false)).help("On, what’s added later comes by itself."),
             Field::choice("Start", &["Now", "Tonight", "Pick a time", "On Wi-Fi"]),
             Field::text("At", "").empty("11 PM, tomorrow 7:00 or Fri 8 PM").check(|v| times::when(v, Local::now()).map(drop)),
+            Field::choice("Telegram", &["Send it", "Don’t"]).help("Your bot sends it to your Telegram once it’s here."),
             Field::new("More options", Value::More(String::new())).empty("limit, part, sign-in…"),
             Field::text("Speed limit", "").empty("None, or 2M").check(rate),
             Field::text("Only a part", "").empty("All of it, or 1:00 - 2:30").check(|v| times::part(v, f64::MAX).map(drop)),
@@ -197,6 +201,7 @@ impl Add {
             files: None,
             choosing: false,
             torbox: false,
+            telegram: (false, false),
             quality: 0,
             more: false,
             evening: 23 * 60,
@@ -291,6 +296,7 @@ impl Add {
             (ARTIST, music && video.is_some()),
             (FOLLOW, follow),
             (AT, self.form.picked(START) == LATER),
+            (TELEGRAM, self.telegram.0 && !self.only_torbox()),
             (MORE, one),
             (RATE, one),
             (PART, is(Kind::Video) && !list),
@@ -363,7 +369,14 @@ impl Add {
         Some(ask)
     }
 
-    pub fn answer(&mut self, answer: Answer) -> Option<Ask> {
+    /// Whether it's to be sent there, unless that's what would be done anyway.
+    fn to_telegram(&self) -> Option<bool> {
+        let sends = self.form.picked(TELEGRAM) == 0;
+        (self.form.fields[TELEGRAM].shown && sends != self.telegram.1).then_some(sends)
+    }
+
+    /// With `telegram`, a bot is connected.
+    pub fn answer(&mut self, answer: Answer, telegram: bool) -> Option<Ask> {
         let (asked, link) = (matches!(self.found, Found::Asked), self.link());
         match answer {
             // Without an answer the TorBox choice just isn't offered.
@@ -371,6 +384,8 @@ impl Add {
                 if let Ok(s) = s {
                     self.torbox = s.torbox_ready();
                     self.form.pick(VIA, usize::from(!s.torbox_default));
+                    self.telegram = (telegram, s.telegram_send == "all");
+                    self.form.pick(TELEGRAM, usize::from(!self.telegram.1));
                     self.evening = if s.hours_on { s.hours_from } else { self.evening };
                 }
                 self.show();
@@ -692,6 +707,7 @@ impl Add {
             "rate": self.form.text(RATE).trim(),
             "start_at": self.start_at()?,
             "wifi": self.form.picked(START) == WIFI,
+            "to_telegram": self.to_telegram(),
         });
         Ok(Web::post("/api/jobs", form, |m, r| {
             m.started(r);
@@ -713,6 +729,7 @@ impl Add {
             })
         };
         (req.options.start_at, req.options.wifi) = (self.start_at()?, f.picked(START) == WIFI);
+        req.options.to_telegram = self.to_telegram();
         if kind != Kind::Torrent && !f.text(HEADERS).trim().is_empty() {
             let header = f.text(HEADERS).trim().to_string();
             crate::reqhdr::parse_header(&header)?;

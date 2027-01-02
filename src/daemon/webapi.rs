@@ -442,6 +442,8 @@ pub(super) struct AddForm {
     pub start_at: i64,
     pub wifi: bool,
     pub now: bool,
+    /// Whether it goes to Telegram, or nothing for what the settings say.
+    pub to_telegram: Option<bool>,
     /// Only this part of a video, from and to in seconds.
     pub part: Option<[f64; 2]>,
     /// What to write into a song.
@@ -494,10 +496,11 @@ impl Daemon {
 impl AddForm {
     /// One request per link, with outputs as the command line picks them.
     pub(super) async fn requests(self) -> Result<Vec<Request>> {
-        let (start_at, wifi, now) = (self.start_at.max(0), self.wifi, self.now);
+        let (start_at, wifi, now, telegram) = (self.start_at.max(0), self.wifi, self.now, self.to_telegram);
         let mut all = if self.auto { self.sorted_out().await? } else { self.what().await? };
         for r in &mut all {
             (r.options.start_at, r.options.wifi, r.options.now) = (start_at, wifi, now);
+            r.options.to_telegram = telegram;
         }
         Ok(all)
     }

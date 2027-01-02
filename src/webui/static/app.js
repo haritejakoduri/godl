@@ -1926,7 +1926,7 @@ let kindChosen = false;   // by hand; until then the links decide
 const isUnfit = (link) => onIphone() && !kindChosen && kindOf(link) === 'social';
 // One list of channels, which belongs in Watch, unless it's wanted as a file.
 const isChannels = (links) => links.length === 1 && !kindChosen && listOf(links[0]) === 'channels';
-const chosen = { preset: 'best', pieces: 4, whole: null, folder: '', via: '', start: '' };
+const chosen = { preset: 'best', pieces: 4, whole: null, folder: '', via: '', start: '', telegram: null };
 
 // .torrent files handed over here. godl has them by now, under names of
 // its own making; what's shown is what they were called.
@@ -2432,6 +2432,7 @@ $('new-form').addEventListener('submit', async (e) => {
   $('new-only').checked = false;
   const waits = (chosen.start || usualStart()) !== 'now';
   chosen.start = '';
+  chosen.telegram = null;
   $('start-at').value = '';
   linksChanged();
   toast(waits ? (started === 1 ? 'It’s waiting for its time' : started + ' downloads are waiting for their time') : stored ? 'TorBox gets ' + (started === 1 ? 'it' : 'them') : started === 1 ? 'Download started' : started + ' downloads started');

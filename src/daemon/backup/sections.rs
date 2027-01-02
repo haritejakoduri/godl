@@ -181,6 +181,8 @@ struct Entry {
     pictures: bool,
     chosen: Vec<usize>,
     sponsors: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_telegram: Option<bool>,
     folder: Option<SongFolder>,
     missing: Vec<Missing>,
     /// Only in a locked file.
@@ -265,6 +267,7 @@ impl Entry {
             pictures: o.pictures,
             chosen: o.chosen,
             sponsors: o.sponsors,
+            to_telegram: o.to_telegram,
             folder: o.folder,
             missing: o
                 .missing
@@ -321,6 +324,7 @@ impl Entry {
             pictures: self.pictures,
             chosen: self.chosen.into_iter().take(1000).collect(),
             sponsors: Some(self.sponsors).filter(|s| ["off", "skip", "cut"].contains(&&s[..])).unwrap_or_default(),
+            to_telegram: self.to_telegram,
             folder: self.folder.and_then(song_folder),
             missing: self
                 .missing

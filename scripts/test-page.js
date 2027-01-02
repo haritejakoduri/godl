@@ -452,6 +452,29 @@ const tests = {
     const [, { ids }] = asked.pop();
     assert(ids.includes(jobs.film) && ids.length < await p.evaluate(() => state.jobs.size));
 
+    // A new one asks, and begins as the settings say: everything.
+    await p.evaluate(() => { TG.known = { own: false, chat: 'My videos', bot: 'my_godl_bot' }; onFeed[onFeed.length - 1](); });
+    const added = [], box = '#new-telegram input';
+    await p.route('**/api/jobs', async (r) => { added.push(r.request().postDataJSON()); await r.fulfill({ json: { started: [], failed: [] } }); });
+    for (const [send, want] of [[null, undefined], [false, false]]) {
+      await go(p, '#new');
+      await p.fill('#new-links', 'http://127.0.0.1:' + web.address().port + '/A%20Film%20(2001).mp4');
+      await wait(600);
+      assert(await p.isVisible('#new-telegram') && await p.isChecked(box));
+      assert.match(await p.textContent('#new-telegram'), /To My videos, once it’s here/);
+      await look('tg-new');
+      if (send === false) await p.click('#new-telegram');
+      await p.click('#new-submit');
+      await wait(400);
+      assert.strictEqual(added.pop().to_telegram, want);
+    }
+    await p.evaluate(() => save({ telegram_send: '' }));
+    await go(p, '#new');
+    assert(!await p.isChecked(box));
+    await p.evaluate(() => { page.classList.remove('has-telegram'); });
+    assert(!await p.isVisible('#new-telegram'), 'only with a bot');
+    await p.evaluate(() => { page.classList.add('has-telegram'); });
+
     await go(p, '#settings');
     await p.click('#tg-off');
     await p.click('.ask .cta, .ask-acts .cta');

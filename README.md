@@ -489,7 +489,8 @@ For a YouTube channel it reads the channel's small public feed, and only
 asks the site itself when there's something new, or once a week. The looks
 are spread evenly over the time between, also with hundreds of them. godl
 remembers what it has downloaded and doesn't fetch it a second time by
-itself; asked to by hand it says so, and does.
+itself; asked to by hand it says so, and does. What you remove from godl is
+forgotten, so that an album or a playlist you add again comes whole.
 
 While one is paused, godl doesn't look at it and its downloads are paused
 with it, also over a restart; "Resume all" on the Downloads page leaves

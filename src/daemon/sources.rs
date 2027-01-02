@@ -2,7 +2,7 @@
 //! export of what's followed at YouTube, and what was had before.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -240,7 +240,12 @@ impl Daemon {
         if j.options.only_new
             && let Some(kind) = Kind::of(j)
         {
-            for what in self.store.all_had(kind)? {
+            // An album is to be whole, whatever was there once: of songs
+            // only those that still are here are left out. What's imported
+            // goes by what was had.
+            let here = (kind == Kind::Song && j.options.listed == 0).then(|| self.songs_here()).transpose()?;
+            let wanted = |w: &str| here.as_ref().is_some_and(|h| !w.split_once(' ').is_some_and(|(_, id)| h.contains(id)));
+            for what in self.store.all_had(kind)?.into_iter().filter(|w| !wanted(w)) {
                 known += &what;
                 known.push('\n');
             }
@@ -259,6 +264,24 @@ impl Daemon {
         }
         if let Err(e) = self.store.remember(&all, kind, !list) {
             crate::log!("noting what was downloaded: {e:#}");
+        }
+    }
+
+    /// The IDs of the songs that are in the list and on the disk.
+    fn songs_here(&self) -> Result<HashSet<String>> {
+        let all = self.store.jobs()?;
+        let paths = all.iter().filter(|j| j.kind == JobType::Social && Kind::of(j) == Some(Kind::Song)).flat_map(|j| &j.resolved_paths);
+        let id = |p: &String| crate::songs::id_of(&paths::base_name(p)).map(String::from);
+        Ok(crate::disk::wait(|| paths.filter(|p| Path::new(p).is_file()).filter_map(id).collect()))
+    }
+
+    /// The user has removed this one, and may want it again.
+    pub(super) fn forget_had(&self, j: &Job) {
+        let Some(kind) = Kind::of(j).filter(|_| j.kind == JobType::Social) else { return };
+        let names: Vec<String> = j.resolved_paths.iter().map(|p| paths::base_name(p)).collect();
+        let ids = names.iter().filter_map(|n| crate::songs::id_of(n)).collect();
+        if let Err(e) = self.store.forget_had(&had::key(&j.source), &ids, kind) {
+            crate::log!("forgetting what was downloaded: {e:#}");
         }
     }
 

@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Result, bail};
 use chrono::Local;
 
-use super::{Daemon, Request, queue::Runtime};
+use super::{Daemon, Request, queue::Runtime, run::AllHad};
 use crate::{
     canceled, disk, downloader, format, limiter, notify, paths, phone,
     refusal::Refused,
@@ -119,7 +119,7 @@ impl Daemon {
                         // Not after some seconds, and as often as it takes. To
                         // one that needs an account, nothing changes by waiting.
                         job.options.again = settings.auto_retry && refused == Refused::Bot;
-                    } else if settings.auto_retry && job.retry_count < settings.auto_retry_max_attempts {
+                    } else if settings.auto_retry && !e.is::<AllHad>() && job.retry_count < settings.auto_retry_max_attempts {
                         job.retry_count += 1;
                         let delay = retry_delay(self.timing.retry, job.retry_count);
                         job.error_msg += &format!(

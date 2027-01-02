@@ -61,7 +61,9 @@ fn section(key: &str) -> Ui {
 }
 
 fn answers(path: &str) -> Value {
-    let now = chrono::Local::now().timestamp();
+    // One test has one time, or what's planned begins a second beside what's on.
+    thread_local!(static NOW: i64 = chrono::Local::now().timestamp());
+    let now = NOW.with(|n| *n);
     let e = |job: &str, file: &str, name: &str, s: i64, n: i64, len: f64, at: f64, seen: bool| json!({"job":job,"file":file,"name":name,"season":s,"episode":n,"size":734003200,"length":len,"at":at,"seen":seen});
     match path.split('?').next().unwrap() {
         "/api/library" => json!({"items":[

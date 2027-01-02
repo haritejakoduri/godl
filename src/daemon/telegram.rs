@@ -450,8 +450,11 @@ impl Daemon {
         tokio::spawn(async move {
             let wait = tokio::time::timeout(Duration::from_secs(LASTS as u64), line.wait_for(&code));
             let Some(found) = stop.run_until_cancelled(wait).await else { return };
-            // Another may have begun meanwhile.
-            d.telegram.link.lock().unwrap().take_if(|l| l.code == code);
+            // It may have been taken back just as it was posted, or another
+            // one begun.
+            if d.telegram.link.lock().unwrap().take_if(|l| l.code == code).is_none() {
+                return;
+            }
             let linked = async {
                 let chat = found.map_err(|_| anyhow!("the code wasn’t posted in time, so that it’s no longer good"))??;
                 a.chat = Some(chat.clone());

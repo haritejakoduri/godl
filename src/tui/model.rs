@@ -434,7 +434,7 @@ impl Model {
                         None
                     }
                     (Answer::Folder { asked, found }, _) => self.choosing.as_mut().and_then(|(_, c)| c.answer(&asked, found)),
-                    (a, Some(Over::Add(o))) => o.answer(a),
+                    (a, Some(Over::Add(o))) => o.answer(a, self.also.telegram),
                     (a, Some(Over::Details(o))) => o.answer(a, &cx),
                     (a, Some(Over::Settings(o))) => o.answer(a),
                     (_, Some(Over::Cast(_)) | None) => None,

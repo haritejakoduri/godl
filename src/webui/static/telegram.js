@@ -3,7 +3,7 @@
 // Sending downloads to the user's own Telegram: connecting their bot in the
 // settings, and what each download has to do with it.
 
-const TG = { known: null, on: false, busy: false, timer: 0 };
+const TG = { known: null, on: false, busy: false, asked: false, timer: 0 };
 
 // ---------- in the settings ----------
 
@@ -136,4 +136,28 @@ $('d-telegram').firstElementChild.addEventListener('click', () => {
 onFeed.push((data) => {
   TG.on = !!data.telegram;
   page.classList.toggle('has-telegram', TG.on);
+});
+
+// ---------- a new download ----------
+
+// As the settings say, unless it's said otherwise for this one.
+const sendsAll = () => state.info.settings.telegram_send === 'all';
+function showSending() {
+  const line = $('new-telegram'), s = TG.known;
+  line.hidden = onlyTorbox();
+  line.querySelector('input').checked = chosen.telegram === null ? sendsAll() : chosen.telegram;
+  const to = s && (s.own ? 'your chat with @' + s.bot : s.chat);
+  line.querySelector('small').textContent = to ? 'To ' + to + ', once it’s here' : 'Once it’s here';
+}
+$('new-telegram').querySelector('input').addEventListener('change', (e) => { chosen.telegram = e.target.checked; });
+onNew.push(() => {
+  showSending();
+  // Where that is, is only known once it was asked.
+  if (!TG.on || TG.known || TG.asked) return;
+  TG.asked = true;
+  api('GET', 'api/telegram').then((s) => { TG.known = s; showSending(); }, () => { TG.asked = false; });
+});
+onSettings.push(showSending);
+onForm.push((body) => {
+  if (TG.on && !$('new-telegram').hidden && chosen.telegram !== null && chosen.telegram !== sendsAll()) body.to_telegram = chosen.telegram;
 });

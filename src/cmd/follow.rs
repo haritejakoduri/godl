@@ -171,7 +171,7 @@ pub struct Set {
     without: Option<String>,
 }
 
-fn yes(s: &str) -> Result<bool, String> {
+pub(super) fn yes(s: &str) -> Result<bool, String> {
     match s.to_lowercase().as_str() {
         "yes" | "on" | "true" => Ok(true),
         "no" | "off" | "false" => Ok(false),

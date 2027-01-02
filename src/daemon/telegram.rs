@@ -513,9 +513,10 @@ impl Daemon {
         let which = self.settings.read().unwrap().telegram_send.clone();
         let followed = !j.options.follow.is_empty();
         let left_out = followed && self.store.follow(&j.options.follow).is_ok_and(|f| !f.telegram);
-        if (which == "all" || (which != "none" && followed))
-            && !left_out
-            && let Err(e) = self.want_sent(j, true)
+        let by_itself = !left_out && (which == "all" || (which != "none" && followed));
+        // What was said when it was added goes before the settings.
+        if j.options.to_telegram.unwrap_or(by_itself)
+            && let Err(e) = self.want_sent(j, j.options.to_telegram.is_none())
         {
             crate::log!("telegram: {}: {e:#}", j.id);
         }
@@ -727,13 +728,13 @@ mod tests {
     use super::{
         super::{
             inside::Ask,
-            protocol::{Cmd, JobView},
+            protocol::{Cmd, JobView, Request},
             tests::{Rig, body, file_server, rig},
         },
         *,
     };
     use crate::{
-        store::follow::Follow,
+        store::{JobOptions, follow::Follow},
         telegram::fake::{CHANNEL, Fake, HASH, PASS, Sent, TOKEN},
         testutil::Server,
     };
@@ -912,6 +913,38 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(h.store.job(&id).is_err() && !h.out("a.bin").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_download_says_whether_it_is_sent() {
+        let h = Here::new().await;
+        let say = |to: Option<bool>| Request {
+            source: h.files.url("/x.zip"),
+            output: paths::to_string(&h.out("x.zip")),
+            options: JobOptions { to_telegram: to, ..Default::default() },
+            ..Request::new(Cmd::AddUrl)
+        };
+        assert!(h.handle(say(Some(true))).await.error.contains("connect Telegram"));
+        assert!(h.handle(say(Some(false))).await.ok);
+        h.connect().await;
+        h.set(|s| s.telegram_delete = "all".into());
+        let link = h.files.url("/y.zip");
+        let get = async |name: &str, to: Option<bool>| {
+            let id = h.add(Cmd::AddUrl, &link, &h.out(name), |r| r.options.to_telegram = to).await;
+            h.completed(&id).await;
+            id
+        };
+        // By the settings it wouldn't be, and what's asked for stays here.
+        let id = get("yes.zip", Some(true)).await;
+        let v = h.told(&id, SendState::Sent).await;
+        assert!(!v.job.options.telegram.unwrap().auto && h.out("yes.zip").exists());
+        h.set(|s| s.telegram_send = "all".into());
+        let id = get("no.zip", Some(false)).await;
+        assert!(h.store.job(&id).unwrap().options.telegram.is_none() && h.out("no.zip").exists());
+        // The page's form says it for all of its links.
+        let form = json!({ "type": "url", "links": [link, h.files.url("/z.zip")], "to_telegram": false });
+        let form = serde_json::from_value(form).unwrap();
+        assert!(h.requests(form).await.unwrap().iter().all(|r| r.options.to_telegram == Some(false)));
     }
 
     #[tokio::test(flavor = "multi_thread")]

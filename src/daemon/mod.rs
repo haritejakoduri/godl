@@ -463,6 +463,9 @@ impl Daemon {
     }
 
     fn add(self: &Arc<Self>, kind: JobType, req: Request) -> Result<Response> {
+        if req.options.to_telegram == Some(true) && !self.telegram_on() {
+            bail!("connect Telegram in the settings first");
+        }
         let id = self.create_job(kind, req)?.id;
         self.start_queued();
         Ok(Response { job: Some(self.view(self.store.job(&id)?)), ..Response::ok() })

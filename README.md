@@ -514,6 +514,7 @@ godl telegram connect                    # asks for your bot, then shows a code
 godl telegram status                     # where files go, and how many wait
 godl telegram send <job id>…             # what's here already
 godl telegram stop <job id>…             # leaves them out again
+godl url <link> --telegram yes           # this one too, or no; also social and torrent
 godl telegram connect --again            # another channel, with the same bot
 godl telegram off                        # signs the bot out and forgets it
 godl follow set <name> --telegram no     # leaves one channel you follow out
@@ -536,7 +537,9 @@ takes a few minutes, once:
    That's how godl knows where to send; it does nothing anyone else says.
 
 *Send by itself* says what goes there without being asked: only what's from
-channels you follow, everything, or nothing. Anything else you send by hand:
+channels you follow, everything, or nothing. A new download asks as well, once
+a bot is connected: *Send to Telegram* begins as the settings say, and what you
+choose there is for that one. Anything else you send by hand:
 `S` in the terminal, *Send to Telegram* on the page. *Delete here once it's
 sent* keeps everything (as it is at first), or deletes what was sent by
 itself, all of it or only what's from channels you follow. It only does so

@@ -27,7 +27,7 @@ use crate::{
     format::bytes,
     ghrelease, kinds, paths,
     store::{Job, JobStatus, JobType, SendState, Sending},
-    telegram::{self, Account, Kind, LARGEST, Line, Piece, Shows, code, kind},
+    telegram::{self, Account, Kept, Kind, LARGEST, Line, Piece, Shows, TOGETHER, code, kind},
     webui::{self, Input, OrStatus, Reply, json},
 };
 
@@ -35,12 +35,24 @@ use crate::{
 const ROW: &str = "telegram";
 /// How long a code may be posted, in seconds.
 const LASTS: i64 = 10 * 60;
-/// Nobody wants more messages of one download.
+/// Nobody wants more messages of one download. Songs go together, as many
+/// as there are.
 const MOST: usize = 300;
 /// Waiting after something went wrong: this long at first, then longer.
 const AGAIN: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 20 });
 const LONGEST: Duration = Duration::from_secs(10 * 60);
 const TOOL: Duration = Duration::from_secs(60);
+
+/// One thing that's done there.
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    /// An album's name, and its cover.
+    Head(&'a str, Option<&'a [u8]>),
+    /// A file that isn't posted yet.
+    Keep(&'a Path, &'a Piece),
+    Send(&'a Path, &'a Piece),
+    Together(&'a [Kept]),
+}
 
 /// A code that's waited for.
 struct Link {
@@ -52,9 +64,9 @@ struct Link {
 /// What's being sent right now.
 struct Live {
     job: String,
-    done: u64,
-    total: u64,
-    speed: f64,
+    at: Progress,
+    /// How much of it went before the file that's on its way.
+    before: u64,
     /// When its speed was last looked at, and how much there was then.
     mark: (Instant, u64),
     stop: CancellationToken,
@@ -73,12 +85,15 @@ pub(super) struct Telegram {
     pub fake: std::sync::OnceLock<telegram::fake::Fake>,
 }
 
-/// How far a file that's being sent is.
+/// How far a download that's being sent is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
     pub done: u64,
     pub total: u64,
     pub speed: f64,
+    /// Which of its files it's at, and of how many.
+    pub file: usize,
+    pub files: usize,
 }
 
 /// What's known of it all, without what's secret.
@@ -246,6 +261,50 @@ fn args(words: &str, files: &[&Path]) -> Vec<String> {
     words.split(' ').map(|a| if a == "@" { files.next().unwrap_or_default() } else { a.into() }).collect()
 }
 
+async fn run(exe: &Path, a: Vec<String>, long: Duration) -> Option<Vec<u8>> {
+    tokio::time::timeout(long, webui::run_tool(exe, a)).await.ok()?.ok()
+}
+
+async fn probe(ffprobe: &Path, path: &Path) -> Probe {
+    let look =
+        "-v error -show_entries format=duration:format_tags:stream=codec_type,width,height:stream_tags:stream_disposition -of json @";
+    run(ffprobe, args(look, &[path]), TOOL).await.and_then(|o| serde_json::from_slice(&o).ok()).unwrap_or_default()
+}
+
+/// What most of them say, if that's more than half.
+fn most(all: &[Option<String>]) -> Option<&str> {
+    let times = |s: &str| all.iter().filter(|a| a.as_deref() == Some(s)).count();
+    all.iter().flatten().map(|s| &s[..]).find(|s| times(s) * 2 > all.len())
+}
+
+/// What's said before an album's songs, and its cover as a JPEG.
+async fn head(j: &Job, songs: &[Found], dir: &Path) -> (String, Option<Vec<u8>>) {
+    let name = match &j.options.folder {
+        Some(f) if !f.name.is_empty() => f.name.clone(),
+        Some(_) => paths::base_name(&j.output),
+        None => j.name(),
+    };
+    let (mut by, mut years, mut cover) = (vec![], vec![], None);
+    if let Some((ffmpeg, ffprobe)) = tools() {
+        // That many tell enough of a long list.
+        for (_, path, _) in songs.iter().take(50) {
+            let p = probe(&ffprobe, path).await;
+            by.push(p.tag("album_artist").or_else(|| p.tag("artist")));
+            let year = p.tag("date").or_else(|| p.tag("year")).and_then(|d| d.get(..4).map(String::from));
+            years.push(year.filter(|y| y.bytes().all(|b| b.is_ascii_digit())));
+        }
+        let jpeg = dir.join("cover.jpg");
+        let fit = "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease";
+        let draw = args(&format!("-v error -y -i @ -an -frames:v 1 -vf {fit} -q:v 2 @"), &[&songs[0].1, &jpeg]);
+        if run(&ffmpeg, draw, TOOL).await.is_some() {
+            cover = fs::read(&jpeg).ok().filter(|b| !b.is_empty() && b.len() < 5 << 20);
+        }
+    }
+    let by = most(&by).or(Some(&j.options.from[..]).filter(|f| !f.is_empty()));
+    let about = [by.map(String::from), most(&years).map(String::from), Some(format!("{} songs", songs.len()))];
+    (format!("{name}\n{}", about.into_iter().flatten().collect::<Vec<_>>().join(" · ")), cover)
+}
+
 /// What a file is shown as. A video that phones couldn't play while it
 /// loads is copied into one they can, in `dir`.
 async fn prepare(j: &Job, name: &str, path: &Path, dir: &Path) -> (PathBuf, Piece) {
@@ -258,13 +317,7 @@ async fn prepare(j: &Job, name: &str, path: &Path, dir: &Path) -> (PathBuf, Piec
         };
         return (path.into(), Piece { shows, ..plain });
     };
-    let run = |exe: &Path, a: Vec<String>, long: Duration| {
-        let exe = exe.to_path_buf();
-        async move { tokio::time::timeout(long, webui::run_tool(&exe, a)).await.ok()?.ok() }
-    };
-    let look =
-        "-v error -show_entries format=duration:format_tags:stream=codec_type,width,height:stream_tags:stream_disposition -of json @";
-    let said = run(&ffprobe, args(look, &[path]), TOOL).await.and_then(|o| serde_json::from_slice::<Probe>(&o).ok()).unwrap_or_default();
+    let said = probe(&ffprobe, path).await;
     let seconds = said.format.duration.parse().unwrap_or(0.0);
     let film = said.streams.iter().find(|s| s.codec_type == "video" && s.disposition.get("attached_pic") != Some(&1) && s.width > 0);
     let jpeg = dir.join("small.jpg");
@@ -309,17 +362,18 @@ impl Telegram {
 
     pub fn progress(&self, job: &str) -> Option<Progress> {
         let live = self.live.lock().unwrap();
-        live.as_ref().filter(|l| l.job == job).map(|l| Progress { done: l.done, total: l.total, speed: l.speed })
+        live.as_ref().filter(|l| l.job == job).map(|l| l.at)
     }
 
     fn heard(&self, done: u64) {
         if let Some(l) = self.live.lock().unwrap().as_mut() {
-            l.done = done;
+            let done = (l.before + done).min(l.at.total);
+            l.at.done = done;
             let (at, before) = l.mark;
             let gone = at.elapsed().as_secs_f64();
             if gone >= 1.0 {
                 let fast = done.saturating_sub(before) as f64 / gone;
-                l.speed = if l.speed > 0.0 { l.speed * 0.7 + fast * 0.3 } else { fast };
+                l.at.speed = if l.at.speed > 0.0 { l.at.speed * 0.7 + fast * 0.3 } else { fast };
                 l.mark = (Instant::now(), done);
             }
         }
@@ -396,8 +450,11 @@ impl Daemon {
         tokio::spawn(async move {
             let wait = tokio::time::timeout(Duration::from_secs(LASTS as u64), line.wait_for(&code));
             let Some(found) = stop.run_until_cancelled(wait).await else { return };
-            // Another may have begun meanwhile.
-            d.telegram.link.lock().unwrap().take_if(|l| l.code == code);
+            // It may have been taken back just as it was posted, or another
+            // one begun.
+            if d.telegram.link.lock().unwrap().take_if(|l| l.code == code).is_none() {
+                return;
+            }
             let linked = async {
                 let chat = found.map_err(|_| anyhow!("the code wasn’t posted in time, so that it’s no longer good"))??;
                 a.chat = Some(chat.clone());
@@ -490,8 +547,8 @@ impl Daemon {
         self.store.modify_job(&j.id, |j| {
             let before = j.options.telegram.take().unwrap_or_default();
             // What got there before one failed isn't sent twice.
-            let sent = if before.state == SendState::Failed { before.sent } else { vec![] };
-            j.options.telegram = Some(Sending { auto, sent, since: now(), ..Default::default() });
+            let (sent, headed) = if before.state == SendState::Failed { (before.sent, before.headed) } else { (vec![], false) };
+            j.options.telegram = Some(Sending { auto, sent, headed, since: now(), ..Default::default() });
         })?;
         self.telegram.wake.notify_one();
         Ok(())
@@ -573,9 +630,9 @@ impl Daemon {
     async fn send_one(self: &Arc<Self>, job: &Job, line: &mut Option<Line>) -> Result<()> {
         let stop = self.stop.child_token();
         *self.telegram.live.lock().unwrap() =
-            Some(Live { job: job.id.clone(), done: 0, total: 0, speed: 0.0, mark: (Instant::now(), 0), stop: stop.clone() });
+            Some(Live { job: job.id.clone(), at: Progress::default(), before: 0, mark: (Instant::now(), 0), stop: stop.clone() });
         let dir = self.data_dir.join("telegram");
-        let done = stop.run_until_cancelled(self.send_files(job, line, &dir)).await;
+        let done = stop.run_until_cancelled(Box::pin(self.send_files(job, line, &dir))).await;
         *self.telegram.live.lock().unwrap() = None;
         let _ = fs::remove_dir_all(&dir);
         let error = match done {
@@ -614,60 +671,132 @@ impl Daemon {
     }
 
     async fn send_files(&self, job: &Job, line: &mut Option<Line>, dir: &Path) -> Result<()> {
-        let all = crate::disk::wait(|| to_send(job));
+        let mut all = crate::disk::wait(|| to_send(job));
         if all.is_empty() {
             bail!("the downloaded file is no longer where godl saved it");
         }
-        if all.len() > MOST {
+        let music = all.len() > 1 && all.iter().all(|f| kinds::is_sound(&f.0));
+        if all.len() > MOST && !music {
             bail!("it has {} files, and godl sends {MOST} of one download at most", all.len());
         }
-        let sent: HashSet<String> = job.options.telegram.iter().flat_map(|s| s.sent.iter().cloned()).collect();
-        let mut large = vec![];
-        for (name, path, size) in all.into_iter().filter(|f| !sent.contains(&f.0)) {
-            if size as u64 > LARGEST {
-                large.push((paths::base_name(&name), size));
-                continue;
-            }
-            fs::create_dir_all(dir)?;
-            let (file, piece) = prepare(job, &name, &path, dir).await;
-            let total = fs::metadata(&file)?.len();
-            let mut signed_in_again = false;
-            loop {
-                let a = match line {
-                    Some(l) => l,
-                    None => {
-                        let (l, a) = self.telegram_line().await?;
-                        self.keep_account(Some(&a))?;
-                        line.insert(l)
-                    }
-                };
-                if let Some(l) = self.telegram.live.lock().unwrap().as_mut() {
-                    (l.done, l.total, l.mark) = (0, total, (Instant::now(), 0));
-                }
-                let chat = self.telegram_account().and_then(|a| a.chat).context("connect Telegram in the settings first")?;
-                match a.send(&chat, &file, piece.clone(), |n| self.telegram.heard(n)).await {
-                    Err(e) if kind(&e) == Kind::SignIn && !signed_in_again => {
-                        signed_in_again = true;
-                        *line = None;
-                        if let Some(mut a) = self.telegram_account() {
-                            a.signed_out();
-                            self.keep_account(Some(&a))?;
-                        }
-                    }
-                    Err(e) if kind(&e) == Kind::SignIn => return Err(later(&e.to_string())),
-                    r => break r?,
-                }
-            }
-            self.store.modify_job(&job.id, |j| {
-                if let Some(s) = &mut j.options.telegram {
-                    s.sent.push(name);
-                }
-            })?;
+        let large: Vec<Found> = all.extract_if(.., |f| f.2 as u64 > LARGEST).collect();
+        if let Some(l) = self.telegram.live.lock().unwrap().as_mut() {
+            (l.at.files, l.at.total) = (all.len(), all.iter().map(|f| f.2 as u64).sum());
         }
+        fs::create_dir_all(dir)?;
+        if music && !all.is_empty() && !job.options.telegram.as_ref().is_some_and(|s| s.headed) {
+            let (text, cover) = head(job, &all, dir).await;
+            self.on_line(line, Step::Head(&text, cover.as_deref())).await?;
+            self.note_sending(job, |s| s.headed = true)?;
+        }
+        let mut block = vec![];
+        let done = self.send_each(job, all, music, line, dir, &mut block).await;
+        // Those that are there already needn't wait for what went wrong.
+        if done.as_ref().err().is_none_or(|e| kind(e) == Kind::Never) {
+            self.post_block(job, line, &mut block).await?;
+        }
+        done?;
         match &large[..] {
             [] => Ok(()),
-            [(name, size)] => bail!("“{name}” is {}, and a bot can send 2 GB at most. It’s kept here", bytes(*size)),
+            [(name, _, size)] => {
+                bail!("“{}” is {}, and a bot can send 2 GB at most. It’s kept here", paths::base_name(name), bytes(*size))
+            }
             more => bail!("{} files are larger than the 2 GB that a bot can send. They’re kept here", more.len()),
+        }
+    }
+
+    /// Songs are put into `block`, whose last ones are left to be posted.
+    async fn send_each(
+        &self,
+        job: &Job,
+        all: Vec<Found>,
+        music: bool,
+        line: &mut Option<Line>,
+        dir: &Path,
+        block: &mut Vec<(String, Kept)>,
+    ) -> Result<()> {
+        let sent: HashSet<&String> = job.options.telegram.iter().flat_map(|s| &s.sent).collect();
+        let mut before = 0;
+        for (i, (name, path, size)) in all.into_iter().enumerate() {
+            let size = size as u64;
+            if sent.contains(&name) {
+                before += size;
+                continue;
+            }
+            let (file, mut piece) = prepare(job, &name, &path, dir).await;
+            let now = fs::metadata(&file)?.len();
+            if let Some(l) = self.telegram.live.lock().unwrap().as_mut() {
+                // A copy that was made for phones has another size.
+                l.at.total = (l.at.total + now).saturating_sub(size);
+                (l.before, l.at.done, l.at.file, l.mark) = (before, before, i + 1, (Instant::now(), before));
+            }
+            before += now;
+            if music {
+                if matches!(piece.shows, Shows::Sound { title: Some(_), .. }) {
+                    // It's said once already.
+                    piece.caption.clear();
+                }
+                let Some(kept) = self.on_line(line, Step::Keep(&file, &piece)).await? else { continue };
+                block.push((name, kept));
+                if block.len() == TOGETHER {
+                    self.post_block(job, line, block).await?;
+                }
+            } else {
+                self.on_line(line, Step::Send(&file, &piece)).await?;
+                self.note_sending(job, |s| s.sent.push(name))?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn post_block(&self, job: &Job, line: &mut Option<Line>, block: &mut Vec<(String, Kept)>) -> Result<()> {
+        if block.is_empty() {
+            return Ok(());
+        }
+        let (names, kept): (Vec<_>, Vec<_>) = std::mem::take(block).into_iter().unzip();
+        self.on_line(line, Step::Together(&kept)).await?;
+        self.note_sending(job, |s| s.sent.extend(names))
+    }
+
+    fn note_sending(&self, job: &Job, change: impl FnOnce(&mut Sending)) -> Result<()> {
+        self.store.modify_job(&job.id, |j| j.options.telegram.as_mut().map(change).unwrap_or_default())?;
+        Ok(())
+    }
+
+    /// Does something there, signing in first if that's needed, and once
+    /// more if the bot was signed out meanwhile.
+    async fn on_line(&self, line: &mut Option<Line>, step: Step<'_>) -> Result<Option<Kept>> {
+        let mut signed_in_again = false;
+        loop {
+            let l = match line {
+                Some(l) => l,
+                None => {
+                    let (l, a) = Box::pin(self.telegram_line()).await?;
+                    self.keep_account(Some(&a))?;
+                    line.insert(l)
+                }
+            };
+            let chat = self.telegram_account().and_then(|a| a.chat).context("connect Telegram in the settings first")?;
+            let tell = |n| self.telegram.heard(n);
+            // These are large, and would fill the stack of whoever waits.
+            let done = match step {
+                Step::Head(text, cover) => Box::pin(l.head(&chat, text, cover)).await.map(|()| None),
+                Step::Keep(file, piece) => Box::pin(l.keep(&chat, file, piece.clone(), tell)).await.map(Some),
+                Step::Send(file, piece) => Box::pin(l.send(&chat, file, piece.clone(), tell)).await.map(|()| None),
+                Step::Together(all) => Box::pin(l.together(&chat, all)).await.map(|()| None),
+            };
+            match done {
+                Err(e) if kind(&e) == Kind::SignIn && !signed_in_again => {
+                    signed_in_again = true;
+                    *line = None;
+                    if let Some(mut a) = self.telegram_account() {
+                        a.signed_out();
+                        self.keep_account(Some(&a))?;
+                    }
+                }
+                Err(e) if kind(&e) == Kind::SignIn => return Err(later(&e.to_string())),
+                r => return r,
+            }
         }
     }
 
@@ -734,7 +863,7 @@ mod tests {
         *,
     };
     use crate::{
-        store::{JobOptions, follow::Follow},
+        store::{JobOptions, SongFolder, follow::Follow},
         telegram::fake::{CHANNEL, Fake, HASH, PASS, Sent, TOKEN},
         testutil::Server,
     };
@@ -945,6 +1074,84 @@ mod tests {
         let form = json!({ "type": "url", "links": [link, h.files.url("/z.zip")], "to_telegram": false });
         let form = serde_json::from_value(form).unwrap();
         assert!(h.requests(form).await.unwrap().iter().all(|r| r.options.to_telegram == Some(false)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn albums_come_one_after_the_other() {
+        let h = Here::connected().await;
+        let album = |name: &str, songs: usize| {
+            let id = name.to_lowercase();
+            let dir = h.out(name);
+            fs::create_dir_all(&dir).unwrap();
+            let mut j = Job::new(id.clone(), JobType::Social, format!("http://x/{id}"), paths::to_string(dir.parent().unwrap()));
+            (j.status, j.format) = (JobStatus::Completed, crate::social::AUDIO.into());
+            j.options.from = "The Lowlands".into();
+            j.options.folder = Some(SongFolder { name: name.into(), digits: 2, ..Default::default() });
+            for n in 1..=songs {
+                let song = dir.join(format!("{n:02} Song [id{n}].mp3"));
+                fs::write(&song, format!("{name} {n}")).unwrap();
+                j.resolved_paths.push(paths::to_string(&song));
+            }
+            h.store.create_job(&mut j).unwrap();
+            id
+        };
+        let ids = [album("Tides", 12), album("Harbour", 2)];
+        h.send_to_telegram(&ids).unwrap();
+        for id in &ids {
+            h.told(id, SendState::Sent).await;
+        }
+        let sent = h.fake().sent().split_off(1);
+        let blocks: Vec<_> = sent.chunk_by(|a, b| a.block == b.block && a.block > 0).map(|c| c.len()).collect();
+        assert_eq!(blocks, [1, 10, 2, 1, 2]);
+        assert_eq!([&sent[0].text, &sent[13].text], ["Tides\nThe Lowlands · 12 songs", "Harbour\nThe Lowlands · 2 songs"]);
+        let songs: Vec<_> = sent[1..13].iter().map(|s| String::from_utf8_lossy(&s.bytes).into_owned()).collect();
+        assert_eq!(songs, (1..=12).map(|n| format!("Tides {n}")).collect::<Vec<_>>());
+
+        // It's cut off within the second block, and goes on from there.
+        let id = album("Long", 12);
+        h.fake().fail("block", 0, "");
+        h.fake().fail("block", 400, "CHAT_WRITE_FORBIDDEN");
+        h.send_to_telegram(std::slice::from_ref(&id)).unwrap();
+        let v = h.told(&id, SendState::Failed).await;
+        let s = v.job.options.telegram.unwrap();
+        assert!(s.headed && s.sent.len() == 10 && s.error.contains("admin"), "{s:?}");
+        h.send_to_telegram(std::slice::from_ref(&id)).unwrap();
+        h.told(&id, SendState::Sent).await;
+        let sent = h.fake().sent().split_off(17);
+        assert_eq!(sent.len(), 13, "nothing came twice");
+        assert_eq!(sent[12].bytes, b"Long 12");
+
+        // More songs than messages that anyone wants.
+        let id = album("Everything", MOST + 1);
+        // Most are there already, as it takes a while otherwise.
+        let sent = to_send(&h.store.job(&id).unwrap()).into_iter().take(MOST - 1).map(|f| f.0).collect();
+        let before = Sending { state: SendState::Failed, headed: true, sent, ..Default::default() };
+        h.store.modify_job(&id, |j| j.options.telegram = Some(before)).unwrap();
+        h.send_to_telegram(std::slice::from_ref(&id)).unwrap();
+        h.told(&id, SendState::Sent).await;
+        let sent = h.fake().sent().split_off(30);
+        assert_eq!(sent.iter().map(|s| &s.bytes[..]).collect::<Vec<_>>(), [&b"Everything 300"[..], b"Everything 301"]);
+    }
+
+    /// Only where there's an ffmpeg to try it with.
+    #[tokio::test]
+    async fn an_album_has_its_cover_first() {
+        let Some((ffmpeg, _)) = tools() else { return };
+        let t = tempfile::tempdir().unwrap();
+        let mut songs = vec![];
+        for (n, by) in ["Anna Weiss", "Anna Weiss", "Somebody"].iter().enumerate() {
+            let path = t.path().join(format!("{n}.mp3"));
+            let by = format!("artist={}", by.replace(' ', "_"));
+            let how = "-v error -f lavfi -i sine=440:d=1 -f lavfi -i testsrc=s=1600x1600:d=1 -map 0 -map 1 -frames:v 1 -c:v mjpeg \
+                -disposition:v attached_pic -metadata date=2024-05-31 -metadata";
+            webui::run_tool(&ffmpeg, args(&format!("{how} {by} @"), &[&path])).await.unwrap();
+            songs.push((format!("{n}.mp3"), path, 1));
+        }
+        let mut j = Job::new("a".into(), JobType::Social, "x".into(), paths::to_string(&t.path().join("Evening Piano")));
+        j.options.folder = Some(Default::default());
+        let (text, cover) = head(&j, &songs, t.path()).await;
+        assert_eq!(text, "Evening Piano\nAnna_Weiss · 2024 · 3 songs");
+        assert!(cover.unwrap().starts_with(&[0xff, 0xd8]));
     }
 
     #[tokio::test(flavor = "multi_thread")]

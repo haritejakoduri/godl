@@ -438,6 +438,9 @@ const tests = {
     const want = [[/^Waits for Telegram$/, /Don’t send it/], [/^To Telegram 43% · 22 s left$/, /Don’t send it/], [/ · In Telegram$/, /Send to Telegram again/], [/^Not in Telegram$/, /The bot can’t post there\./]];
     want.forEach((w, i) => w.forEach((re, k) => assert.match(says[i][k], re)));
     await look('tg-detail');
+    const album = await p.evaluate((id) => [{ state: 'waiting' }, { state: 'sending', file: 4, files: 12, done: 43, total: 100, speed: 2.6 }]
+      .map((telegram) => jobLine(Object.assign({}, state.jobs.get(id), { telegram, sound: true, files: 12 }))), jobs.film);
+    assert.deepStrictEqual(album, ['Waits for Telegram · 12 songs', 'To Telegram · song 4 of 12 · 22 s left']);
 
     // Several at once. What isn't here can't be sent.
     await go(p, '#downloads');

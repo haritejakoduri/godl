@@ -45,6 +45,8 @@ use crate::{
 
 /// Telegram takes no larger one from a bot: 4000 parts of 512 KiB.
 pub const LARGEST: u64 = 4000 * 512 * 1024;
+/// So many messages can be shown as one.
+pub const TOGETHER: usize = 10;
 /// A caption may be this long, in characters.
 const CAPTION: usize = 1000;
 /// For one question, and not for a file.
@@ -160,6 +162,16 @@ fn upload(e: io::Error) -> anyhow::Error {
         Some(i) => trouble(i).into(),
         None => anyhow::Error::from(e).context("reading the file"),
     }
+}
+
+/// Waits for what's posted to be there.
+async fn there(posts: impl Future<Output = Result<(), InvocationError>>) -> Result<Result<(), InvocationError>> {
+    Ok(match tokio::time::timeout(ANSWER * 20, posts).await {
+        Err(_) => return Err(later("Telegram doesn’t answer")),
+        // The answer to the first try got lost.
+        Ok(Err(InvocationError::Rpc(r))) if r.name == "RANDOM_ID_DUPLICATE" => Ok(()),
+        Ok(r) => r,
+    })
 }
 
 fn later(why: &str) -> anyhow::Error {
@@ -325,6 +337,21 @@ pub enum Shows {
     File,
 }
 
+/// A song that's with Telegram, and not in any chat yet.
+#[derive(Clone)]
+pub struct Kept {
+    document: tl::enums::InputDocument,
+    caption: String,
+}
+
+impl Kept {
+    fn media(&self) -> tl::enums::InputMedia {
+        let id = self.document.clone();
+        let (video_cover, video_timestamp, ttl_seconds, query) = Default::default();
+        tl::types::InputMediaDocument { spoiler: false, id, video_cover, video_timestamp, ttl_seconds, query }.into()
+    }
+}
+
 /// Tells how much of a file was read.
 struct Counted<F> {
     file: tokio::fs::File,
@@ -374,16 +401,84 @@ impl Line {
     }
 
     async fn post(&self, to: &Chat, m: InputMessage) -> Result<()> {
-        match tokio::time::timeout(ANSWER * 20, self.client.send_message(to.peer()?, m)).await {
-            Err(_) => Err(later("Telegram doesn’t answer")),
-            // The answer to the first try got lost.
-            Ok(Err(InvocationError::Rpc(r))) if r.name == "RANDOM_ID_DUPLICATE" => Ok(()),
-            Ok(r) => r.map(|_| ()).map_err(said),
+        let to = to.peer()?;
+        there(async { self.client.send_message(to, m).await.map(|_| ()) }).await?.map_err(said)
+    }
+
+    /// What an album is called, with its cover if Telegram takes that.
+    pub async fn head(&self, to: &Chat, text: &str, cover: Option<&[u8]>) -> Result<()> {
+        let Some(jpeg) = cover else { return self.say(to, text).await };
+        let sent = self.client.upload_stream(&mut &jpeg[..], jpeg.len(), "cover.jpg".into()).await.map_err(upload)?;
+        let (m, peer) = (InputMessage::new().text(text).photo(sent), to.peer()?);
+        match there(async { self.client.send_message(peer, m).await.map(|_| ()) }).await? {
+            Err(InvocationError::Rpc(r)) if r.code == 400 && ["PHOTO", "IMAGE", "MEDIA"].iter().any(|w| r.name.contains(w)) => {
+                crate::log!("telegram: a cover was refused: {}", r.name);
+                self.say(to, text).await
+            }
+            r => r.map_err(said),
         }
+    }
+
+    /// Hands over a file without posting it yet.
+    pub async fn keep(&self, to: &Chat, file: &Path, p: Piece, tell: impl Fn(u64) + Unpin) -> Result<Kept> {
+        let caption = p.caption.chars().take(CAPTION).collect();
+        let media = self.hand_over(file, &p, tell).await?;
+        let ask = tl::functions::messages::UploadMedia { business_connection_id: None, peer: to.peer()?.into(), media };
+        let got = tokio::time::timeout(ANSWER * 20, self.client.invoke(&ask)).await;
+        let tl::enums::MessageMedia::Document(tl::types::MessageMediaDocument { document: Some(tl::enums::Document::Document(d)), .. }) =
+            got.map_err(|_| later("Telegram doesn’t answer"))?.map_err(said)?
+        else {
+            bail!("Telegram didn’t take {}", p.name);
+        };
+        let document = tl::types::InputDocument { id: d.id, access_hash: d.access_hash, file_reference: d.file_reference }.into();
+        Ok(Kept { document, caption })
+    }
+
+    /// Posts those as one block, `TOGETHER` at most.
+    pub async fn together(&self, to: &Chat, all: &[Kept]) -> Result<()> {
+        if all.len() > 1 {
+            let one = |k: &Kept| {
+                let (random_id, message) = (rand::random(), k.caption.clone());
+                tl::types::InputSingleMedia { media: k.media(), random_id, message, entities: None }.into()
+            };
+            let ask = tl::functions::messages::SendMultiMedia {
+                silent: false,
+                background: false,
+                clear_draft: false,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: to.peer()?.into(),
+                reply_to: None,
+                multi_media: all.iter().map(one).collect(),
+                schedule_date: None,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+            };
+            match there(async { self.client.invoke(&ask).await.map(|_| ()) }).await? {
+                // Some kinds of files don't go together. They still go.
+                Err(InvocationError::Rpc(r)) if r.code == 400 && r.name.contains("MEDIA") => {
+                    crate::log!("telegram: not as one block: {}", r.name);
+                }
+                r => return r.map_err(said),
+            }
+        }
+        for k in all {
+            self.post(to, InputMessage::new().text(&k.caption).media(k.media())).await?;
+        }
+        Ok(())
     }
 
     /// Sends one file. `tell` hears how much of it is on its way.
     pub async fn send(&self, to: &Chat, file: &Path, p: Piece, tell: impl Fn(u64) + Unpin) -> Result<()> {
+        let media = self.hand_over(file, &p, tell).await?;
+        self.post(to, InputMessage::new().text(p.caption.chars().take(CAPTION).collect::<String>()).media(media)).await
+    }
+
+    async fn hand_over(&self, file: &Path, p: &Piece, tell: impl Fn(u64) + Unpin) -> Result<tl::enums::InputMedia> {
         let mut f = tokio::fs::File::open(file).await.with_context(|| format!("opening {}", file.display()))?;
         let size = f.seek(io::SeekFrom::End(0)).await?;
         f.rewind().await?;
@@ -392,25 +487,35 @@ impl Line {
         }
         let mut f = Counted { file: f, read: 0, tell };
         let sent = self.client.upload_stream(&mut f, size as usize, p.name.clone()).await.map_err(upload)?;
-        let mut m = InputMessage::new().text(p.caption.chars().take(CAPTION).collect::<String>());
-        m = if p.shows == Shows::File { m.file(sent) } else { m.document(sent) };
-        if let Some(jpeg) = &p.picture {
-            let sent = self.client.upload_stream(&mut &jpeg[..], jpeg.len(), "cover.jpg".into()).await.map_err(upload)?;
-            m = m.thumbnail(sent);
-        }
-        let time = |s: f64| Duration::try_from_secs_f64(s).unwrap_or_default().min(Duration::from_secs(1 << 30));
-        m = match p.shows {
-            Shows::Video { seconds, width, height, streams } => m.attribute(Attribute::Video {
-                round_message: false,
-                supports_streaming: streams,
-                duration: time(seconds),
-                w: width,
-                h: height,
-            }),
-            Shows::Sound { seconds, title, by } => m.attribute(Attribute::Audio { duration: time(seconds), title, performer: by }),
-            Shows::File => m,
+        let thumb = match &p.picture {
+            Some(jpeg) => Some(self.client.upload_stream(&mut &jpeg[..], jpeg.len(), "cover.jpg".into()).await.map_err(upload)?.raw),
+            None => None,
         };
-        self.post(to, m).await
+        let time = |s: f64| Duration::try_from_secs_f64(s).unwrap_or_default().min(Duration::from_secs(1 << 30));
+        let mut attributes = vec![Attribute::FileName(p.name.clone()).into()];
+        match p.shows.clone() {
+            Shows::Video { seconds, width, height, streams } => attributes.push(
+                Attribute::Video { round_message: false, supports_streaming: streams, duration: time(seconds), w: width, h: height }.into(),
+            ),
+            Shows::Sound { seconds, title, by } => {
+                attributes.push(Attribute::Audio { duration: time(seconds), title, performer: by }.into());
+            }
+            Shows::File => {}
+        }
+        Ok(tl::types::InputMediaUploadedDocument {
+            nosound_video: false,
+            force_file: p.shows == Shows::File,
+            spoiler: false,
+            file: sent.raw,
+            thumb,
+            mime_type: mime_guess::from_path(&p.name).first_or_octet_stream().essence_str().into(),
+            attributes,
+            stickers: None,
+            ttl_seconds: None,
+            video_cover: None,
+            video_timestamp: None,
+        }
+        .into())
     }
 
     /// Ends the bot's session at Telegram, so that its key is of no use.

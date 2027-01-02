@@ -61,7 +61,9 @@ fn section(key: &str) -> Ui {
 }
 
 fn answers(path: &str) -> Value {
-    let now = chrono::Local::now().timestamp();
+    // One test has one time, or what's planned begins a second beside what's on.
+    thread_local!(static NOW: i64 = chrono::Local::now().timestamp());
+    let now = NOW.with(|n| *n);
     let e = |job: &str, file: &str, name: &str, s: i64, n: i64, len: f64, at: f64, seen: bool| json!({"job":job,"file":file,"name":name,"season":s,"episode":n,"size":734003200,"length":len,"at":at,"seen":seen});
     match path.split('?').next().unwrap() {
         "/api/library" => json!({"items":[
@@ -552,7 +554,7 @@ fn sends_to_telegram_and_says_how_far_it_is() {
     ui.shows("Send to Telegram");
     ui.press("\x1b");
 
-    let half = Progress { done: 430, total: 1000, speed: 26.0 };
+    let half = Progress { done: 430, total: 1000, speed: 26.0, ..Default::default() };
     for (state, sending, says) in [
         (SendState::Waiting, None, "waits for Telegram"),
         (SendState::Waiting, Some(half), "↑ Telegram 43%"),
@@ -562,6 +564,15 @@ fn sends_to_telegram_and_says_how_far_it_is() {
         ui.m.update(Msg::Jobs(vec![all(state, sending)]));
         ui.shows(says);
     }
+    // An album says which song it's at.
+    let mut album = all(SendState::Waiting, Some(Progress { file: 4, files: 12, ..half }));
+    album.job.format = crate::social::AUDIO.into();
+    album.job.resolved_paths = (0..12).map(|n| n.to_string()).collect();
+    ui.m.update(Msg::Jobs(vec![album.clone()]));
+    ui.shows("↑ Telegram song 4 of 12");
+    album.sending = None;
+    ui.m.update(Msg::Jobs(vec![album]));
+    ui.shows("waits for Telegram · 12 songs");
     ui.m.update(Msg::Jobs(vec![all(SendState::Waiting, Some(half))]));
     assert_eq!(one(ui.press("S")).1, "/api/telegram/stop");
 }

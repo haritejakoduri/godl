@@ -102,9 +102,12 @@ window.addEventListener('hashchange', () => { if (here.view === 'settings') askT
 function inTelegram(j) {
   const t = j.telegram;
   if (!t) return '';
+  const songs = j.sound && j.files > 1;
+  if (t.state === 'waiting' && songs) return 'Waits for Telegram · ' + count(j.files, 'song');
   if (t.state === 'sending') {
     if (!t.total) return 'To Telegram';
-    return joined(['To Telegram ' + percent(t.done, t.total), t.speed > 0 && left(Math.round((t.total - t.done) / t.speed))]);
+    const far = t.files > 1 && t.file ? '· ' + (songs ? 'song ' : 'file ') + t.file + ' of ' + t.files : percent(t.done, t.total);
+    return joined(['To Telegram ' + far, t.speed > 0 && left(Math.round((t.total - t.done) / t.speed))]);
   }
   return { waiting: 'Waits for Telegram', sent: 'In Telegram', failed: 'Not in Telegram' }[t.state];
 }

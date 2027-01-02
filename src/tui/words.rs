@@ -6,7 +6,7 @@ use crate::{
     daemon::protocol::{Cmd, JobView},
     format,
     kinds::{self, is_media, is_sound},
-    paths, refusal,
+    paths, refusal, social,
     store::{Job, JobStatus, JobType, SendState},
 };
 
@@ -146,12 +146,19 @@ pub fn came(v: &JobView, now: DateTime<Local>) -> String {
 /// What becomes of one that goes to Telegram.
 pub fn telegram(v: &JobView) -> Option<String> {
     let s = v.job.options.telegram.as_ref()?;
+    let songs = if v.job.format == social::AUDIO && !v.job.options.pictures { v.job.resolved_paths.len() } else { 0 };
     Some(match (s.state, v.sending) {
+        (SendState::Waiting, Some(p)) if p.files > 1 && p.file > 0 => {
+            let left = if p.speed > 0.0 { format::left((p.total.saturating_sub(p.done) as f64 / p.speed) as i64) } else { String::new() };
+            let what = if songs > 0 { "song" } else { "file" };
+            joined([format!("↑ Telegram {what} {} of {}", p.file, p.files), left])
+        }
         (SendState::Waiting, Some(p)) if p.total > 0 => {
             let left = if p.speed > 0.0 { format::left((p.total.saturating_sub(p.done) as f64 / p.speed) as i64) } else { String::new() };
             joined([format!("↑ Telegram {}", percent(p.done as i64, p.total as i64)), left])
         }
         (SendState::Waiting, Some(_)) => "↑ Telegram".into(),
+        (SendState::Waiting, None) if songs > 1 => format!("waits for Telegram · {songs} songs"),
         (SendState::Waiting, None) => "waits for Telegram".into(),
         (SendState::Sent, _) => "in Telegram".into(),
         (SendState::Failed, _) => "not in Telegram".into(),

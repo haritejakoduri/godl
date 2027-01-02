@@ -86,6 +86,37 @@ async fn signs_in_once_and_sends_a_film() {
 }
 
 #[tokio::test]
+async fn posts_songs_as_one() {
+    let t = Fake::new().await;
+    let line = t.account().open().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    line.head(&chat(), "An album", Some(&[9; 700])).await.unwrap();
+    let mut songs = vec![];
+    for n in 1..4 {
+        let path = dir.path().join("song.opus");
+        std::fs::write(&path, format!("la {n}")).unwrap();
+        let shows = Shows::Sound { seconds: 9.0, title: Some("La".into()), by: None };
+        let p = Piece { name: format!("{n}.opus"), caption: n.to_string(), shows, picture: Some(vec![n; 9]) };
+        songs.push(line.keep(&chat(), &path, p, |_| {}).await.unwrap());
+    }
+    let all = |sent: Vec<Sent>| sent.into_iter().map(|s| (s.block, s.text, s.name, s.picture.len())).collect::<Vec<_>>();
+    assert_eq!(all(t.sent()), [(0, "An album".into(), String::new(), 700)], "nothing else is posted yet");
+    assert_eq!(songs.len(), 3);
+    line.together(&chat(), &songs).await.unwrap();
+    // One is no block, and some don't go as one.
+    line.together(&chat(), &songs[..1]).await.unwrap();
+    t.fail("block", 400, "MEDIA_INVALID");
+    line.together(&chat(), &songs[1..]).await.unwrap();
+    let want = [(1, 1), (1, 2), (1, 3), (0, 1), (0, 2), (0, 3)].map(|(b, n)| (b, n.to_string(), format!("{n}.opus"), 9));
+    assert_eq!(all(t.sent().split_off(1)), want);
+    assert_eq!(t.sent()[1].file.as_ref().unwrap().mime_type, "audio/ogg");
+    // A cover that isn't taken doesn't keep the album away.
+    t.fail("post", 400, "PHOTO_INVALID_DIMENSIONS");
+    line.head(&chat(), "Another", Some(&[9; 700])).await.unwrap();
+    assert_eq!(all(t.sent()).pop().unwrap(), (0, "Another".into(), String::new(), 0));
+}
+
+#[tokio::test]
 async fn says_what_is_wrong() {
     let t = Fake::new().await;
     let mut a = t.account();

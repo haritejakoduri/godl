@@ -545,6 +545,11 @@ sent* keeps everything (as it is at first), or deletes what was sent by
 itself, all of it or only what's from channels you follow. It only does so
 once every file of a download is there; what you send by hand stays.
 
+An album or a playlist of songs comes with its cover, name and number of songs
+first, then its songs in order, ten together as one block. Of several, one
+comes after the other, and godl says which song it's at. If it's cut off, it
+goes on with the songs that are missing.
+
 Files go one after another, and wait as long as Telegram says when it's too
 much at once. Videos can be played there while they load, for which godl
 may repackage a copy without changing the picture. What's larger than 2 GB

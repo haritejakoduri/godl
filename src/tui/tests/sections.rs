@@ -552,7 +552,7 @@ fn sends_to_telegram_and_says_how_far_it_is() {
     ui.shows("Send to Telegram");
     ui.press("\x1b");
 
-    let half = Progress { done: 430, total: 1000, speed: 26.0 };
+    let half = Progress { done: 430, total: 1000, speed: 26.0, ..Default::default() };
     for (state, sending, says) in [
         (SendState::Waiting, None, "waits for Telegram"),
         (SendState::Waiting, Some(half), "↑ Telegram 43%"),
@@ -562,6 +562,15 @@ fn sends_to_telegram_and_says_how_far_it_is() {
         ui.m.update(Msg::Jobs(vec![all(state, sending)]));
         ui.shows(says);
     }
+    // An album says which song it's at.
+    let mut album = all(SendState::Waiting, Some(Progress { file: 4, files: 12, ..half }));
+    album.job.format = crate::social::AUDIO.into();
+    album.job.resolved_paths = (0..12).map(|n| n.to_string()).collect();
+    ui.m.update(Msg::Jobs(vec![album.clone()]));
+    ui.shows("↑ Telegram song 4 of 12");
+    album.sending = None;
+    ui.m.update(Msg::Jobs(vec![album]));
+    ui.shows("waits for Telegram · 12 songs");
     ui.m.update(Msg::Jobs(vec![all(SendState::Waiting, Some(half))]));
     assert_eq!(one(ui.press("S")).1, "/api/telegram/stop");
 }

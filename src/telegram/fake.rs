@@ -34,6 +34,8 @@ pub struct Sent {
     pub name: String,
     pub bytes: Vec<u8>,
     pub picture: Vec<u8>,
+    /// Those that came as one block have the same number, and 0 is none.
+    pub block: usize,
 }
 
 #[derive(Default)]
@@ -42,8 +44,11 @@ pub struct Seen {
     pub sign_ins: usize,
     parts: HashMap<i64, BTreeMap<i32, Vec<u8>>>,
     pub sent: Vec<Sent>,
+    /// What was handed over, and isn't in any chat yet.
+    kept: Vec<Sent>,
+    blocks: usize,
     /// What the next requests of a kind get for an answer: "post",
-    /// "part" or "sign in", and an error.
+    /// "block", "part" or "sign in", and an error. With 0 it's let through.
     pub errors: Vec<(&'static str, i32, &'static str)>,
     /// How many parts came at all.
     pub got: usize,
@@ -159,6 +164,9 @@ impl Seen {
     fn refused(&mut self, what: &str) -> Option<Vec<u8>> {
         let at = self.errors.iter().position(|e| e.0 == what)?;
         let (_, code, name) = self.errors.remove(at);
+        if code == 0 {
+            return None;
+        }
         self.signed_in &= code != 401;
         Some(error(code, name))
     }
@@ -219,29 +227,91 @@ impl Seen {
                 let m = f::messages::SendMedia::deserialize(c).unwrap();
                 (m.peer, m.message, Some(m.media))
             }
+            f::messages::UploadMedia::CONSTRUCTOR_ID => {
+                let m = f::messages::UploadMedia::deserialize(c).unwrap();
+                let one = self.opened(m.media);
+                self.kept.push(one);
+                let d = t::Document {
+                    id: self.kept.len() as i64,
+                    access_hash: PASS,
+                    file_reference: vec![7; 20],
+                    date: 1,
+                    mime_type: "audio/ogg".into(),
+                    size: 1,
+                    thumbs: None,
+                    video_thumbs: None,
+                    dc_id: 2,
+                    attributes: vec![],
+                };
+                let m = t::MessageMediaDocument {
+                    nopremium: false,
+                    spoiler: false,
+                    video: false,
+                    round: false,
+                    voice: false,
+                    document: Some(d.into()),
+                    alt_documents: None,
+                    video_cover: None,
+                    video_timestamp: None,
+                    ttl_seconds: None,
+                };
+                return Some(enums::MessageMedia::Document(m).to_bytes());
+            }
+            f::messages::SendMultiMedia::CONSTRUCTOR_ID => {
+                let m = f::messages::SendMultiMedia::deserialize(c).unwrap();
+                if let Some(no) = self.refused("block") {
+                    return Some(no);
+                }
+                assert!((2..=10).contains(&m.multi_media.len()), "Telegram takes no other block");
+                self.blocks += 1;
+                for enums::InputSingleMedia::Media(one) in m.multi_media {
+                    let chat = m.peer.clone();
+                    if let Err(no) = self.arrives(chat, one.message, Some(one.media), self.blocks) {
+                        return Some(no);
+                    }
+                }
+                return Some(updates(None));
+            }
             _ => return Some(error(400, "NOT_KNOWN_HERE")),
         };
         if let Some(no) = self.refused("post") {
             return Some(no);
         }
-        let mut sent = Sent { text, ..Default::default() };
+        Some(self.arrives(chat, text, media, 0).map_or_else(|no| no, |()| updates(None)))
+    }
+
+    fn arrives(&mut self, chat: enums::InputPeer, text: String, media: Option<enums::InputMedia>, block: usize) -> Result<(), Vec<u8>> {
+        let mut sent = Sent { text, block, ..media.map(|m| self.opened(m)).unwrap_or_default() };
         (sent.chat, sent.pass) = match chat {
             enums::InputPeer::Channel(c) => (c.channel_id, c.access_hash),
             enums::InputPeer::User(u) => (u.user_id, u.access_hash),
             _ => panic!("no such chat"),
         };
         if sent.chat == CHANNEL && sent.pass != PASS {
-            return Some(error(400, "CHANNEL_INVALID"));
-        }
-        if let Some(enums::InputMedia::UploadedDocument(d)) = media {
-            (sent.name, sent.bytes) = self.take(&d.file);
-            if let Some(p) = &d.thumb {
-                sent.picture = self.take(p).1;
-            }
-            sent.file = Some(d);
+            return Err(error(400, "CHANNEL_INVALID"));
         }
         self.sent.push(sent);
-        Some(updates(None))
+        Ok(())
+    }
+
+    fn opened(&mut self, media: enums::InputMedia) -> Sent {
+        let mut sent = Sent::default();
+        match media {
+            enums::InputMedia::UploadedDocument(d) => {
+                (sent.name, sent.bytes) = self.take(&d.file);
+                if let Some(p) = &d.thumb {
+                    sent.picture = self.take(p).1;
+                }
+                sent.file = Some(d);
+            }
+            enums::InputMedia::UploadedPhoto(p) => sent.picture = self.take(&p.file).1,
+            enums::InputMedia::Document(t::InputMediaDocument { id: enums::InputDocument::Document(d), .. }) => {
+                assert!(d.access_hash == PASS && d.file_reference == [7; 20]);
+                sent = self.kept[d.id as usize - 1].clone();
+            }
+            _ => panic!("nothing like that is sent"),
+        }
+        sent
     }
 
     fn part(&mut self, file: i64, n: i32, bytes: Vec<u8>, yes: Vec<u8>) -> Option<Vec<u8>> {

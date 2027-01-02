@@ -90,6 +90,9 @@ pub struct Sending {
     /// The files that are there.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sent: Vec<String>,
+    /// An album's cover and name are there, which its songs come after.
+    #[serde(skip_serializing_if = "is_false")]
+    pub headed: bool,
     /// Nobody asked for it: it's sent as the settings say.
     #[serde(skip_serializing_if = "is_false")]
     pub auto: bool,

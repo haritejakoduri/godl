@@ -2,7 +2,7 @@
 //! export of what's followed at YouTube, and what was had before.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -240,7 +240,11 @@ impl Daemon {
         if j.options.only_new
             && let Some(kind) = Kind::of(j)
         {
-            for what in self.store.all_had(kind)? {
+            // Only what's still on the disk is left out: what's gone is
+            // wanted again.
+            let here = self.ids_here(kind)?;
+            let is_here = |w: &String| w.split_once(' ').is_some_and(|(_, id)| here.contains(id));
+            for what in self.store.all_had(kind)?.into_iter().filter(is_here) {
                 known += &what;
                 known.push('\n');
             }
@@ -259,6 +263,36 @@ impl Daemon {
         }
         if let Err(e) = self.store.remember(&all, kind, !list) {
             crate::log!("noting what was downloaded: {e:#}");
+        }
+    }
+
+    /// The IDs of the videos or songs whose files exist.
+    fn ids_here(&self, kind: Kind) -> Result<HashSet<String>> {
+        let all = self.store.jobs()?;
+        let mut ids = HashSet::new();
+        crate::disk::wait(|| {
+            for j in all.iter().filter(|j| j.kind == JobType::Social && Kind::of(j) == Some(kind)) {
+                let there: Vec<_> = j.resolved_paths.iter().filter(|p| Path::new(p).is_file()).collect();
+                ids.extend(there.iter().filter_map(|p| crate::songs::id_of(&paths::base_name(p)).map(String::from)));
+                // One that was renamed is known by its link.
+                if !there.is_empty()
+                    && !super::pace::is_list(j)
+                    && let Some((_, id)) = had::key(&j.source).split_once(' ')
+                {
+                    ids.insert(id.into());
+                }
+            }
+        });
+        Ok(ids)
+    }
+
+    /// The user has removed this one, and may want it again.
+    pub(super) fn forget_had(&self, j: &Job) {
+        let Some(kind) = Kind::of(j).filter(|_| j.kind == JobType::Social) else { return };
+        let names: Vec<String> = j.resolved_paths.iter().map(|p| paths::base_name(p)).collect();
+        let ids = names.iter().filter_map(|n| crate::songs::id_of(n)).collect();
+        if let Err(e) = self.store.forget_had(&had::key(&j.source), &ids, kind) {
+            crate::log!("forgetting what was downloaded: {e:#}");
         }
     }
 

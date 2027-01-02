@@ -261,8 +261,11 @@ async fn what_was_had_is_remembered() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_playlist_goes_on_where_it_stopped() {
     let rig = sources().await;
-    rig.social("https://www.youtube.com/watch?v=aaaaaaaaaa1", |_| ()).await;
-    fs::remove_file(rig.out("aaaaaaaaaa1.mp4")).unwrap();
+    // One is here, and another was.
+    for n in [1, 2] {
+        rig.social(&format!("https://www.youtube.com/watch?v=aaaaaaaaaa{n}"), |_| ()).await;
+    }
+    fs::remove_file(rig.out("aaaaaaaaaa2.mp4")).unwrap();
     rig.asked();
     rig.note("bad", "aaaaaaaaaa4\n");
     rig.note("stops", "");
@@ -281,7 +284,7 @@ async fn a_playlist_goes_on_where_it_stopped() {
     let names: Vec<_> = j.resolved_paths.iter().map(|p| paths::base_name(p)).collect();
     assert_eq!(names, ["aaaaaaaaaa2.mp4", "aaaaaaaaaa3.mp4", "aaaaaaaaaa4.mp4", "aaaaaaaaaa5.mp4"]);
     assert_eq!(j.bytes_total, 4 * 24, "all of it, whenever it was downloaded");
-    assert!(!rig.out("aaaaaaaaaa1.mp4").exists(), "one that was had before is left out");
+    assert!(rig.out("aaaaaaaaaa1.mp4").exists(), "one that's here is left out, and one that's gone isn't");
     let link = "https://www.youtube.com/watch?v=aaaaaaaaaa3";
     assert!(rig.store.had(&crate::store::had::key(link), crate::store::had::Kind::Video).unwrap().is_some());
 

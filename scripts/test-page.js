@@ -378,7 +378,8 @@ const tests = {
     near(await rate(), 4, 'the next episode');
     await p.evaluate(() => { convertIt(); load(10); });
     near(await rate(), 4, 'converted');
-    await p.evaluate(() => { const i = L.items.find((n) => n.kind === 'film'); playEntry(i, i.entries[0]); });
+    // Not the old one, which may come first and can't be played as it is.
+    await p.evaluate(() => { const i = L.items.find((n) => n.kind === 'film' && /\.mp4$/.test(n.entries[0].file)); playEntry(i, i.entries[0]); });
     await p.waitForFunction(() => P.direct);
     near(await rate(), 4, 'as it is');
     for (const [key, want] of [['<', 3.5], ['>', 4], ['>', 4]]) { await p.keyboard.press(key); assert.strictEqual(await p.evaluate(() => video.playbackRate), want); }

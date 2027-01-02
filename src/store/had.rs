@@ -1,6 +1,8 @@
 //! What was downloaded before, also when the download is gone from the list
 //! and its files are deleted.
 
+use std::collections::HashSet;
+
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -101,6 +103,19 @@ impl Store {
         Ok(tx.commit()?)
     }
 
+    /// Forgets one that goes by `what`, and those with these IDs at their
+    /// site.
+    pub fn forget_had(&self, what: &str, ids: &HashSet<&str>, kind: Kind) -> Result<()> {
+        let all = if ids.is_empty() { vec![] } else { self.all_had(kind)? };
+        let its = all.iter().filter(|w| w.split_once(' ').is_some_and(|(_, id)| ids.contains(id)));
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        for w in its.map(|w| &w[..]).chain([what]) {
+            tx.prepare_cached("DELETE FROM had WHERE what=? AND kind=?")?.execute(params![w, kind as i64])?;
+        }
+        Ok(tx.commit()?)
+    }
+
     /// When this was downloaded, in Unix time.
     pub fn had(&self, what: &str, kind: Kind) -> Result<Option<i64>> {
         let db = self.db();
@@ -183,5 +198,10 @@ mod tests {
         assert_eq!(s.all_had(Kind::Video).unwrap().len(), 1, "yt-dlp doesn't call it that");
         s.remember(&["youtube a".into()], Kind::Video, true).unwrap();
         assert!(s.had("youtube a", Kind::Video).unwrap().unwrap() > 1_000_000);
+
+        s.remember(&["youtube a".into(), "youtube b".into()], Kind::Song, true).unwrap();
+        s.forget_had("vimeo.com/1", &HashSet::from(["a"]), Kind::Video).unwrap();
+        assert!(s.all_had(Kind::Video).unwrap().is_empty() && s.had("vimeo.com/1", Kind::Video).unwrap().is_none());
+        assert_eq!(s.all_had(Kind::Song).unwrap().len(), 2);
     }
 }

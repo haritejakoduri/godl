@@ -177,6 +177,53 @@ async fn an_album_gets_its_folder_and_numbers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_removed_album_comes_again() {
+    let rig = singer().await;
+    rig.set(|s| s.auto_retry = true);
+    let song = "Anu - Rain/01 Song a [a].opus";
+    rig.lists("OLAK5uy_1", "Album - Rain", &["a", "b"]);
+    let j = rig.sings(ALBUM, |_| {}).await;
+    let known = || rig.store.all_had(crate::store::had::Kind::Song).unwrap();
+    assert_eq!(known().len(), 2);
+
+    // While it's here it isn't had twice, unless that's asked for. Nor is
+    // that tried over and over.
+    let add = async || rig.add(Cmd::AddSocial, ALBUM, &rig.out(""), |r| r.format = social::AUDIO.into()).await;
+    let twice = [add().await, add().await];
+    for id in &twice {
+        let j = rig.ended(id).await;
+        assert!(j.status == JobStatus::Failed && j.error_msg.starts_with("all of these are here already"), "{j:?}");
+        assert!(j.retry_count == 0 && !j.error_msg.contains("auto-retry"), "{}", j.error_msg);
+    }
+    // Each by itself.
+    assert!(rig.handle(Request { job_id: twice[0].clone(), ..Request::new(Cmd::Retry) }).await.ok);
+    rig.completed(&twice[0]).await;
+    assert_eq!(rig.job(&twice[1]).unwrap().status, JobStatus::Failed);
+
+    // The user removes it, and it's as if it had never been there.
+    for id in [&j.id, &twice[0], &twice[1]] {
+        assert!(rig.handle(Request { job_id: id.clone(), purge: true, ..Request::new(Cmd::Remove) }).await.ok);
+    }
+    assert!(known().is_empty() && !rig.out(song).exists());
+    let j = rig.sings(ALBUM, |_| {}).await;
+    assert!(j.resolved_paths.len() == 2 && rig.out(song).is_file());
+
+    // Nor is it in the way while it's in the list, if its files are gone. Of
+    // one that's half there, only the rest comes.
+    fs::remove_file(rig.out(song)).unwrap();
+    let half = rig.sings(ALBUM, |_| {}).await;
+    assert!(half.resolved_paths.len() == 1 && rig.out(song).is_file(), "{half:?}");
+    assert!(rig.handle(Request { job_id: half.id, purge: true, ..Request::new(Cmd::Remove) }).await.ok);
+
+    // So it is for one that an older godl removed, and still knows.
+    rig.remove(&j.id, true).await.unwrap();
+    rig.store.remember(&["youtube a".into(), "youtube b".into()], crate::store::had::Kind::Song, true).unwrap();
+    assert!(known().len() == 2 && !rig.out(song).exists());
+    let j = rig.sings(ALBUM, |_| {}).await;
+    assert!(j.resolved_paths.len() == 2 && rig.out(song).is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_playlist_is_one_folder() {
     let rig = singer().await;
     rig.lists("PL1", "Road/Trip", &["b", "a"]);
